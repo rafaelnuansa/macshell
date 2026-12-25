@@ -97,6 +97,8 @@ fn start(a: &mut App) {
     battery::start(a);
     net::start(a);
     media::start(a);
+    control::start(a);
+    osd::start(a);
     notify::start(a);
     tray::start(a);
     plugins::start(a);

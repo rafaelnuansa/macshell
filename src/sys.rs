@@ -8,7 +8,7 @@ pub struct State {
     pub night: Option<std::process::Child>,
 }
 pub fn start(a: &mut App) {
-    if a.store.bool("night", "on", false) {
+    if a.store.bool("display", "nightShift", false) {
         set_night(a, true);
     }
 }
@@ -35,21 +35,22 @@ pub fn power(a: &mut App, what: &str) {
 pub fn set_awake(a: &mut App, on: bool) {
     a.s.sys.awake = on;
     a.inhibit_idle(on);
+    crate::osd::switch(a, "Keep Awake", on, "coffee", "coffee");
     a.redraw_all();
 }
-/// Warmer colours, by wlsunset; `night.kelvin` in the settings
+/// Warmer colours, by wlsunset; `display.nightTemperature` in the settings
 pub fn set_night(a: &mut App, on: bool) {
     if let Some(mut c) = a.s.sys.night.take() {
         let _ = c.kill();
         let _ = c.wait();
     }
     if on {
-        let k = a.store.num("night", "kelvin", 4000.) as i64;
+        let k = a.store.num("display", "nightTemperature", 4000.) as i64;
         // Sunrise and sunset a minute apart: always at the low temperature
         a.s.sys.night = std::process::Command::new("wlsunset").args(["-T", &(k + 1).to_string(), "-t", &k.to_string(), "-S", "00:00", "-s", "00:01"]).spawn().ok();
     }
-    if a.store.bool("night", "on", false) != on {
-        a.set("night", "on", on.into());
+    if a.store.bool("display", "nightShift", false) != on {
+        a.set("display", "nightShift", on.into());
     }
 }
 pub fn set_light(a: &mut App, light: bool) {
@@ -82,13 +83,13 @@ pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
         ["apps", "update"] => a.niri_spawn(&["alacritty", "-e", "arch-update"]),
         ["apps", "shortcuts"] => a.niri("ShowHotkeyOverlay", json!(null)),
         // Click anywhere to copy that colour.
-        ["apps", "color"] => a.bg(|| output(&["niri", "msg", "-j", "pick-color"]).0, |_, t| {
+        ["apps", "color"] => a.bg(|| output(&["niri", "msg", "-j", "pick-color"]).0, |a, t| {
             let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
             if let Some(c) = v["rgb"].as_array() {
                 let n = |i: usize| (c[i].as_f64().unwrap_or(0.) * 255.).round() as u8;
                 let hex = format!("#{:02x}{:02x}{:02x}", n(0), n(1), n(2));
                 run(&["wl-copy", &hex]);
-                run(&["notify-send", "-a", "macshell", "-i", "color-select-symbolic", "Color copied", &hex]);
+                crate::osd::toast(a, "Color copied", &hex, false);
             }
         }),
         _ => return None,

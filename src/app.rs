@@ -311,8 +311,9 @@ impl App {
             w.dirty = true;
         }
     }
+    /// Not the wallpaper: it would be decoded again, and black until then.
     pub fn redraw_all(&mut self) {
-        self.wins.iter_mut().filter(|w| w.spec.solid.is_none()).for_each(|w| w.dirty = true);
+        self.wins.iter_mut().filter(|w| w.spec.solid.is_none() && w.spec.name != "wallpaper").for_each(|w| w.dirty = true);
     }
     /// Moves, resizes or restacks a layer window
     pub fn place(&mut self, id: u32, f: impl FnOnce(&mut Spec)) {
@@ -441,6 +442,9 @@ impl App {
         self.store.put(section, key, value);
         if section == "look" {
             self.theme = theme(&self.store);
+        }
+        if (section, key) == ("look", "wallpaper") {
+            self.redraw("wallpaper");
         }
         self.redraw_all();
         if self.saving.is_none() {

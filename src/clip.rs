@@ -94,6 +94,6 @@ pub fn copy(text: String) {
     });
 }
 /// A short message that doesn't stay in the notification center
-pub fn toast(_: &mut App, title: &str, details: &str) {
-    run(&["notify-send", "-e", "-t", "2500", "-a", "macshell", "--", title, details]);
+pub fn toast(a: &mut App, title: &str, details: &str) {
+    crate::osd::toast(a, title, details, false);
 }
