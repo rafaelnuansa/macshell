@@ -136,6 +136,8 @@ impl Win {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Output {
+    /// Another one after unplugging and plugging in again
+    pub id: u32,
     pub name: String,
     pub w: i32,
     pub h: i32,
@@ -394,7 +396,7 @@ impl App {
         if self.outs.iter().any(|o| o.name == n) { n } else { self.outs.first().map_or(String::new(), |o| o.name.clone()) }
     }
     pub fn out(&self, name: &str) -> Output {
-        self.outs.iter().find(|o| o.name == name).or(self.outs.first()).cloned().unwrap_or(Output { name: String::new(), w: 1280, h: 720 })
+        self.outs.iter().find(|o| o.name == name).or(self.outs.first()).cloned().unwrap_or(Output { id: 0, name: String::new(), w: 1280, h: 720 })
     }
     pub fn wl_output(&self, name: &str) -> Option<wl_output::WlOutput> {
         self.wl.outputs.outputs().find(|o| self.wl.outputs.info(o).is_some_and(|i| i.name.as_deref() == Some(name)))
@@ -402,7 +404,7 @@ impl App {
     fn outputs_changed(&mut self) {
         let mut now: Vec<(i32, Output)> = self.wl.outputs.outputs().filter_map(|o| self.wl.outputs.info(&o)).filter_map(|i| {
             let (w, h) = i.logical_size?;
-            Some((i.logical_position.unwrap_or_default().0, Output { name: i.name?, w, h }))
+            Some((i.logical_position.unwrap_or_default().0, Output { id: i.id, name: i.name?, w, h }))
         }).collect();
         now.sort_by_key(|o| o.0);
         let now: Vec<Output> = now.into_iter().map(|o| o.1).collect();
@@ -445,6 +447,11 @@ impl App {
         }
         if (section, key) == ("look", "wallpaper") {
             self.redraw("wallpaper");
+        }
+        match section {
+            "lock" => crate::lock::settings_changed(self),
+            "look" | "clock" => crate::greeter::publish(self),
+            _ => {}
         }
         self.redraw_all();
         if self.saving.is_none() {

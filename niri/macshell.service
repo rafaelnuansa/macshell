@@ -8,7 +8,8 @@ Before=tray.target
 [Service]
 Type=exec
 ExecStart=/usr/local/bin/macshell run
-Restart=on-failure
+# Also after a clean exit: a locked screen needs the shell to unlock.
+Restart=always
 RestartSec=1
 TimeoutStopSec=5
 

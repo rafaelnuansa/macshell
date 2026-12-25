@@ -1,0 +1,7 @@
+[terminal]
+vt = 1
+
+[default_session]
+# The log goes to the journal: journalctl -t macshell-greeter
+command = "systemd-cat -t macshell-greeter niri --config /etc/greetd/macshell-niri.kdl"
+user = "greeter"

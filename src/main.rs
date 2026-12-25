@@ -26,6 +26,7 @@ mod dbus;
 mod dialogs;
 mod greeter;
 mod lock;
+mod login;
 mod media;
 mod net;
 mod notes;
@@ -65,6 +66,7 @@ pub struct State {
     pub dialogs: dialogs::State,
     pub greeter: greeter::State,
     pub lock: lock::State,
+    pub login: login::State,
     pub media: media::State,
     pub net: net::State,
     pub notes: notes::State,
@@ -107,6 +109,7 @@ fn start(a: &mut App) {
     ai::start(a);
     lock::start(a);
     polkit::start(a);
+    greeter::publish(a);
     shot::start(a);
 }
 
@@ -126,6 +129,7 @@ pub fn outputs_changed(a: &mut App) {
 pub fn niri_changed(a: &mut App, before: &[niri::Window]) {
     a.redraw("bar");
     a.redraw("spaces");
+    a.redraw("LogoDialog");
     dock::niri_changed(a, before);
     switcher::niri_changed(a);
     scratch::niri_changed(a);
