@@ -1,10 +1,547 @@
-use crate::{app::App, ipc::Answer};
+//! Control Center: the panel, its pages, and the status icons in the bar
+use crate::{app::{App, Spec}, audio, bar, bright, dbus::{self, Props, get}, gfx::*, ipc::Answer, media, net, sys, ui::*};
+use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::Keysym as K, shell::wlr_layer::Anchor};
+use std::{collections::HashMap, rc::Rc};
+
 #[derive(Default)]
-pub struct State {}
-pub fn start(_: &mut App) {}
-pub fn ipc(_: &mut App, _: &[&str]) -> Answer {
-    None
+pub struct State {
+    /// "", "wifi", "bluetooth" or "sound"
+    page: String,
+    /// Network waiting for its password, and whether the last one was wrong
+    asking: Option<(String, bool)>,
+    password: Option<Input>,
+    scroll: f32,
+    opened: Option<Tween>,
+    tints: HashMap<&'static str, Tween>,
+    drag: Option<Drag>,
+    scans: Option<RegistrationToken>,
+    /// "power-saver", "balanced", "performance"; empty without a power daemon
+    pub profile: String,
+    profiles: Vec<String>,
 }
-pub fn bar_item(_: &mut App, _: &mut crate::ui::Ui, right: f32) -> f32 {
-    right
+#[derive(Clone, Copy)]
+struct Drag {
+    x: f32,
+    moved: bool,
+    icon: bool,
+}
+const NAME: &str = "controlCenter";
+
+// ---- power mode
+const PPD: (&str, &str, &str) = ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", "net.hadess.PowerProfiles");
+pub fn start(a: &mut App) {
+    let Some(c) = a.s.dbus.system.clone() else { return };
+    let conn = c.clone();
+    let wish = dbus::reader(&a.tx, 20, move |_| dbus::all(&conn, PPD.0, PPD.1, PPD.2).unwrap_or_default(), |a, p| {
+        a.s.control.profile = get(&p, "ActiveProfile").unwrap_or_default();
+        a.s.control.profiles = get::<Vec<Props>>(&p, "Profiles").unwrap_or_default().iter().filter_map(|p| get(p, "Profile")).collect();
+        a.redraw(NAME);
+        a.redraw("settings");
+    });
+    let _ = wish.send(1);
+    dbus::watch(&c, &a.tx, &format!("type='signal',interface='org.freedesktop.DBus.Properties',path='{}'", PPD.1), move |_, _| wish.send(1).is_ok());
+}
+fn next_profile(a: &mut App) {
+    let s = &a.s.control;
+    let i = s.profiles.iter().position(|p| *p == s.profile).map_or(0, |i| i + 1);
+    let (Some(p), Some(c)) = (s.profiles.get(i % s.profiles.len().max(1)).cloned(), a.s.dbus.system.clone()) else { return };
+    a.bg(move || dbus::set(&c, PPD.0, PPD.1, PPD.2, "ActiveProfile", p.into()), |_, r| if let Err(e) = r { eprintln!("power profile: {e}") });
+}
+
+// ---- opening and pages
+pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
+    match args {
+        ["toggle"] if a.popup() == NAME => a.close_popup(),
+        ["toggle"] => open(a, "", ""),
+        ["open", p @ ("main" | "wifi" | "bluetooth" | "sound")] => open(a, "", if *p == "main" { "" } else { p }),
+        ["close"] => if a.popup() == NAME { a.close_popup() },
+        _ => return None,
+    }
+    Some(String::new())
+}
+fn open(a: &mut App, output: &str, page: &str) {
+    if a.popup() != NAME {
+        let margin = ((bar::HEIGHT + 6. - PAD) as i32, (8. - PAD) as i32, 0, 0);
+        let spec = Spec { anchor: Anchor::TOP | Anchor::RIGHT, margin, fade: 120, size: ((W + 2. * PAD) as u32, 400), ..Spec::layer(NAME, output, view).keys(key) };
+        a.open_popup(spec, 0., Some(|a| {
+            go(a, "");
+            a.s.control.drag = None;
+            a.redraw("bar");
+        }));
+        a.s.control.opened = Some(Tween::new(0., 1., 130, Ease::Out));
+        a.s.control.tints.clear();
+        media::want_art(a);
+        a.redraw("bar");
+    }
+    go(a, page);
+}
+fn go(a: &mut App, page: &str) {
+    let s = &mut a.s.control;
+    let old = std::mem::replace(&mut s.page, page.into());
+    s.scroll = 0.;
+    forget_password(a);
+    let mut t = a.s.control.scans.take();
+    a.cancel(&mut t);
+    if page == "wifi" {
+        scans(a);
+    }
+    // Look for new devices only while they are showing.
+    if old != page && (old == "bluetooth" || page == "bluetooth") {
+        net::discover(a, page == "bluetooth");
+    }
+    a.redraw(NAME);
+}
+fn scans(a: &mut App) {
+    net::scan(a);
+    a.s.control.scans = Some(a.after(15_000, scans));
+}
+pub fn bt_started(a: &mut App) {
+    if a.s.control.page == "bluetooth" {
+        net::discover(a, true);
+    }
+}
+/// Asks for a password if the panel is open
+pub fn ask(a: &mut App, ssid: &str, wrong: bool) -> bool {
+    if a.popup() != NAME {
+        return false;
+    }
+    if a.s.control.page != "wifi" {
+        go(a, "wifi");
+    }
+    a.s.control.asking = Some((ssid.into(), wrong));
+    a.s.control.password = Some(Input::secret());
+    a.redraw(NAME);
+    true
+}
+fn forget_password(a: &mut App) {
+    a.s.control.asking = None;
+    if let Some(mut i) = a.s.control.password.take() {
+        i.clear();
+    }
+    a.redraw(NAME);
+}
+fn long_enough(a: &App) -> bool {
+    a.s.control.password.as_ref().is_some_and(|i| i.text.chars().count() >= 8)
+}
+fn submit(a: &mut App) {
+    if !long_enough(a) {
+        return;
+    }
+    if let (Some((ssid, _)), Some(mut i)) = (a.s.control.asking.take(), a.s.control.password.take()) {
+        net::join(a, &ssid, Some(&i.text));
+        i.clear();
+    }
+}
+fn key(a: &mut App, _: u32, k: &Key) {
+    let asking = a.s.control.asking.is_some();
+    match k.sym {
+        K::Escape if asking => forget_password(a),
+        K::Escape if !a.s.control.page.is_empty() => go(a, ""),
+        K::Escape => a.close_popup(),
+        K::Return | K::KP_Enter if asking => submit(a),
+        _ => if let Some(i) = &mut a.s.control.password {
+            i.key(k);
+        },
+    }
+}
+/// Closes the panel and does something once it is out of sight
+fn leave_to(a: &mut App, args: &'static [&'static str]) {
+    a.close_popup();
+    a.after(170, move |a| crate::ipc::shell(a, args));
+}
+
+// ---- bar
+pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
+    let n = &a.s.net;
+    let wifi = if n.wired { "lan" } else if !n.wifi_on { "wifi_off" } else if n.ssid.is_empty() { "wifi_find" } else { net::wifi_icon(n.signal) };
+    let mut icons = vec![(wifi, 17.)];
+    if n.devices.iter().any(|d| d.connected) {
+        icons.push(("bluetooth_connected", 16.));
+    }
+    icons.push((audio::icon(a), 17.));
+    let w = icons.iter().map(|i| i.1 + 9.).sum::<f32>() + 15. + 14.;
+    let left = right - w;
+    let out = ui.out.clone();
+    bar::button(ui, left, w, a.popup() == NAME, move |a, _| if a.popup() == NAME { a.close_popup() } else { open(a, &out, "") });
+    ui.scroll(r(left, 0., w, bar::HEIGHT), |a, dy| audio::step(a, -dy / 48. * 0.02));
+    let (ink, mut x) = (ui.th.ink, left + 7.);
+    for (name, size) in icons {
+        ui.glyph(r(x, 0., size, bar::HEIGHT), name, size, ink);
+        x += size + 9.;
+    }
+    // The macOS glyph: two switches, one on and one off
+    let hole = if ui.th.light { Col::WHITE } else { Col::hex(0x2a1512) };
+    let (top, low) = (r(x, 9., 15., 7.), r(x, 18., 15., 7.));
+    ui.c.border(top, 3.5, 1.2, ink);
+    ui.c.rect(r(x + 2., top.cy() - 1.7, 3.4, 3.4), 1.7, ink);
+    ui.c.rect(low, 3.5, ink);
+    ui.c.rect(r(x + 9.6, low.cy() - 1.7, 3.4, 3.4), 1.7, hole);
+    left
+}
+
+// ---- panel
+const PAD: f32 = 26.; // room for the shadow
+const W: f32 = 330.;
+const IN: f32 = W - 24.;
+const GAP: f32 = 10.;
+const HALF: f32 = (IN - GAP) / 2.;
+const QUARTER: f32 = (IN - 3. * GAP) / 4.;
+
+fn view(a: &mut App, ui: &mut Ui) {
+    let (x, y) = (PAD + 12., PAD + 12.);
+    let page = a.s.control.page.clone();
+    let asking = a.s.control.asking.clone();
+    let rows = if asking.is_some() { vec![] } else { rows(a, &page) };
+    let h = 24. + match (&asking, page.as_str()) {
+        (Some(q), _) => ask_height(ui, q),
+        (_, "") => 140. + 66. + 64. + 62. + 3. * GAP + if a.s.bright.present { 66. + GAP } else { 0. },
+        (_, p) => 30. + 8. + list_height(rows.len()) + if p == "bluetooth" { 0. } else { 8. + 34. },
+    };
+    ui.resize(W + 2. * PAD, h + 2. * PAD);
+    let b = r(PAD, PAD, W, h);
+    ui.input_only(vec![b]);
+    ui.panel(b, 24.);
+    match (asking, page.as_str()) {
+        (Some(q), _) => ask_view(a, ui, x, y, &q),
+        (_, "") => main(a, ui, x, y),
+        _ => list(a, ui, x, y, &page, rows),
+    }
+    if let Some(t) = a.s.control.opened {
+        let k = ui.tween(&t);
+        if k < 1. {
+            ui.c.fade(k);
+        }
+    }
+}
+fn card(ui: &mut Ui, b: R, radius: f32) {
+    let th = ui.th;
+    ui.c.rect(b, radius, th.card);
+    ui.c.border(b, radius, 1., th.ink.a(0.07));
+}
+/// 0..1, following a switch
+fn tint(a: &mut App, ui: &mut Ui, id: &'static str, on: bool) -> f32 {
+    let to = on as u8 as f32;
+    let t = a.s.control.tints.entry(id).or_insert(Tween::still(to));
+    t.go(to, 150, Ease::Out);
+    let t = *t;
+    ui.tween(&t)
+}
+
+struct Toggle {
+    id: &'static str,
+    icon: &'static str,
+    status: String,
+    on: bool,
+    /// Page behind the text
+    page: &'static str,
+    flip: fn(&mut App),
+}
+/// Round icon with title and status. The icon switches, the text opens the details.
+fn toggle(a: &mut App, ui: &mut Ui, x: f32, y: f32, w: f32, t: Toggle) {
+    let (th, b) = (ui.th, r(x, y, w, 34.));
+    let (page, flip) = (t.page, t.flip);
+    let over = ui.click(b, move |a| if page.is_empty() { flip(a) } else { go(a, page) });
+    let d = r(x, y + 1., 32., 32.);
+    let hot = ui.click(d, flip);
+    let k = tint(a, ui, t.id, t.on);
+    let c = th.ink.a(if hot { 0.24 } else { 0.15 }).mix(th.primary, k);
+    ui.c.rect(if hot && ui.held(d) { d.inset(1.3) } else { d }, 16., c);
+    ui.glyph(d, t.icon, 18., th.ink.mix(Col::WHITE, k));
+    let tw = w - 41. - if page.is_empty() { 0. } else { 14. };
+    ui.text(r(x + 41., y + 1., tw, 17.), t.id, font(13.).semi(), Al::Left);
+    ui.text(r(x + 41., y + 18., tw, 14.), &t.status, font(11.).color(th.ink.a(0.55)), Al::Left);
+    if !page.is_empty() {
+        ui.glyph(r(b.right() - 16., y, 16., 34.), "chevron_right", 16., th.ink.a(if over { 0.9 } else { 0.35 }));
+    }
+}
+fn square(a: &mut App, ui: &mut Ui, b: R, id: &'static str, icon: &str, on: bool, f: fn(&mut App)) {
+    let th = ui.th;
+    let over = ui.click(b, f);
+    let s = if over && ui.held(b) { b.inset(1.7) } else { b };
+    card(ui, s, 16.);
+    let k = tint(a, ui, id, on);
+    ui.c.rect(s, 16., th.ink.a(if over { 0.08 } else { 0. }).mix(th.primary, k));
+    let ink = th.ink.mix(Col::WHITE, k);
+    let f = font(10.).medium().line(11.).color(ink);
+    let h = ui.height(id, f, b.w - 8., 2);
+    let y = b.cy() - (23. + h) / 2.;
+    ui.glyph(r(b.x, y, b.w, 20.), icon, 20., ink);
+    ui.para(b.x + 4., y + 23., b.w - 8., id, f, 2, Al::Center);
+}
+/// A thick slider with its icon inside
+fn slider(ui: &mut Ui, y: f32, title: &str, icon: &str, v: f32, page: &'static str, set: fn(&mut App, f32), tap: Option<fn(&mut App)>) {
+    let (th, b) = (ui.th, r(PAD + 12., y, IN, 66.));
+    card(ui, b, 16.);
+    ui.text(r(b.x + 13., y + 8., 200., 18.), title, font(13.).semi(), Al::Left);
+    if !page.is_empty() {
+        let over = ui.click(r(b.x, y, b.w, 29.), move |a| go(a, page));
+        ui.glyph(r(b.right() - 25., y + 9., 16., 16.), "chevron_right", 16., th.ink.a(if over { 0.9 } else { 0.35 }));
+    }
+    let t = r(b.x + 12., y + 33., b.w - 24., 22.);
+    ui.c.rect(t, 11., th.ink.a(0.13));
+    let fill = r(t.x, t.y, 22. + (t.w - 22.) * v.clamp(0., 1.), 22.);
+    ui.c.rect(fill, 11., Col::WHITE);
+    ui.c.border(fill, 11., 1., Col::BLACK.a(0.12));
+    ui.glyph(r(t.x + 4., t.y, 14., 22.), icon, 14., Col::hex(0x5b5b60));
+    let at = move |x: f32| ((x - t.x - 11.) / (t.w - 22.)).clamp(0., 1.);
+    ui.on(t.inset(-4.), move |a, e| match e.what {
+        What::Press(1) => {
+            // The icon mutes on a plain click; dragging from it still slides.
+            let icon = tap.is_some() && e.x < t.x + 22.;
+            a.s.control.drag = Some(Drag { x: e.x, moved: false, icon });
+            if !icon {
+                set(a, at(e.x));
+            }
+        }
+        What::Drag => if let Some(d) = &mut a.s.control.drag {
+            d.moved |= (e.x - d.x).abs() > 3.;
+            if d.moved || !d.icon {
+                set(a, at(e.x));
+            }
+        },
+        What::Release(1, _) => if let (Some(Drag { moved: false, icon: true, .. }), Some(f)) = (a.s.control.drag.take(), tap) {
+            f(a);
+        },
+        What::Scroll(_, dy) => set(a, (v - dy / 48. * 0.02).clamp(0., 1.)),
+        _ => {}
+    });
+}
+fn set_volume(a: &mut App, v: f32) {
+    if v > 0. && a.s.audio.muted {
+        audio::set_mute(a, false, false);
+    }
+    audio::set_volume(a, v, false);
+}
+
+fn main(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
+    let th = ui.th;
+    let x2 = x + HALF + GAP;
+    card(ui, r(x, y, HALF, 140.), 16.);
+    let n = &a.s.net;
+    let status = if !n.wifi_on { "Off".into() } else if n.ssid.is_empty() { "Not Connected".into() } else { n.ssid.clone() };
+    let wifi = Toggle { id: "Wi-Fi", icon: if n.wifi_on { "wifi" } else { "wifi_off" }, status, on: n.wifi_on, page: "wifi", flip: |a| net::set_wifi(a, !a.s.net.wifi_on) };
+    let linked: Vec<&net::Bt> = n.devices.iter().filter(|d| d.connected).collect();
+    let status = match linked.len() {
+        _ if !n.bt_present => "Unavailable".into(),
+        _ if !n.bt_on => "Off".into(),
+        0 => "On".into(),
+        1 => linked[0].name.clone(),
+        n => format!("{n} devices"),
+    };
+    let bt = Toggle { id: "Bluetooth", icon: if n.bt_on { "bluetooth" } else { "bluetooth_disabled" }, status, on: n.bt_on, page: "bluetooth", flip: |a| net::set_bt(a, !a.s.net.bt_on) };
+    let p = a.s.control.profile.as_str();
+    let (icon, status) = match p {
+        "power-saver" => ("energy_savings_leaf", "Low Power"),
+        "performance" => ("bolt", "High Power"),
+        "" => ("balance", "Unavailable"),
+        _ => ("balance", "Automatic"),
+    };
+    let power = Toggle { id: "Power Mode", icon, status: status.into(), on: !matches!(p, "" | "balanced"), page: "", flip: next_profile };
+    for (i, t) in [wifi, bt, power].into_iter().enumerate() {
+        toggle(a, ui, x + 11., y + 11. + 42. * i as f32, HALF - 20., t);
+    }
+
+    card(ui, r(x2, y, HALF, 65.), 16.);
+    let focus = a.store.bool("notifications", "focus", false);
+    toggle(a, ui, x2 + 11., y + 15.5, HALF - 20., Toggle { id: "Focus", icon: "bedtime", status: if focus { "Do Not Disturb" } else { "Off" }.into(), on: focus, page: "", flip: |a| {
+        let on = !a.store.bool("notifications", "focus", false);
+        a.set("notifications", "focus", on.into());
+    } });
+    square(a, ui, r(x2, y + 75., QUARTER, 65.), "Dark Mode", "contrast", !th.light, |a| sys::set_light(a, !a.theme.light));
+    let night = a.s.sys.night.is_some();
+    square(a, ui, r(x2 + QUARTER + GAP, y + 75., QUARTER, 65.), "Night Shift", "wb_twilight", night, |a| {
+        sys::set_night(a, a.s.sys.night.is_none());
+        a.redraw(NAME);
+    });
+    y += 150.;
+
+    if a.s.bright.present {
+        slider(ui, y, "Display", "light_mode", a.s.bright.level, "", |a, v| bright::set(a, v, false), None);
+        y += 76.;
+    }
+    let v = if a.s.audio.muted { 0. } else { a.s.audio.volume };
+    slider(ui, y, "Sound", audio::icon(a), v, "sound", set_volume, Some(|a| audio::set_mute(a, !a.s.audio.muted, false)));
+    y += 76.;
+
+    player(a, ui, r(x, y, IN, 64.));
+    y += 74.;
+
+    let at = |i: f32| r(x + i * (QUARTER + GAP), y, QUARTER, 62.);
+    let awake = a.s.sys.awake;
+    square(a, ui, at(0.), "Keep Awake", "coffee", awake, |a| sys::set_awake(a, !a.s.sys.awake));
+    square(a, ui, at(1.), "Screenshot", "screenshot_region", false, |a| leave_to(a, &["screenshot", "toolbar"]));
+    square(a, ui, at(2.), "Lock", "lock", false, |a| leave_to(a, &["lock", "lock"]));
+    square(a, ui, at(3.), "Settings", "settings", false, |a| leave_to(a, &["settings", "toggle"]));
+}
+fn player(a: &mut App, ui: &mut Ui, b: R) {
+    let th = ui.th;
+    card(ui, b, 16.);
+    let p = media::active(a);
+    let pic = r(b.x + 11., b.y + 11., 42., 42.);
+    match &a.s.media.art {
+        Some(i) => ui.c.image(i, pic, 9., 1.),
+        None => {
+            ui.c.rect(pic, 9., th.ink.a(0.12));
+            ui.glyph(pic, "music_note", 22., th.ink.a(0.55));
+        }
+    }
+    let title = p.map_or("", |p| p.title.as_str());
+    let artist = p.map_or("", |p| p.artist.as_str());
+    let (tx, tw) = (b.x + 63., b.w - 63. - 108.);
+    let ty = if artist.is_empty() { b.cy() - 9. } else { b.y + 16. };
+    ui.text(r(tx, ty, tw, 18.), if title.is_empty() { "Not Playing" } else { title }, font(13.).semi(), Al::Left);
+    ui.text(r(tx, ty + 18., tw, 14.), artist, font(11.).color(th.ink.a(0.55)), Al::Left);
+    let keys: [(&str, f32, bool, fn(&mut App)); 3] = [
+        ("fast_rewind", 21., p.is_some_and(|p| p.can_previous), media::previous),
+        (if p.is_some_and(|p| p.playing) { "pause" } else { "play_arrow" }, 27., p.is_some(), media::play_pause),
+        ("fast_forward", 21., p.is_some_and(|p| p.can_next), media::next),
+    ];
+    for (i, (icon, size, ok, f)) in keys.into_iter().enumerate() {
+        let k = r(b.right() - 8. - 96. + 32. * i as f32, b.y + 14., 32., 36.);
+        let held = ok && ui.click(k, f) && ui.held(k);
+        ui.glyph_filled(k, icon, if held { size * 0.85 } else { size }, th.ink.a(if ok { 1. } else { 0.3 }));
+    }
+}
+
+// ---- lists
+struct Row {
+    title: String,
+    status: String,
+    icon: &'static str,
+    on: bool,
+    lock: bool,
+    act: Rc<dyn Fn(&mut App)>,
+}
+fn rows(a: &App, page: &str) -> Vec<Row> {
+    let n = &a.s.net;
+    match page {
+        "wifi" => n.networks.iter().map(|w| {
+            let k = w.clone();
+            Row {
+                title: w.ssid.clone(),
+                status: if n.joining == w.ssid { "Connecting…" } else if w.active { "Connected" } else if w.known { "Saved" } else { "" }.into(),
+                icon: net::wifi_icon(w.signal),
+                on: w.active,
+                lock: w.secure,
+                act: Rc::new(move |a| if k.active {
+                    net::leave(a)
+                } else if k.secure && !k.known {
+                    ask(a, &k.ssid, false);
+                } else {
+                    net::join(a, &k.ssid, None)
+                }),
+            }
+        }).collect(),
+        "bluetooth" if n.bt_on => n.devices.iter().map(|d| {
+            let (address, on) = (d.address.clone(), !d.connected);
+            let status = if n.bt_busy.contains(&d.address) {
+                "Working…".into()
+            } else if d.connected {
+                d.battery.map_or("Connected".into(), |b| format!("Connected, {b}%"))
+            } else {
+                if d.paired { "Not Connected" } else { "New, click to pair" }.into()
+            };
+            Row { title: d.name.clone(), status, icon: net::bt_icon(&d.icon), on: d.connected, lock: false, act: Rc::new(move |a| net::bt_connect(a, &address, on)) }
+        }).collect(),
+        "sound" => a.s.audio.outputs.iter().map(|d| {
+            let name = d.name.clone();
+            Row { title: d.label.clone(), status: String::new(), icon: audio::device_icon(d), on: d.current, lock: false, act: Rc::new(move |a| audio::choose_output(a, &name)) }
+        }).collect(),
+        _ => vec![],
+    }
+}
+fn list_height(rows: usize) -> f32 {
+    (rows as f32 * 40. + 12.).clamp(46., 330.)
+}
+fn list(a: &mut App, ui: &mut Ui, x: f32, mut y: f32, page: &str, rows: Vec<Row>) {
+    let th = ui.th;
+    let dim = th.ink.a(0.55);
+    let (title, more, program, on) = match page {
+        "wifi" => ("Wi-Fi", "Network Settings…", "nm-connection-editor", a.s.net.wifi_on),
+        "bluetooth" => ("Bluetooth", "", "", a.s.net.bt_on),
+        _ => ("Sound Output", "Sound Settings…", "pavucontrol", true),
+    };
+    let back = r(x, y, 150., 30.);
+    let over = ui.click(back, |a| go(a, ""));
+    ui.glyph(r(x, y, 20., 30.), "chevron_left", 20., th.ink.a(if over { 1. } else { 0.8 }));
+    ui.text(r(x + 26., y, 160., 30.), title, font(15.).bold(), Al::Left);
+    match page {
+        "wifi" => ui.switch(x + IN - 42., y + 4., on, move |a| net::set_wifi(a, !on)),
+        "bluetooth" => ui.switch(x + IN - 42., y + 4., on, move |a| net::set_bt(a, !on)),
+        _ => {}
+    }
+    y += 38.;
+
+    let b = r(x, y, IN, list_height(rows.len()));
+    card(ui, b, 16.);
+    if rows.is_empty() {
+        let t = match page {
+            "sound" => "No output devices".into(),
+            _ if !on => format!("{title} is off"),
+            "wifi" => "Looking for networks…".into(),
+            _ => "Looking for devices…".into(),
+        };
+        ui.text(b, &t, font(12.).color(dim), Al::Center);
+    }
+    let area = b.inset(6.);
+    let most = (rows.len() as f32 * 40. - area.h).max(0.);
+    a.s.control.scroll = a.s.control.scroll.clamp(0., most);
+    let top = area.y - a.s.control.scroll;
+    ui.set_clip(Some((area, 10.)));
+    for (i, row) in rows.into_iter().enumerate() {
+        let k = r(area.x, top + 40. * i as f32, area.w, 40.);
+        if k.bottom() <= area.y || k.y >= area.bottom() {
+            continue;
+        }
+        let act = row.act;
+        if ui.click(k, move |a| act(a)) {
+            ui.c.rect(k, 10., th.ink.a(0.09));
+        }
+        let d = r(k.x + 6., k.y + 6., 28., 28.);
+        ui.c.rect(d, 14., if row.on { th.primary } else { th.ink.a(0.13) });
+        ui.glyph(d, row.icon, 16., if row.on { Col::WHITE } else { th.ink });
+        let (tx, tw) = (k.x + 43., k.w - 43. - 28.);
+        let ty = if row.status.is_empty() { k.y + 11. } else { k.y + 4. };
+        ui.text(r(tx, ty, tw, 18.), &row.title, font(13.), Al::Left);
+        ui.text(r(tx, ty + 17., tw, 14.), &row.status, font(11.).color(dim), Al::Left);
+        if row.lock {
+            ui.glyph(r(k.right() - 21., k.y, 13., 40.), "lock", 13., th.ink.a(0.5));
+        }
+    }
+    ui.set_clip(None);
+    ui.scroll(b, |a, dy| {
+        a.s.control.scroll += dy;
+        a.redraw(NAME);
+    });
+    y = b.bottom() + 8.;
+    if !more.is_empty() {
+        let k = r(x, y, IN, 34.);
+        card(ui, k, 12.);
+        let over = ui.click(k, move |a| {
+            a.close_popup();
+            a.niri_spawn(&[program]);
+        });
+        ui.c.rect(k, 12., th.ink.a(if over { 0.08 } else { 0. }));
+        ui.text(r(x + 13., y, IN - 26., 34.), more, font(12.), Al::Left);
+    }
+}
+
+// ---- password
+fn ask_title(q: &(String, bool)) -> String {
+    format!("{} “{}”", if q.1 { "Wrong password for" } else { "Enter the password for" }, q.0)
+}
+fn ask_height(ui: &mut Ui, q: &(String, bool)) -> f32 {
+    4. + ui.height(&ask_title(q), font(14.).bold(), IN - 8., 3) + 10. + 34. + 10. + 28.
+}
+fn ask_view(a: &mut App, ui: &mut Ui, x: f32, y: f32, q: &(String, bool)) {
+    let mut y = y + 4.;
+    y += ui.para(x + 4., y, IN - 8., &ask_title(q), font(14.).bold(), 3, Al::Left) + 10.;
+    if let Some(i) = &a.s.control.password {
+        ui.input(r(x, y, IN, 34.), i, "Password", true, |_| {});
+    }
+    y += 44.;
+    let (jw, cw) = (ui.button_width("Join"), ui.button_width("Cancel"));
+    let ok = long_enough(a);
+    ui.button(r(x + IN - jw, y, jw, 28.), "Join", true, ok, submit);
+    ui.button(r(x + IN - jw - 8. - cw, y, cw, 28.), "Cancel", false, true, forget_password);
 }

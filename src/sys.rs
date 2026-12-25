@@ -35,6 +35,7 @@ pub fn power(a: &mut App, what: &str) {
 pub fn set_awake(a: &mut App, on: bool) {
     a.s.sys.awake = on;
     a.inhibit_idle(on);
+    crate::osd::switch(a, "Keep Awake", on, "coffee", "coffee");
     a.redraw_all();
 }
 /// Warmer colours, by wlsunset; `night.kelvin` in the settings
