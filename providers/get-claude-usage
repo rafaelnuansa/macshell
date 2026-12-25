@@ -1,0 +1,849 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Caches, history and state hold account data: keep them owner-only.
+umask 077
+
+CLAUDE_DIR="$(realpath -m -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}")"
+CREDENTIALS="${CLAUDE_DIR}/.credentials.json"
+# stats-cache.json is Claude Code's own file — read-only from here, never written.
+STATS_CACHE="${CLAUDE_DIR}/stats-cache.json"
+PROJECTS_DIR="${CLAUDE_DIR}/projects"
+# Plugin-owned caches live in the XDG cache dir alongside every other adapter,
+# never inside another tool's config directory.
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/AiOverviewControl"
+PRICING_CACHE="${CACHE_DIR}/claude-pricing-cache.json"
+# Never reuse an unscoped usage snapshot: it may belong to another account.
+CONFIG_HASH="$(printf '%s' "$CLAUDE_DIR" | sha256sum | cut -d ' ' -f 1)"
+ACCOUNT_CACHE="${CACHE_DIR}/claude-profiles/${CONFIG_HASH}"
+USAGE_CACHE="${ACCOUNT_CACHE}/claude-usage-cache.json"
+TRANSCRIPTS_CACHE="${ACCOUNT_CACHE}/claude-transcripts.tsv"
+VERSION_CACHE="${CACHE_DIR}/claude-version-cache.json"
+PREPAID_CACHE="${ACCOUNT_CACHE}/claude-prepaid-cache.json"
+USAGE_CACHE_TTL=120  # seconds
+# A rate-limited (429) or failing (5xx) usage endpoint is not asked again until
+# a backoff expires: USAGE_CACHE_TTL doubled per consecutive failure up to
+# USAGE_BACKOFF_MAX, or the server's Retry-After when that is longer. The state
+# sits in the account cache under the account lock, so every widget instance
+# (one per monitor) and every overlapping refresh honours it (issue #96).
+USAGE_BACKOFF="${ACCOUNT_CACHE}/claude-usage-backoff.json"
+USAGE_BACKOFF_MAX=1800  # seconds: cap of the doubling
+USAGE_RETRY_AFTER_MAX=3600  # seconds: the longest Retry-After honoured
+PREPAID_CACHE_TTL=600  # seconds: the credit balance moves with spend, not per poll
+# A 403 or 404 means the organization's credits cannot be read with this
+# sign-in (a Team member, a plan without usage credits). That answer does not
+# change per poll, so it is not asked again for a day (issue #123).
+PREPAID_UNAVAILABLE_TTL=86400  # seconds
+# Rate limits Claude Code passed to providers/claude-statusline-bridge. A
+# reading confirmed within STATUSLINE_MAX_AGE replaces the endpoint's session
+# and weekly numbers when it is newer, and stretches the endpoint's cache to
+# STATUSLINE_USAGE_TTL: the endpoint is then only asked for what the status
+# line does not carry (the model-scoped week, extra usage, limit resets).
+STATUSLINE_READING="${ACCOUNT_CACHE}/claude-statusline.json"
+STATUSLINE_MAX_AGE=600  # seconds
+STATUSLINE_USAGE_TTL=900  # seconds
+# A usage snapshot is valid with the canonical `limits[]` array (Claude 5),
+# the older flat five_hour or seven_day objects, or, for a usage-billed seat
+# (Enterprise) that has no session or weekly window, its extra_usage or spend
+# object (issue #148); any of them feeds the parser below.
+USAGE_VALID='(.limits | type == "array" and length > 0) or (.five_hour | type == "object") or (.seven_day | type == "object") or (.extra_usage | type == "object") or (.spend | type == "object")'
+VERSION_CACHE_TTL=86400  # seconds: the CLI version changes on upgrade, not per refresh
+# shellcheck source=providers/claude-profile-common
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claude-profile-common"
+# shellcheck source=providers/http-common
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/http-common"
+LITELLM_URL="https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+
+mkdir -p "$ACCOUNT_CACHE"
+# Overlapping refreshes may request the same profile concurrently. Serialize
+# account-local cache reads and rewrites.
+exec 8>"${ACCOUNT_CACHE}/lock"
+flock 8
+# A run killed mid-rewrite (refresh timeout, shell restart) leaves its partial
+# transcript or credits cache behind. Holding the account lock means no live
+# run owns one now. 1.22.0 scoped the account caches, so the unscoped copies
+# are dead.
+TX_NEW=""
+trap '[ -z "$TX_NEW" ] || rm -f "$TX_NEW"' EXIT
+rm -f "$TRANSCRIPTS_CACHE".?????? "$PREPAID_CACHE".?????? "${CACHE_DIR}/claude-transcripts.tsv" \
+    "${CACHE_DIR}"/claude-transcripts.tsv.?????? "${CACHE_DIR}/claude-usage-cache.json"
+# One-time migration: these caches used to be written into ~/.claude. Move the
+# data across so the refreshed paths stay warm, then leave no trace behind.
+for legacy in pricing-cache usage-cache; do
+    if [ -f "${CLAUDE_DIR}/${legacy}.json" ]; then
+        target="$PRICING_CACHE"
+        [ "$legacy" != "usage-cache" ] || target="$USAGE_CACHE"
+        mv "${CLAUDE_DIR}/${legacy}.json" "$target" 2>/dev/null \
+            || rm -f "${CLAUDE_DIR}/${legacy}.json"
+    fi
+done
+# Pricing and version caches are shared by every profile, which the dispatcher
+# runs in parallel under different per-account locks. Replace them with a
+# rename so a concurrent reader never sees a half-written file.
+atomic_write() {
+    local tmp
+    tmp="$(mktemp "$1.XXXXXX")" || return 1
+    # -T: replace the file itself, never move into a directory of that name.
+    if cat > "$tmp" && mv -fT "$tmp" "$1" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+# 1.17.2 kept a whole-aggregate cache here; per-transcript rows replace it.
+rm -f "${CACHE_DIR}/claude-local-stats.json"
+
+# The CLI version only matters for the User-Agent header; probe it at most
+# once a day instead of spawning `claude --version` on every refresh.
+CLAUDE_VERSION=""
+if [ -f "$VERSION_CACHE" ]; then
+    ver_ts=$(jq -r '.cached_at // 0' "$VERSION_CACHE" 2>/dev/null || echo 0)
+    ver_val=$(jq -r '.version // ""' "$VERSION_CACHE" 2>/dev/null || echo "")
+    if [ -n "$ver_val" ] && [ $(( $(date +%s) - ver_ts )) -lt "$VERSION_CACHE_TTL" ]; then
+        CLAUDE_VERSION="$ver_val"
+    fi
+fi
+if [ -z "$CLAUDE_VERSION" ]; then
+    CLAUDE_VERSION=$(claude --version 2>/dev/null | head -1 | grep -oP '[\d.]+' || echo "2.0.0")
+    if ver_json=$(jq -cn --arg v "$CLAUDE_VERSION" '{cached_at: (now | floor), version: $v}' 2>/dev/null); then
+        printf '%s\n' "$ver_json" | atomic_write "$VERSION_CACHE" 2>/dev/null || true
+    fi
+fi
+TODAY=$(date +%Y-%m-%d)
+# Calendar week: Monday to Sunday
+DOW=$(date +%u)  # 1=Monday, 7=Sunday
+WEEK_START=$(date -d "$((DOW - 1)) days ago" +%Y-%m-%d)
+# Calendar month: 1st of current month
+MONTH_START=$(date +%Y-%m-01)
+
+# Defaults
+SUBSCRIPTION_TYPE="unknown"
+RATE_LIMIT_TIER="unknown"
+FIVE_HOUR_UTIL=0
+FIVE_HOUR_RESET=""
+SEVEN_DAY_UTIL=0
+SEVEN_DAY_RESET=""
+SCOPED_LIMIT_UTIL=0
+SCOPED_LIMIT_RESET=""
+SCOPED_LIMIT_MODEL=""
+SCOPED_LIMIT_ACTIVE="false"
+EXTRA_USAGE_ENABLED="false"
+EXTRA_USAGE_UTIL=0
+EXTRA_USAGE_USED=0
+EXTRA_USAGE_LIMIT=0
+EXTRA_USAGE_CURRENCY=""
+EXTRA_USAGE_DECIMALS=2
+EXTRA_USAGE_LIMIT_REACHED="false"
+EXTRA_USAGE_DISABLED_REASON=""
+# Whether the snapshot has a session or weekly window, and the spend cap
+# window that stands in when it has neither (a usage-billed seat).
+PLAN_WINDOWS=""
+SPEND_UTIL=""
+SPEND_RESET=""
+SPEND_PERIOD=""
+# One-line JSON objects (or empty): the dispatcher parses them with fromjson.
+CLAUDE_SPEND=""
+CLAUDE_PREPAID=""
+CLAUDE_RESETS=""
+API_RESPONSE='{}'
+# Epoch second the shown usage snapshot was fetched. A cached or fallback
+# snapshot keeps its own fetch time so the widget can flag it as stale.
+USAGE_UPDATED_AT=""
+# Epoch second of the next usage request while a backoff holds, and why
+# ("rate_limited" for HTTP 429, "server_error" for 5xx).
+USAGE_RETRY_AT=""
+USAGE_RETRY_REASON=""
+USAGE_ERROR_KIND=""
+USAGE_ERROR_MESSAGE=""
+
+WEEK_TOKENS=0
+WEEK_MESSAGES=0
+WEEK_SESSIONS=0
+MONTH_TOKENS=0
+WEEK_MODELS=""
+WEEK_MODEL_COSTS=""
+WEEK_PROJECTS=""
+DAILY="0,0,0,0,0,0,0"
+
+TODAY_COST="0.00"
+WEEK_COST="0.00"
+MONTH_COST="0.00"
+DAILY_COSTS="0,0,0,0,0,0,0"
+
+ALLTIME_SESSIONS=0
+ALLTIME_MESSAGES=0
+FIRST_SESSION="unknown"
+
+# --- Pricing cache (refresh once per day from LiteLLM) ---
+# LiteLLM's pricing table is third-party data fetched from
+# raw.githubusercontent.com; AIOC_NO_LITELLM=1 opts out (cost fields then fall
+# back to the last cached snapshot, or 0.00 when no snapshot exists).
+PRICING_JSON=""
+refresh_pricing() {
+    [ "${AIOC_NO_LITELLM:-0}" = "1" ] && return 1
+    local raw
+    raw=$(curl -s --max-time 10 "$LITELLM_URL" 2>/dev/null) || return 1
+    # Dynamically extract pricing for all Claude model families
+    # Pattern: "claude-{family}-{major}[-{minor}]" (no date suffix, no provider
+    # prefix). Single-number versions (e.g. claude-fable-5) must match too,
+    # otherwise whole families silently price at $0.
+    # Groups by family name, takes the latest version per family
+    local result
+    result=$(echo "$raw" | jq -c '{
+        schema: 2,
+        updated: "'"$TODAY"'",
+        models: ([to_entries[]
+            | select(.key | test("^claude-[a-z]+-[0-9]+(-[0-9]+)?$"))
+            | select(.value.input_cost_per_token > 0)
+            | {
+                family: (.key | split("-") | .[1]),
+                key: .key,
+                value: .value
+              }
+        ] | group_by(.family)
+          | map(sort_by(.key) | last
+              | {key: .family, value: {
+                    input: .value.input_cost_per_token,
+                    output: .value.output_cost_per_token,
+                    cache_read: .value.cache_read_input_token_cost,
+                    cache_write: .value.cache_creation_input_token_cost
+                }})
+          | from_entries)
+    }' 2>/dev/null) || return 1
+
+    # Validate that we got at least one model with pricing
+    local check
+    check=$(echo "$result" | jq -r '.models | to_entries | length' 2>/dev/null) || return 1
+    [ "$check" -gt 0 ] 2>/dev/null && printf '%s\n' "$result" | atomic_write "$PRICING_CACHE" && return 0
+    return 1
+}
+
+if [ -f "$PRICING_CACHE" ]; then
+    cached_date=$(jq -r '.updated // ""' "$PRICING_CACHE" 2>/dev/null || echo "")
+    cached_schema=$(jq -r '.schema // 0' "$PRICING_CACHE" 2>/dev/null || echo 0)
+    if [ "$cached_date" != "$TODAY" ] || [ "$cached_schema" != "2" ]; then
+        refresh_pricing || true
+    fi
+    PRICING_JSON=$(cat "$PRICING_CACHE")
+else
+    refresh_pricing || true
+    [ -f "$PRICING_CACHE" ] && PRICING_JSON=$(cat "$PRICING_CACHE")
+fi
+
+# Build awk-friendly pricing string: "opus:input:output:cache_read:cache_write,sonnet:...,haiku:..."
+PRICING_AWK=""
+if [ -n "$PRICING_JSON" ]; then
+    PRICING_AWK=$(echo "$PRICING_JSON" | jq -r '
+        [.models | to_entries[] | "\(.key):\(.value.input):\(.value.output):\(.value.cache_read):\(.value.cache_write)"]
+        | join(",")' 2>/dev/null || echo "")
+fi
+
+# --- Usage endpoint backoff (issue #96) ---
+BACKOFF_UNTIL=0
+BACKOFF_FAILURES=0
+BACKOFF_STATUS=""
+if [ -f "$USAGE_BACKOFF" ]; then
+    IFS=$'\t' read -r BACKOFF_UNTIL BACKOFF_FAILURES BACKOFF_STATUS < <(jq -r '
+        [((.until | numbers | floor) // 0), ((.failures | numbers | floor) // 0),
+         ((.status | strings | select(test("^[0-9]{3}$"))) // "")] | @tsv' "$USAGE_BACKOFF" 2>/dev/null) || true
+    case "$BACKOFF_UNTIL" in '' | *[!0-9]*) BACKOFF_UNTIL=0 ;; esac
+    case "$BACKOFF_FAILURES" in '' | *[!0-9]*) BACKOFF_FAILURES=0 ;; esac
+fi
+
+# True while a recorded backoff still holds. A deadline further away than the
+# longest delay ever recorded means the clock moved back: ignore it.
+usage_backoff_active() {
+    local now
+    now="$(date +%s)"
+    [ "$BACKOFF_UNTIL" -gt "$now" ] && [ $(( BACKOFF_UNTIL - now )) -le "$USAGE_RETRY_AFTER_MAX" ]
+}
+
+# Seconds the server asked to wait in its last Retry-After header (delay in
+# seconds or an HTTP date), or nothing. Always succeeds.
+retry_after_seconds() {
+    local value at now
+    value="$(tr -d '\r' < "$1" 2>/dev/null \
+        | awk 'tolower($0) ~ /^retry-after:/ { sub(/^[^:]*:[ \t]*/, ""); v = $0 } END { print v }' || true)"
+    if [[ "$value" =~ ^[0-9]{1,7}$ ]]; then
+        printf '%s\n' "$(( 10#$value ))"
+    elif [ -n "$value" ] && [ "${#value}" -le 64 ] && at="$(date -d "$value" +%s 2>/dev/null)"; then
+        now="$(date +%s)"
+        [ "$at" -le "$now" ] || printf '%s\n' "$(( at - now ))"
+    fi
+    return 0
+}
+
+# Records one more failed request ($1: HTTP status, $2: response headers).
+record_usage_backoff() {
+    local delay retry_after now i
+    BACKOFF_FAILURES=$(( BACKOFF_FAILURES + 1 ))
+    [ "$BACKOFF_FAILURES" -le 16 ] || BACKOFF_FAILURES=16
+    delay="$USAGE_CACHE_TTL"
+    for (( i = 1; i < BACKOFF_FAILURES && delay < USAGE_BACKOFF_MAX; i++ )); do
+        delay=$(( delay * 2 ))
+    done
+    [ "$delay" -le "$USAGE_BACKOFF_MAX" ] || delay="$USAGE_BACKOFF_MAX"
+    retry_after="$(retry_after_seconds "$2")"
+    [ -z "$retry_after" ] || [ "$retry_after" -le "$delay" ] || delay="$retry_after"
+    [ "$delay" -le "$USAGE_RETRY_AFTER_MAX" ] || delay="$USAGE_RETRY_AFTER_MAX"
+    now="$(date +%s)"
+    BACKOFF_UNTIL=$(( now + delay ))
+    BACKOFF_STATUS="$1"
+    jq -cn --argjson until "$BACKOFF_UNTIL" --argjson failures "$BACKOFF_FAILURES" --arg status "$1" \
+        '{until: $until, failures: $failures, status: $status}' > "$USAGE_BACKOFF" 2>/dev/null || true
+}
+
+# While a backoff holds, reports when the next usage request goes out and why
+# ("rate_limited" for HTTP 429, "server_error" for 5xx). Always succeeds.
+note_usage_backoff() {
+    usage_backoff_active || return 0
+    USAGE_RETRY_AT="$BACKOFF_UNTIL"
+    USAGE_RETRY_REASON="server_error"
+    [ "$BACKOFF_STATUS" != "429" ] || USAGE_RETRY_REASON="rate_limited"
+}
+
+# Serves the last good snapshot after a failed or skipped request ($1: the
+# HTTP status behind it), or reports the failure when there is none.
+use_usage_fallback() {
+    local status="$1" next=""
+    note_usage_backoff
+    [ -z "$USAGE_RETRY_AT" ] || next=" Next attempt after $(date -d "@${USAGE_RETRY_AT}" +%H:%M)."
+    if jq -e ".data | ${USAGE_VALID}" "$USAGE_CACHE" >/dev/null 2>&1; then
+        # Transient failure (429, 5xx, network): fall back to the last
+        # good snapshot even past its TTL instead of erroring the card.
+        # It keeps its own fetch time: reporting it as fresh would hide
+        # that the endpoint has been failing (issue #89).
+        API_RESPONSE=$(jq -r '.data' "$USAGE_CACHE" 2>/dev/null || echo '{}')
+        USAGE_UPDATED_AT=$(jq -r '.cached_at // empty | numbers | floor' "$USAGE_CACHE" 2>/dev/null || true)
+    elif [ "$status" = "429" ]; then
+        USAGE_ERROR_KIND="network"
+        USAGE_ERROR_MESSAGE="Claude usage endpoint is rate limited (HTTP 429).${next}"
+    else
+        USAGE_ERROR_KIND="network"
+        USAGE_ERROR_MESSAGE="Claude usage request failed with HTTP ${status:-unknown}.${next}"
+    fi
+}
+
+# Claude Code cancels a status line command when the next update starts, so
+# a bridge can die between its temporary file and the rename; sweep leftovers
+# old enough that no bridge is still writing them.
+find "$ACCOUNT_CACHE" -maxdepth 1 -name 'claude-statusline.json.??????' -mmin +1 -delete 2>/dev/null || true
+# Epoch second of a fresh status line reading, or empty.
+STATUSLINE_AT=""
+USAGE_SOURCE="endpoint"
+if [ -f "$STATUSLINE_READING" ]; then
+    STATUSLINE_AT=$(jq -r --argjson now "$(date +%s)" --argjson max "$STATUSLINE_MAX_AGE" '
+        select((.at | type) == "number" and ($now - .at) >= -60 and ($now - .at) < $max
+            and ((.five_hour | type) == "object" or (.seven_day | type) == "object"))
+        | .at | floor' "$STATUSLINE_READING" 2>/dev/null || true)
+fi
+usage_ttl="$USAGE_CACHE_TTL"
+[ -z "$STATUSLINE_AT" ] || usage_ttl="$STATUSLINE_USAGE_TTL"
+
+# --- Subscription & API Usage (with a short cache to avoid rate limits) ---
+# A truncated or hand-edited credentials file must not take the local
+# analytics down with it (jq would exit non-zero under set -e).
+if [ -f "$CREDENTIALS" ] && ! jq -e '.claudeAiOauth | type == "object"' "$CREDENTIALS" >/dev/null 2>&1; then
+    USAGE_ERROR_KIND="authentication"
+    USAGE_ERROR_MESSAGE="Claude credentials could not be read. Run: claude auth login --claudeai"
+elif [ -f "$CREDENTIALS" ]; then
+    SUBSCRIPTION_TYPE=$(jq -r '(.claudeAiOauth.subscriptionType | strings | gsub("[\\r\\n]"; " ")) // "unknown"' "$CREDENTIALS")
+    RATE_LIMIT_TIER=$(jq -r '(.claudeAiOauth.rateLimitTier | strings | gsub("[\\r\\n]"; " ")) // "unknown"' "$CREDENTIALS")
+
+    # Check if cached usage data is still fresh
+    USE_CACHE=false
+    if [ -f "$USAGE_CACHE" ]; then
+        cache_ts=$(jq -r '.cached_at // 0' "$USAGE_CACHE" 2>/dev/null || echo 0)
+        now_ts=$(date +%s)
+        age=$(( now_ts - cache_ts ))
+        if [ "$age" -ge 0 ] && [ "$age" -lt "$usage_ttl" ] \
+            && jq -e ".data | ${USAGE_VALID}" "$USAGE_CACHE" >/dev/null 2>&1; then
+            USE_CACHE=true
+        fi
+    fi
+
+    if [ "$USE_CACHE" = true ]; then
+        API_RESPONSE=$(jq -r '.data' "$USAGE_CACHE" 2>/dev/null || echo '{}')
+        USAGE_UPDATED_AT="$cache_ts"
+    elif usage_backoff_active; then
+        # The endpoint asked for a pause: asking again now only extends it.
+        use_usage_fallback "$BACKOFF_STATUS"
+    else
+        TOKEN=$(jq -r '(.claudeAiOauth.accessToken | strings | select(test("^[^\\s]+$"))) // ""' "$CREDENTIALS")
+        # The access token lasts about eight hours and Claude Code renews it,
+        # rotating the refresh token, whenever it starts. After a reboot
+        # nothing has started it yet. The plugin never rotates the token
+        # itself: `claude auth status` renews an expired token in place under
+        # the CLI's own rules, for the same config dir. A stamp keeps a token
+        # the CLI cannot renew from spawning one process per poll.
+        renew_claude_auth() {
+            local cli last now
+            cli="$(command -v claude 2>/dev/null || true)"
+            [ -n "$cli" ] || [ ! -x "$HOME/.local/bin/claude" ] || cli="$HOME/.local/bin/claude"
+            [ -n "$cli" ] || return 1
+            last="$(cat "${ACCOUNT_CACHE}/auth-renew" 2>/dev/null || true)"
+            now="$(date +%s)"
+            case "$last" in
+                '' | *[!0-9]*) ;;
+                *) [ $(( now - last )) -lt 0 ] \
+                    || [ $(( now - last )) -ge "${CLAUDE_AUTH_RENEW_COOLDOWN:-300}" ] || return 1 ;;
+            esac
+            printf '%s\n' "$now" > "${ACCOUNT_CACHE}/auth-renew" 2>/dev/null || true
+            timeout 20 "$cli" auth status >/dev/null 2>&1 </dev/null || true
+            local renewed
+            renewed=$(jq -r '(.claudeAiOauth.accessToken | strings | select(test("^[^\\s]+$"))) // ""' "$CREDENTIALS" 2>/dev/null || true)
+            [ -n "$renewed" ] && [ "$renewed" != "$TOKEN" ] || return 1
+            TOKEN="$renewed"
+        }
+        fetch_claude_usage() {
+            # Arguments in an array keep the call itself on one line, so
+            # coverage attributes it; the token stays in the --config pipe.
+            local -a request=(-sS --max-time 8 -o "$usage_body" -D "$usage_headers" -w '%{http_code}'
+                -H "Accept: application/json"
+                -H "Content-Type: application/json"
+                -H "User-Agent: claude-cli/${CLAUDE_VERSION} (external, cli)"
+                -H "anthropic-beta: oauth-2025-04-20"
+                "https://api.anthropic.com/api/oauth/usage?cedar_ember=1")
+            usage_status=$(curl "${request[@]}" --config <(curl_header_config "Authorization: Bearer ${TOKEN}") 2>/dev/null || true)
+        }
+        # expiresAt is in milliseconds; renew a minute early.
+        if [ -n "$TOKEN" ] && jq -e '(.claudeAiOauth.expiresAt | type) == "number"
+                and .claudeAiOauth.expiresAt <= (now * 1000 + 60000)' "$CREDENTIALS" >/dev/null 2>&1; then
+            renew_claude_auth || true
+        fi
+        if [ -n "$TOKEN" ]; then
+            usage_body=$(mktemp)
+            usage_headers=$(mktemp)
+            fetch_claude_usage
+            # A token revoked before its expiry gets one renewal and retry.
+            if { [ "$usage_status" = "401" ] || [ "$usage_status" = "403" ]; } && renew_claude_auth; then
+                fetch_claude_usage
+            fi
+
+            if [ "$usage_status" = "200" ] \
+                && jq -e "${USAGE_VALID}" "$usage_body" >/dev/null 2>&1; then
+                API_RESPONSE=$(cat "$usage_body")
+                USAGE_UPDATED_AT="$(date +%s)"
+                jq -n --argjson data "$API_RESPONSE" --argjson at "$USAGE_UPDATED_AT" \
+                    '{cached_at: $at, data: $data}' > "$USAGE_CACHE" 2>/dev/null
+                rm -f "$USAGE_BACKOFF"
+            elif [ "$usage_status" = "401" ] || [ "$usage_status" = "403" ]; then
+                # Credentials are genuinely invalid — stale data would mislead.
+                USAGE_ERROR_KIND="authentication"
+                USAGE_ERROR_MESSAGE="Claude OAuth credentials are invalid or expired. Run: claude auth login --claudeai"
+            else
+                case "$usage_status" in
+                    429 | 5[0-9][0-9]) record_usage_backoff "$usage_status" "$usage_headers" ;;
+                esac
+                use_usage_fallback "$usage_status"
+            fi
+            rm -f "$usage_body" "$usage_headers"
+        else
+            USAGE_ERROR_KIND="authentication"
+            USAGE_ERROR_MESSAGE="Claude OAuth access token is missing. Run: claude auth login --claudeai"
+        fi
+    fi
+
+    # The Claude 5 rollout added a canonical `limits[]` array (kind: session /
+    # weekly_all / weekly_scoped). Prefer it when present; the flat five_hour /
+    # seven_day objects remain as fallback for older API responses.
+    FIVE_HOUR_UTIL=$(echo "$API_RESPONSE" | jq -r '([.limits[]? | select(.kind == "session")] | .[0].percent) // .five_hour.utilization // 0')
+    FIVE_HOUR_RESET=$(echo "$API_RESPONSE" | jq -r '([.limits[]? | select(.kind == "session")] | .[0].resets_at) // .five_hour.resets_at // ""')
+    SEVEN_DAY_UTIL=$(echo "$API_RESPONSE" | jq -r '([.limits[]? | select(.kind == "weekly_all")] | .[0].percent) // .seven_day.utilization // 0')
+    SEVEN_DAY_RESET=$(echo "$API_RESPONSE" | jq -r '([.limits[]? | select(.kind == "weekly_all")] | .[0].resets_at) // .seven_day.resets_at // ""')
+
+    # A status line reading newer than the snapshot wins for the windows it
+    # carries. It also stands in when the endpoint failed with no snapshot to
+    # fall back on (a rate limit, a network error), but never for rejected
+    # credentials.
+    if [ -n "$STATUSLINE_AT" ] && [ "$USAGE_ERROR_KIND" != "authentication" ] \
+        && { [ -z "$USAGE_UPDATED_AT" ] || [ "$STATUSLINE_AT" -gt "$USAGE_UPDATED_AT" ]; }; then
+        while IFS=$'\t' read -r slot pct reset; do
+            case "$slot" in
+                five_hour) FIVE_HOUR_UTIL="$pct"; FIVE_HOUR_RESET="$reset" ;;
+                seven_day) SEVEN_DAY_UTIL="$pct"; SEVEN_DAY_RESET="$reset" ;;
+            esac
+        done < <(jq -r '["five_hour", "seven_day"][] as $k | .[$k] | objects
+            | [$k, .usedPercent, (.resetsAt | todate)] | @tsv' "$STATUSLINE_READING" 2>/dev/null || true)
+        USAGE_UPDATED_AT="$STATUSLINE_AT"
+        USAGE_SOURCE="statusline"
+        USAGE_ERROR_KIND=""
+        USAGE_ERROR_MESSAGE=""
+    fi
+
+    # Model-scoped weekly window (e.g. weekly Fable allowance on Pro/Max).
+    # Active scopes sort first so the binding limit wins when several exist.
+    SCOPED_QUERY='[.limits[]? | select(.kind == "weekly_scoped" and (.scope.model.display_name // "") != "")] | sort_by(if .is_active then 0 else 1 end)'
+    SCOPED_LIMIT_UTIL=$(echo "$API_RESPONSE" | jq -r "${SCOPED_QUERY} | .[0].percent // 0")
+    SCOPED_LIMIT_RESET=$(echo "$API_RESPONSE" | jq -r "${SCOPED_QUERY} | .[0].resets_at // \"\"")
+    SCOPED_LIMIT_MODEL=$(echo "$API_RESPONSE" | jq -r "${SCOPED_QUERY} | .[0].scope.model.display_name // \"\"")
+    SCOPED_LIMIT_ACTIVE=$(echo "$API_RESPONSE" | jq -r "${SCOPED_QUERY} | .[0].is_active // false")
+
+    EXTRA_USAGE_ENABLED=$(echo "$API_RESPONSE" | jq -r '.extra_usage.is_enabled // false')
+    EXTRA_USAGE_UTIL=$(echo "$API_RESPONSE" | jq -r '.extra_usage.utilization // 0')
+    EXTRA_USAGE_USED=$(echo "$API_RESPONSE" | jq -r '.extra_usage.used_credits // 0')
+    EXTRA_USAGE_LIMIT=$(echo "$API_RESPONSE" | jq -r '.extra_usage.monthly_limit // 0')
+    EXTRA_USAGE_CURRENCY=$(echo "$API_RESPONSE" | jq -r '.extra_usage.currency // ""')
+    EXTRA_USAGE_DECIMALS=$(echo "$API_RESPONSE" | jq -r '.extra_usage.decimal_places // 2')
+    EXTRA_USAGE_LIMIT_REACHED=$(echo "$API_RESPONSE" | jq -r '.extra_usage.spend_limit_reached // false')
+    EXTRA_USAGE_DISABLED_REASON=$(echo "$API_RESPONSE" | jq -r '.extra_usage.disabled_reason // "" | tostring')
+
+    # A usage-billed seat (Enterprise) has no session or weekly window: its
+    # only limit is the spend cap, so the card shows spend against that cap
+    # instead of two idle 0% windows (issue #148). As in Claude Code, the
+    # active limits[] entry, when there is one, names the cap's period
+    # (daily, weekly or monthly) and when it resets; extra_usage amounts are
+    # minor units and its utilization is already a percentage.
+    PLAN_WINDOWS=$(echo "$API_RESPONSE" | jq -r '([.limits[]? | select(.kind == "session" or .kind == "weekly_all")] | length > 0) or (.five_hour | type == "object") or (.seven_day | type == "object")' 2>/dev/null || true)
+    [ "$USAGE_SOURCE" != "statusline" ] || PLAN_WINDOWS=true
+    SPEND_WINDOW_FILTER='def minor: if type == "object" and (.amount_minor | type) == "number" then .amount_minor / pow(10; (.exponent // 2)) else null end; (.extra_usage // {}) as $x | ([.limits[]? | select(.is_active == true and (.group == "daily" or .group == "weekly" or .group == "monthly"))] | .[0] // {}) as $active | (.spend.limit | minor) as $cap | (if ($x.monthly_limit | type) == "number" and $x.monthly_limit > 0 then ($x.utilization // (($x.used_credits // 0) / $x.monthly_limit * 100)) elif ($cap | type) == "number" and $cap > 0 then (((.spend.used | minor) // 0) / $cap * 100) else empty end) as $pct | [$pct, ($active.resets_at // ""), ($active.group // "monthly")] | map(tostring) | join("\u001f")'
+    # Unit separators, not tabs: read would merge a missing reset into the next field.
+    IFS=$'\x1f' read -r SPEND_UTIL SPEND_RESET SPEND_PERIOD < <(echo "$API_RESPONSE" | jq -r "$SPEND_WINDOW_FILTER" 2>/dev/null || true) || true
+
+    # `spend` states money as minor units plus an exponent, so it is the
+    # unambiguous source for the monthly spend limit and what was spent.
+    CLAUDE_SPEND=$(echo "$API_RESPONSE" | jq -c '
+        def money: if type == "object" and (.amount_minor | type) == "number"
+            then {amount: (.amount_minor / pow(10; (.exponent // 2))), currency: (.currency // null)}
+            else null end;
+        .spend | select(type == "object")
+        | {enabled: (.enabled == true), used: (.used | money), limit: (.limit | money),
+           percent: (.percent // null), severity: (.severity // null)}' 2>/dev/null || true)
+
+    # Limit resets (the CLI calls the program cedar_ember): grants the account
+    # holds, how many resets each has left, and whether one is usable now.
+    CLAUDE_RESETS=$(echo "$API_RESPONSE" | jq -c '
+        .cedar_ember | select(type == "object")
+        | {eligible: (.eligible == true), reason: (.ineligible_reason // null),
+           atLimit: (.at_limit == true), cooldownUntil: (.cooldown_until // null),
+           items: [(.grants // [])[] | select(type == "object" and (.id | type) == "string") | {
+               id, title: (.label // ""), kind: (.type // null),
+               resetsLeft: ((.resets_left // 0) | if type == "number" then . else 0 end),
+               expiresAt: (.ends_at // null), usableNow: (.usable_now == true),
+               paused: (.paused == true), requiresLimit: (.use_requires_limit != false),
+               unavailableReason: (.unavailable_reason // null)}]}
+        | .available = ([.items[] | select(.paused | not) | .resetsLeft] | add // 0)
+        | .usableNow = any(.items[]; .usableNow and (.paused | not) and .resetsLeft > 0)' 2>/dev/null || true)
+
+    # Usage credits (prepaid and promotional) live on an organization
+    # endpoint. Every answer is recorded with the organization it is for, so
+    # each widget instance and refresh asks at most once per TTL: a refusal
+    # (403, 404) for PREPAID_UNAVAILABLE_TTL and shows no balance, any other
+    # failure for PREPAID_CACHE_TTL and keeps the last good balance.
+    ORG_UUID="$(claude_org_uuid "$CLAUDE_DIR" || true)"
+    if [ -f "$PREPAID_CACHE" ] && [ -n "$ORG_UUID" ] && ! jq -e --arg org "$ORG_UUID" \
+            '.org == $org' "$PREPAID_CACHE" >/dev/null 2>&1; then
+        # Another organization's balance or refusal, or a 2.4.0 record that
+        # names none: never show or honour it.
+        rm -f "$PREPAID_CACHE"
+    fi
+    PREPAID_FRESH=false
+    if [ -f "$PREPAID_CACHE" ]; then
+        IFS=$'\t' read -r prepaid_ts prepaid_last < <(jq -r '
+            [((.checked_at // .cached_at) | numbers | floor) // 0,
+             ((.status | strings | select(test("^[0-9]{3}$"))) // "200")] | @tsv' \
+            "$PREPAID_CACHE" 2>/dev/null) || true
+        case "${prepaid_ts:-}" in '' | *[!0-9]*) prepaid_ts=0 ;; esac
+        prepaid_ttl="$PREPAID_CACHE_TTL"
+        case "${prepaid_last:-}" in 403 | 404) prepaid_ttl="$PREPAID_UNAVAILABLE_TTL" ;; esac
+        prepaid_age=$(( $(date +%s) - prepaid_ts ))
+        [ "$prepaid_age" -lt 0 ] || [ "$prepaid_age" -ge "$prepaid_ttl" ] || PREPAID_FRESH=true
+    fi
+    # A backoff covers this endpoint too: it shares the account's rate limit.
+    if [ "$PREPAID_FRESH" != true ] && [ -z "$USAGE_ERROR_KIND" ] && [ -z "$USAGE_RETRY_AT" ] \
+        && ! usage_backoff_active && [ -n "$ORG_UUID" ]; then
+        TOKEN=$(jq -r '(.claudeAiOauth.accessToken | strings | select(test("^[^\\s]+$"))) // ""' "$CREDENTIALS")
+        prepaid_body=$(mktemp)
+        prepaid_headers=$(mktemp)
+        declare -a prepaid_request=(-sS --max-time 8 -o "$prepaid_body" -D "$prepaid_headers" -w '%{http_code}'
+            -H "Accept: application/json"
+            -H "User-Agent: claude-cli/${CLAUDE_VERSION} (external, cli)"
+            -H "anthropic-beta: oauth-2025-04-20"
+            "https://api.anthropic.com/api/oauth/organizations/${ORG_UUID}/prepaid/credits")
+        prepaid_status=$(curl "${prepaid_request[@]}" --config <(curl_header_config "Authorization: Bearer ${TOKEN}") 2>/dev/null || true)
+        case "$prepaid_status" in [0-9][0-9][0-9]) ;; *) prepaid_status="000" ;; esac
+        # The answer and its time, with the balance to show until the next one.
+        prepaid_data="null"
+        if [ "$prepaid_status" = "200" ] && jq -e 'type == "object"' "$prepaid_body" >/dev/null 2>&1; then
+            prepaid_data="$(jq -c . "$prepaid_body")"
+        else
+            [ "$prepaid_status" != "200" ] || prepaid_status="000"
+            # The usage endpoint shares this rate limit: a 429 here pauses both.
+            [ "$prepaid_status" != "429" ] || record_usage_backoff "$prepaid_status" "$prepaid_headers"
+            # A refusal shows no balance; any other failure keeps the last one.
+            case "$prepaid_status" in 403 | 404) ;; *) prepaid_data="$(jq -c '.data // null' "$PREPAID_CACHE" 2>/dev/null || echo null)" ;; esac
+        fi
+        [ -n "$prepaid_data" ] || prepaid_data="null"
+        # Replaced with a rename: a run killed mid-write keeps the last record.
+        prepaid_record="$(jq -cn --arg org "$ORG_UUID" --arg status "$prepaid_status" --argjson data "$prepaid_data" '{checked_at: (now | floor), status: $status, org: $org, data: $data}' 2>/dev/null)" && printf '%s\n' "$prepaid_record" | atomic_write "$PREPAID_CACHE" 2>/dev/null || true
+        rm -f "$prepaid_body" "$prepaid_headers"
+    fi
+    if [ -f "$PREPAID_CACHE" ]; then
+        CLAUDE_PREPAID=$(jq -c '
+            def minor($v; $e): if ($v | type) == "number" then $v / pow(10; $e) else null end;
+            .data | select(type == "object")
+            | (.balance.money // {}) as $money
+            | ($money.exponent // 2) as $exp
+            | {balance: (minor($money.amount_minor; $exp) // minor(.amount; 2)),
+               currency: ($money.currency // .currency // null),
+               promo: ([.promo_tranches[]? | .remaining_amount_minor_units | numbers] | if length > 0 then add / pow(10; $exp) else null end),
+               expiresAt: (.next_expires_at // null)}
+            | select(.balance != null)' "$PREPAID_CACHE" 2>/dev/null || true)
+    fi
+    # Also when the snapshot came from the cache or a credits 429 started the
+    # pause: the card names the next try for as long as it holds.
+    [ "$USAGE_ERROR_KIND" = "authentication" ] || note_usage_backoff
+else
+    USAGE_ERROR_KIND="authentication"
+    USAGE_ERROR_MESSAGE="Claude credentials were not found. Run: claude auth login --claudeai"
+fi
+
+# --- Token consumption from JSONL session files ---
+# Per-transcript extraction cache: jq parses each session file once per
+# (size, mtime) and its assistant-message rows are kept in
+# claude-transcripts.tsv. A refresh re-parses only files that changed —
+# normally just the active session — and awk aggregates the cached rows.
+# Rows carry the local date, so a UTC-offset change rebuilds the cache.
+# ponytail: a changed file is re-parsed whole; parse from the previous size
+# if long active sessions ever make that slow.
+if [ -d "$PROJECTS_DIR" ]; then
+    TX_HEADER="#aioc-claude-transcripts v2 $(date +%z)"
+    TX_NEW=$(mktemp "${TRANSCRIPTS_CACHE}.XXXXXX")
+    TX_CURRENT=$(find "$PROJECTS_DIR" -name "*.jsonl" -mtime -31 -printf '%P\t%s:%T@\n' 2>/dev/null || true)
+
+    echo "$TX_HEADER" > "$TX_NEW"
+    if [ -f "$TRANSCRIPTS_CACHE" ] && [ "$(head -n 1 "$TRANSCRIPTS_CACHE")" = "$TX_HEADER" ]; then
+        # Keep rows whose file is still in the window with an unchanged stamp.
+        tail -n +2 "$TRANSCRIPTS_CACHE" \
+            | awk -F'\t' 'NR == FNR { cur[$1] = $2; next } ($1 in cur) && cur[$1] == $2' \
+                <(printf '%s\n' "$TX_CURRENT") - >> "$TX_NEW" || true
+    fi
+
+    # Stale = in the window but without any kept row (every parsed file leaves
+    # at least a "#" sentinel row, so empty transcripts are not re-parsed).
+    # Unreadable files are skipped, not cached, so they are retried later.
+    readable_transcripts() {
+        local path stamp
+        while IFS=$'\t' read -r path stamp; do
+            if [ -r "${PROJECTS_DIR}/${path}" ]; then printf '%s\t%s\n' "$path" "$stamp"; fi
+        done
+    }
+    TX_STALE=$(awk -F'\t' 'NR == FNR { if (FNR > 1) kept[$1 FS $2] = 1; next }
+            $1 != "" && !(($1 FS $2) in kept) { print $1 FS $2 }' "$TX_NEW" <(printf '%s\n' "$TX_CURRENT") \
+        | readable_transcripts || true)
+
+    # Paths get a "./" prefix: Claude project dirs start with "-", which
+    # jq would otherwise parse as options.
+    # Rows: path, stamp, local date, model, in, out, cache read, cache write, session, cwd, message id.
+    # message.id deduplicates multi-block assistant messages: Claude Code writes
+    # one JSONL line per content block and repeats the full usage object on each,
+    # so counting every line inflates tokens/cost (issue #131). First occurrence
+    # wins; id-less lines pass through.
+    # Timestamps in session JSONL are UTC; convert to the local day so
+    # buckets line up with WEEK_START/TODAY — raw UTC prefix as fallback.
+    # Rows (and the "#" sentinels) are only cached when every jq call
+    # succeeded; a failed batch is dropped and retried on the next refresh.
+    if [ -n "$TX_STALE" ] && TX_ROWS=$(cd "$PROJECTS_DIR" \
+        && printf '%s\n' "$TX_STALE" | cut -f1 | sed 's|^|./|' | xargs -r -d '\n' jq -r -R '
+            fromjson? | select(.type == "assistant" and (.timestamp | type == "string") and (.message.model? != "<synthetic>"))
+            | ((.timestamp | sub("\\.[0-9]+"; "") | fromdateiso8601?) // null) as $ts
+            | (if $ts != null then ($ts | strflocaltime("%Y-%m-%d")) else .timestamp[:10] end) as $date
+            | [(input_filename | ltrimstr("./")), $date, (.message.model // "unknown"),
+               (.message.usage.input_tokens // 0), (.message.usage.output_tokens // 0),
+               (.message.usage.cache_read_input_tokens // 0), (.message.usage.cache_creation_input_tokens // 0),
+               (.sessionId // "unknown"), ((.cwd // "unknown") | gsub("[,:\t]"; "_")),
+               ((.message.id // "") | tostring | gsub("[\t\r\n]"; "_"))] | @tsv' 2>/dev/null); then
+        printf '%s\n' "$TX_ROWS" \
+            | awk -F'\t' '!($NF != "" && seen[$NF]++)' \
+            | awk -F'\t' -v OFS='\t' 'NR == FNR { stamp[$1] = $2; print $1, $2, "#"; next }
+                ($1 in stamp) { path = $1; $1 = ""; print path, stamp[path] $0 }' <(printf '%s\n' "$TX_STALE") - >> "$TX_NEW"
+    fi
+    mv "$TX_NEW" "$TRANSCRIPTS_CACHE" 2>/dev/null || rm -f "$TX_NEW"
+    TX_NEW=""
+
+    # Calendar week dates: Monday (index 1) to Sunday (index 7)
+    DAY_DATES=""
+    for i in $(seq 0 6); do
+        d=$(date -d "$WEEK_START + ${i} days" +%Y-%m-%d)
+        DAY_DATES="${DAY_DATES:+${DAY_DATES},}${d}"
+    done
+
+    while IFS='=' read -r key value; do
+        case "$key" in
+            WEEK_TOKENS) WEEK_TOKENS="$value" ;;
+            WEEK_MESSAGES) WEEK_MESSAGES="$value" ;;
+            WEEK_SESSIONS) WEEK_SESSIONS="$value" ;;
+            WEEK_PROJECTS) WEEK_PROJECTS="$value" ;;
+            MONTH_TOKENS) MONTH_TOKENS="$value" ;;
+            DAILY) DAILY="$value" ;;
+            WEEK_MODELS) WEEK_MODELS="$value" ;;
+            WEEK_MODEL_COSTS) WEEK_MODEL_COSTS="$value" ;;
+            TODAY_COST) TODAY_COST="$value" ;;
+            WEEK_COST) WEEK_COST="$value" ;;
+            MONTH_COST) MONTH_COST="$value" ;;
+            DAILY_COSTS) DAILY_COSTS="$value" ;;
+        esac
+    done < <(tail -n +2 "$TRANSCRIPTS_CACHE" 2>/dev/null \
+        | awk -F'\t' -v week_start="$WEEK_START" -v month_start="$MONTH_START" -v today="$TODAY" -v day_dates="$DAY_DATES" -v pricing="$PRICING_AWK" '
+        BEGIN {
+            split(day_dates, dates, ",")
+            # Parse pricing: "opus:in:out:cr:cw,sonnet:in:out:cr:cw,haiku:in:out:cr:cw"
+            has_pricing = 0
+            if (pricing != "") {
+                n = split(pricing, pmodels, ",")
+                for (i = 1; i <= n; i++) {
+                    split(pmodels[i], pp, ":")
+                    price_in[pp[1]] = pp[2] + 0
+                    price_out[pp[1]] = pp[3] + 0
+                    price_cr[pp[1]] = pp[4] + 0
+                    price_cw[pp[1]] = pp[5] + 0
+                }
+                has_pricing = 1
+            }
+        }
+        $3 == "#" { next }
+        {
+            date = $3; model = $4
+            inp = $5 + 0; out = $6 + 0; cr = $7 + 0; cw = $8 + 0
+            sess = $9; proj = $10
+            total = inp + out + cr + cw
+
+            # Extract family from model name (claude-{family}-{version...})
+            n_parts = split(model, mparts, "-")
+            family = (n_parts >= 3 && mparts[1] == "claude") ? mparts[2] : model
+
+            day[date] += total
+            if (date >= week_start) {
+                week_model[family] += total
+                week_tokens += total
+                week_msgs++
+                week_sess[sess] = 1
+                # Top projects: each session line carries its real working
+                # directory in .cwd (commas/colons stripped for the CSV).
+                week_proj[proj] += total
+            }
+            if (date >= month_start) month_tokens += total
+
+            # Cost calculation
+            if (has_pricing && (family in price_in)) {
+                cost = inp * price_in[family] + out * price_out[family] + cr * price_cr[family] + cw * price_cw[family]
+                day_cost[date] += cost
+                if (date >= week_start) {
+                    week_cost += cost
+                    week_model_cost[family] += cost
+                }
+                if (date >= month_start) month_cost += cost
+            }
+        }
+        END {
+            printf "WEEK_TOKENS=%d\n", week_tokens + 0
+            printf "WEEK_MESSAGES=%d\n", week_msgs + 0
+            n = 0; for (s in week_sess) n++
+            printf "WEEK_SESSIONS=%d\n", n
+            printf "MONTH_TOKENS=%d\n", month_tokens + 0
+
+            daily = ""
+            for (i = 1; i <= 7; i++) {
+                val = (dates[i] in day) ? day[dates[i]] : 0
+                daily = daily (i > 1 ? "," : "") val + 0
+            }
+            printf "DAILY=%s\n", daily
+
+            models = ""
+            first = 1
+            for (m in week_model) {
+                if (week_model[m] > 0) {
+                    models = models (first ? "" : ",") m ":" week_model[m]
+                    first = 0
+                }
+            }
+            printf "WEEK_MODELS=%s\n", models
+
+            model_costs = ""
+            first = 1
+            for (m in week_model_cost) {
+                if (week_model_cost[m] > 0) {
+                    model_costs = model_costs (first ? "" : ",") m ":" sprintf("%.2f", week_model_cost[m])
+                    first = 0
+                }
+            }
+            printf "WEEK_MODEL_COSTS=%s\n", model_costs
+
+            # Top 5 projects by tokens, descending
+            projects = ""
+            for (k = 1; k <= 5; k++) {
+                best = ""
+                for (p in week_proj) if (best == "" || week_proj[p] > week_proj[best]) best = p
+                if (best == "") break
+                projects = projects (k > 1 ? "," : "") best ":" sprintf("%d", week_proj[best])
+                delete week_proj[best]
+            }
+            printf "WEEK_PROJECTS=%s\n", projects
+
+            # Cost outputs
+            daily_costs = ""
+            for (i = 1; i <= 7; i++) {
+                val = (dates[i] in day_cost) ? day_cost[dates[i]] : 0
+                daily_costs = daily_costs (i > 1 ? "," : "") sprintf("%.2f", val)
+            }
+            printf "DAILY_COSTS=%s\n", daily_costs
+            printf "TODAY_COST=%.2f\n", (today in day_cost) ? day_cost[today] : 0
+            printf "WEEK_COST=%.2f\n", week_cost + 0
+            printf "MONTH_COST=%.2f\n", month_cost + 0
+        }')
+fi
+
+# --- All-time from stats cache (supplementary) ---
+if [ -f "$STATS_CACHE" ]; then
+    ALLTIME_SESSIONS=$(jq -r '.totalSessions // 0' "$STATS_CACHE" 2>/dev/null || echo 0)
+    ALLTIME_MESSAGES=$(jq -r '.totalMessages // 0' "$STATS_CACHE" 2>/dev/null || echo 0)
+    FIRST_SESSION=$(jq -r '.firstSessionDate // "unknown"' "$STATS_CACHE" 2>/dev/null || echo "unknown")
+    FIRST_SESSION="${FIRST_SESSION%%T*}"
+fi
+
+# Output key=value pairs
+echo "SUBSCRIPTION_TYPE=${SUBSCRIPTION_TYPE}"
+echo "RATE_LIMIT_TIER=${RATE_LIMIT_TIER}"
+echo "FIVE_HOUR_UTIL=${FIVE_HOUR_UTIL}"
+echo "FIVE_HOUR_RESET=${FIVE_HOUR_RESET}"
+echo "SEVEN_DAY_UTIL=${SEVEN_DAY_UTIL}"
+echo "SEVEN_DAY_RESET=${SEVEN_DAY_RESET}"
+echo "SCOPED_LIMIT_UTIL=${SCOPED_LIMIT_UTIL}"
+echo "SCOPED_LIMIT_RESET=${SCOPED_LIMIT_RESET}"
+echo "SCOPED_LIMIT_MODEL=${SCOPED_LIMIT_MODEL}"
+echo "SCOPED_LIMIT_ACTIVE=${SCOPED_LIMIT_ACTIVE}"
+echo "EXTRA_USAGE_ENABLED=${EXTRA_USAGE_ENABLED}"
+echo "EXTRA_USAGE_UTIL=${EXTRA_USAGE_UTIL}"
+echo "EXTRA_USAGE_USED=${EXTRA_USAGE_USED}"
+echo "EXTRA_USAGE_LIMIT=${EXTRA_USAGE_LIMIT}"
+echo "EXTRA_USAGE_CURRENCY=${EXTRA_USAGE_CURRENCY}"
+echo "EXTRA_USAGE_DECIMALS=${EXTRA_USAGE_DECIMALS}"
+echo "EXTRA_USAGE_LIMIT_REACHED=${EXTRA_USAGE_LIMIT_REACHED}"
+echo "EXTRA_USAGE_DISABLED_REASON=${EXTRA_USAGE_DISABLED_REASON}"
+echo "PLAN_WINDOWS=${PLAN_WINDOWS}"
+echo "SPEND_UTIL=${SPEND_UTIL}"
+echo "SPEND_RESET=${SPEND_RESET}"
+echo "SPEND_PERIOD=${SPEND_PERIOD}"
+echo "CLAUDE_SPEND=${CLAUDE_SPEND}"
+echo "CLAUDE_PREPAID=${CLAUDE_PREPAID}"
+echo "CLAUDE_RESETS=${CLAUDE_RESETS}"
+echo "USAGE_UPDATED_AT=${USAGE_UPDATED_AT}"
+echo "USAGE_SOURCE=${USAGE_SOURCE}"
+echo "USAGE_RETRY_AT=${USAGE_RETRY_AT}"
+echo "USAGE_RETRY_REASON=${USAGE_RETRY_REASON}"
+echo "USAGE_ERROR_KIND=${USAGE_ERROR_KIND}"
+echo "USAGE_ERROR_MESSAGE=${USAGE_ERROR_MESSAGE}"
+echo "WEEK_MESSAGES=${WEEK_MESSAGES}"
+echo "WEEK_SESSIONS=${WEEK_SESSIONS}"
+echo "WEEK_TOKENS=${WEEK_TOKENS}"
+echo "WEEK_MODELS=${WEEK_MODELS}"
+echo "WEEK_MODEL_COSTS=${WEEK_MODEL_COSTS}"
+echo "WEEK_PROJECTS=${WEEK_PROJECTS}"
+echo "ALLTIME_SESSIONS=${ALLTIME_SESSIONS}"
+echo "ALLTIME_MESSAGES=${ALLTIME_MESSAGES}"
+echo "FIRST_SESSION=${FIRST_SESSION}"
+echo "DAILY=${DAILY}"
+echo "MONTH_TOKENS=${MONTH_TOKENS}"
+echo "TODAY_COST=${TODAY_COST}"
+echo "WEEK_COST=${WEEK_COST}"
+echo "MONTH_COST=${MONTH_COST}"
+echo "DAILY_COSTS=${DAILY_COSTS}"

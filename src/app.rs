@@ -592,7 +592,8 @@ impl App {
         w.dirty |= again;
         buf.busy = true;
         w.bufs.push(buf);
-        if !again {
+        // Kept while a button is held: a drag draws again and again.
+        if !again && w.down.is_none() {
             w.bufs.retain(|b| {
                 if !b.busy {
                     b.buffer.destroy();
@@ -830,7 +831,7 @@ struct Released {
 impl Dispatch2<wl_buffer::WlBuffer, App> for Released {
     fn event(&self, app: &mut App, _: &wl_buffer::WlBuffer, e: wl_buffer::Event, _: &Connection, _: &QueueHandle<App>) {
         if let (wl_buffer::Event::Release, Some(w)) = (e, app.win(self.win)) {
-            let keep = w.dirty;
+            let keep = w.dirty || w.down.is_some();
             if let Some(i) = w.bufs.iter().position(|b| b.id == self.buf) {
                 w.bufs[i].busy = false;
                 if !keep {

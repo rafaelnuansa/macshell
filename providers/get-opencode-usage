@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Tokens and cost of today and the last 7 days, from OpenCode's own database.
+# Cut down from get-local-analytics and native/opencode.bash. Reads usage numbers only.
+set -euo pipefail
+fail() { jq -cn --arg m "$1" '{error: {message: $m}}'; exit 0; }
+db="${OPENCODE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode}/opencode.db"
+[ -f "$db" ] || fail "Not installed"
+sql() { sqlite3 -readonly -cmd '.timeout 1500' "$@"; }
+tables="$(sql "$db" "SELECT name FROM sqlite_master WHERE type = 'table'" 2>/dev/null)" || fail "Not available"
+has() { grep -Fqx "$1" <<<"$tables"; }
+
+fields="m.time_created AS at, json_extract(m.data, '\$.cost') AS cost,
+  COALESCE(json_extract(m.data, '\$.tokens.total'),
+    COALESCE(json_extract(m.data, '\$.tokens.input'), 0) + COALESCE(json_extract(m.data, '\$.tokens.output'), 0) +
+    COALESCE(json_extract(m.data, '\$.tokens.cache.read'), 0) + COALESCE(json_extract(m.data, '\$.tokens.cache.write'), 0)) AS tokens"
+recent="json_valid(m.data) AND json_type(m.data, '\$.tokens') = 'object'
+  AND m.time_created >= unixepoch('now', 'localtime', 'start of day', '-6 days', 'utc') * 1000"
+q=""
+# An upgraded database keeps the tables of version 1; version 2 owns the sessions in both.
+if has session_message && has session_v2; then
+  q="SELECT $fields FROM session_message m WHERE m.type = 'assistant' AND $recent"
+fi
+if has message && has session; then
+  old="SELECT $fields FROM message m WHERE json_extract(m.data, '\$.role') = 'assistant' AND $recent"
+  [ -z "$q" ] || q="$q UNION ALL $old AND m.session_id NOT IN (SELECT id FROM session_v2)"
+  [ -n "$q" ] || q="$old"
+fi
+[ -n "$q" ] || fail "Not available"
+
+sums="COALESCE(SUM(tokens), 0) AS tokens, CASE WHEN COUNT(*) = COUNT(cost) THEN COALESCE(SUM(cost), 0) END AS cost"
+sql -json "$db" "WITH u AS ($q)
+  SELECT 'Today' AS label, $sums FROM u WHERE at >= unixepoch('now', 'localtime', 'start of day', 'utc') * 1000
+  UNION ALL SELECT 'Week', $sums FROM u" 2>/dev/null | jq -c '
+  def short: if . >= 1e9 then "\(. / 1e8 | round / 10)B" elif . >= 1e6 then "\(. / 1e5 | round / 10)M"
+    elif . >= 1e3 then "\(. / 100 | round / 10)K" else "\(round)" end;
+  # An unknown cost is left out rather than shown as $0.
+  def money: if . == null then "" elif . > 0 and . < 0.01 then "<$0.01 · " else "$\(. * 100 | round / 100) · " end;
+  map({resetDescription: .label, hasLimit: false, displayValue: "\(.cost | money)\(.tokens | short) tok"})
+  | {usage: {primary: .[0], secondary: .[1]}}' || fail "Not available"

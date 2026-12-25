@@ -80,6 +80,7 @@ pub fn dispatch(a: &mut App, args: &[&str]) -> Result<String, String> {
         "brightness" => crate::bright::ipc(a, rest),
         "screenshot" => crate::shot::ipc(a, rest),
         "switcher" => crate::switcher::ipc(a, rest),
+        "ai" => crate::ai::ipc(a, rest),
         "notes" => crate::notes::ipc(a, rest),
         "scratchpad" => crate::scratch::ipc(a, rest),
         "windowRule" | "workspace" => crate::winrules::ipc(a, args),
