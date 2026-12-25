@@ -176,9 +176,8 @@ fn main() {
     match a.as_slice() {
         ["run"] => app::main_loop(false, start),
         ["greeter"] => app::main_loop(true, start),
-        ["use", which] => std::process::exit(sys::switch_desktop(which)),
-        [] | ["help"] | ["use"] => {
-            println!("macshell run               starts the shell here\nmacshell greeter           the login screen, for greetd\nmacshell use mac|dms       switches the desktop, also at login\nmacshell TARGET FN ...     talks to the running one, e.g. macshell spotlight toggle");
+        [] | ["help"] => {
+            println!("macshell run               starts the shell here\nmacshell greeter           the login screen, for greetd\nmacshell TARGET FN ...     talks to the running one, e.g. macshell spotlight toggle");
         }
         cmd => std::process::exit(ipc::call(cmd)),
     }

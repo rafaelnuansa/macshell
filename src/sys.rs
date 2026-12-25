@@ -97,32 +97,3 @@ pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
     }
     Some(String::new())
 }
-
-/// Which shell runs the desktop, now and at login
-pub fn switch_desktop(which: &str) -> i32 {
-    let sh = |s: &str| std::process::Command::new("sh").args(["-c", s]).status().is_ok_and(|s| s.success());
-    let r = match which {
-        "mac" => {
-            if !sh("ln -sf \"$HOME/.config/macshell/niri.kdl\" \"$HOME/.config/niri/macshell.kdl\"; niri validate >/dev/null 2>&1") {
-                sh("rm -f \"$HOME/.config/niri/macshell.kdl\"");
-                eprintln!("niri does not accept niri.kdl; nothing changed");
-                return 1;
-            }
-            sh("systemctl --user disable --now dms.service; systemctl --user enable --now macshell.service; sleep 4");
-            if !sh("systemctl --user is-active -q macshell.service") {
-                eprintln!("macshell did not start; going back to DMS");
-                switch_desktop("dms");
-                return 1;
-            }
-            true
-        }
-        "dms" => sh("rm -f \"$HOME/.config/niri/macshell.kdl\"; systemctl --user disable --now macshell.service; systemctl --user enable --now dms.service"),
-        _ => {
-            eprintln!("usage: macshell use mac|dms");
-            return 2;
-        }
-    };
-    // niri watches its files, but not always a link that just appeared.
-    sh("niri msg action load-config-file");
-    !r as i32
-}
