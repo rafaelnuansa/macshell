@@ -1,0 +1,58 @@
+// Shadow window ala macOS: lebar dan lembut, lebih tipis saat window tidak fokus.
+layout {
+    shadow {
+        on
+        softness 45
+        spread 2
+        offset x=0 y=12
+        color "#00000080"
+        inactive-color "#00000045"
+    }
+}
+
+// Animasi buka/tutup window ala macOS.
+animations {
+    // Muncul dari 88% ke ukuran penuh, melambat di akhir.
+    window-open {
+        duration-ms 280
+        curve "cubic-bezier" 0.16 1.0 0.3 1.0
+        custom-shader r"
+            vec4 open_color(vec3 coords_geo, vec3 size_geo) {
+                float scale = 0.88 + 0.12 * niri_clamped_progress;
+                vec3 c = vec3((coords_geo.xy - vec2(0.5)) / scale + vec2(0.5), 1.0);
+                vec3 t = niri_geo_to_tex * c;
+                vec4 color = texture2D(niri_tex, t.st);
+                return color * smoothstep(0.0, 0.7, niri_clamped_progress);
+            }
+        "
+    }
+    // Mengecil sedikit ke 94% sambil memudar.
+    window-close {
+        duration-ms 180
+        curve "ease-out-quad"
+        custom-shader r"
+            vec4 close_color(vec3 coords_geo, vec3 size_geo) {
+                float scale = 1.0 - 0.06 * niri_clamped_progress;
+                vec3 c = vec3((coords_geo.xy - vec2(0.5)) / scale + vec2(0.5), 1.0);
+                vec3 t = niri_geo_to_tex * c;
+                vec4 color = texture2D(niri_tex, t.st);
+                return color * (1.0 - niri_clamped_progress);
+            }
+        "
+    }
+}
+
+// Alt+Tab ala macOS: deretan kecil dengan sorotan abu-abu transparan.
+recent-windows {
+    open-delay-ms 100
+    highlight {
+        active-color "#ffffff33"
+        urgent-color "#ff5f5766"
+        padding 16
+        corner-radius 20
+    }
+    previews {
+        max-height 220
+        max-scale 0.25
+    }
+}

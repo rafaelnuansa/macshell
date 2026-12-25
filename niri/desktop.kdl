@@ -1,0 +1,107 @@
+// Look and behaviour of niri under macshell. Settings writes rules.kdl, displays.kdl and
+// similar files, included at the end, so those win.
+layout {
+    gaps 8
+
+    border {
+        width 0
+    }
+
+    focus-ring {
+        width 0
+    }
+
+    background-color "transparent"
+    tab-indicator {
+        active-color "#0a84ff"
+        inactive-color "#8e8e93"
+        urgent-color "#ff453a"
+    }
+    insert-hint {
+        color "#0a84ff80"
+    }
+}
+
+window-rule {
+    geometry-corner-radius 16
+    clip-to-geometry true
+    tiled-state true
+    draw-border-with-background false
+}
+
+input {
+    mouse {
+        accel-speed 0.0
+    }
+    touchpad {
+        tap
+        accel-speed 0.0
+        natural-scroll
+        dwt
+    }
+}
+
+animations {
+    on
+    slowdown 1.0
+    workspace-switch {
+        spring damping-ratio=1.0 stiffness=352 epsilon=0.0001
+    }
+    window-open {
+        spring damping-ratio=1.0 stiffness=1521 epsilon=0.0001
+    }
+    window-close {
+        spring damping-ratio=1.0 stiffness=1521 epsilon=0.0001
+    }
+    horizontal-view-movement {
+        spring damping-ratio=1.0 stiffness=658 epsilon=0.0001
+    }
+    window-movement {
+        spring damping-ratio=1.0 stiffness=658 epsilon=0.0001
+    }
+    window-resize {
+        spring damping-ratio=1.0 stiffness=658 epsilon=0.0001
+    }
+    config-notification-open-close {
+        spring damping-ratio=1.0 stiffness=1521 epsilon=0.001
+    }
+    exit-confirmation-open-close {
+        spring damping-ratio=1.0 stiffness=1521 epsilon=0.01
+    }
+    screenshot-ui-open {
+        spring damping-ratio=1.0 stiffness=1521 epsilon=0.001
+    }
+    overview-open-close {
+        spring damping-ratio=1.0 stiffness=352 epsilon=0.0001
+    }
+    recent-windows-close {
+        spring damping-ratio=1.0 stiffness=1521 epsilon=0.001
+    }
+}
+
+layer-rule {
+    match namespace="^macshell:wallpaper$"
+    place-within-backdrop true
+}
+// The bar blurs only the wallpaper, which is cheaper.
+layer-rule {
+    match namespace="^macshell:bar$"
+    background-effect {
+        xray true
+    }
+}
+layer-rule {
+    match namespace="^macshell:"
+    exclude namespace="^macshell:bar$"
+    background-effect {
+        xray false
+    }
+}
+layer-rule {
+    match namespace="^macshell:notifications$"
+    block-out-from "screencast"
+}
+window-rule {
+    match app-id="^macshell$"
+    open-floating true
+}
