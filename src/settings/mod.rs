@@ -16,47 +16,55 @@ pub struct Def {
     pub id: &'static str,
     pub name: &'static str,
     pub icon: &'static str,
-    pub color: u32,
     pub words: &'static str,
     build: fn(&mut Page),
     /// Runs when the page comes (true) and goes, to load what it shows
     enter: Option<fn(&mut App, bool)>,
-    /// First of its group in the sidebar
-    gap: bool,
+    /// Heading in the sidebar, for the first page below it
+    head: &'static str,
+    /// The page this one is reached from; it is then not in the sidebar
+    parent: Option<&'static str>,
 }
-const fn page(id: &'static str, name: &'static str, icon: &'static str, color: u32, words: &'static str, build: fn(&mut Page)) -> Def {
-    Def { id, name, icon, color, words, build, enter: None, gap: false }
+const fn page(id: &'static str, name: &'static str, icon: &'static str, words: &'static str, build: fn(&mut Page)) -> Def {
+    Def { id, name, icon, words, build, enter: None, head: "", parent: None }
 }
 impl Def {
     const fn load(self, f: fn(&mut App, bool)) -> Def {
         Def { enter: Some(f), ..self }
     }
-    const fn gap(self) -> Def {
-        Def { gap: true, ..self }
+    const fn head(self, head: &'static str) -> Def {
+        Def { head, ..self }
+    }
+    const fn under(self, parent: &'static str) -> Def {
+        Def { parent: Some(parent), ..self }
     }
 }
-pub static PAGES: [Def; 21] = [
-    page("wifi", "Wi-Fi", "wifi", 0x0a84ff, "wireless internet password", devices::wifi).load(|a, on| if on { crate::net::scan(a) }).gap(),
-    page("bluetooth", "Bluetooth", "bluetooth", 0x0a84ff, "headphones pair wireless", devices::bluetooth).load(crate::net::discover),
-    page("network", "Network", "language", 0x0a84ff, "ip address dns router ethernet", devices::network).load(devices::load_network),
-    page("battery", "Battery", "battery_full", 0x30d158, "power energy percentage charge", devices::battery),
-    page("notifications", "Notifications", "notifications", 0xff453a, "focus do not disturb banner", shell::notifications).gap(),
-    page("sound", "Sound", "volume_up", 0xff375f, "volume microphone speaker", devices::sound),
-    page("appearance", "Appearance", "contrast", 0x48484a, "dark light accent colour color theme", look::appearance).gap().load(look::load_themes),
-    page("bar", "Menu Bar", "toolbar", 0x8e8e93, "panel top clock items widgets", shell::bar),
-    page("control", "Control Center", "toggle_on", 0x8e8e93, "tiles modules", shell::control),
-    page("dock", "Dock", "dock_to_bottom", 0x0a84ff, "icons size hide pins", shell::dock),
-    page("display", "Displays", "light_mode", 0x0a84ff, "monitor screen resolution", devices::displays).load(|a, on| if on { crate::display::read(a) }),
-    page("wallpaper", "Wallpaper", "wallpaper", 0x32ade6, "background picture desktop", pictures::build).load(pictures::load),
-    page("windows", "Windows", "web_asset", 0x5e5ce6, "rules floating gaps corners", system::windows).load(system::load_config),
-    page("spotlight", "Spotlight", "search", 0x636366, "search clipboard history", shell::spotlight),
-    page("lock", "Lock Screen", "lock", 0x636366, "sleep idle password login", system::lock).gap(),
-    page("weather", "Weather & Clock", "partly_cloudy_day", 0x5e9eff, "city temperature time", shell::weather),
-    page("keyboard", "Keyboard Shortcuts", "keyboard", 0x8e8e93, "keys binds hotkeys", system::keyboard).load(system::load_config).gap(),
-    page("input", "Mouse & Touchpad", "mouse", 0x8e8e93, "trackpad scroll speed pointer", system::input).load(system::load_config),
-    page("apps", "Default Apps", "apps", 0x5e5ce6, "browser mail open with", system::apps).load(system::load_apps),
-    page("plugins", "Plugins", "extension", 0xff9f0a, "xbar swiftbar scripts widgets", shell::plugins).load(|a, on| if on { crate::plugins::scan(a) }),
-    page("about", "About", "info", 0x8e8e93, "version computer memory disk", system::about).load(system::load_about),
+pub static PAGES: [Def; 25] = [
+    page("appearance", "Appearance", "contrast", "dark light accent colour color theme themes font corners nord dracula gruvbox catppuccin material", look::appearance).load(look::load_themes).head("Desktop"),
+    page("wallpaper", "Wallpaper", "wallpaper", "background picture desktop", pictures::build).load(pictures::load),
+    page("bar", "Bar", "toolbar", "menu bar panel top bottom position floating items widgets", shell::bar),
+    page("plugins", "Plugins", "extension", "bar items built in xbar swiftbar scripts widgets", shell::plugins).load(|a, on| if on { crate::plugins::scan(a) }),
+    page("spaces", "Workspaces", "select_window", "bar numbers dots color style", shell::spaces).under("plugins"),
+    page("stats", "System Monitor", "monitoring", "cpu ram processor memory temperature fan disk network usage", shell::stats).load(|a, _| crate::stats::update(a)).under("plugins"),
+    page("ai", "AI Usage", "auto_awesome", "claude copilot opencode limits tokens", shell::ai).under("plugins"),
+    page("control", "Control Center", "toggle_on", "tiles modules", shell::control).under("plugins"),
+    page("dock", "Dock", "dock_to_bottom", "icons size hide pins", shell::dock),
+    page("windows", "Compositor", "web_asset", "niri windows rules floating gaps corners blur shadow animations overview", system::windows).load(system::load_compositor),
+    page("wifi", "Wi-Fi", "wifi", "wireless internet password", devices::wifi).load(|a, on| if on { crate::net::scan(a) }).head("Connections"),
+    page("bluetooth", "Bluetooth", "bluetooth", "headphones pair wireless", devices::bluetooth).load(crate::net::discover),
+    page("network", "Network", "language", "ip address dns router ethernet", devices::network).load(devices::load_network),
+    page("display", "Displays", "light_mode", "monitor screen resolution night shift", devices::displays).load(devices::load_displays).head("Devices"),
+    page("sound", "Sound", "volume_up", "volume microphone speaker", devices::sound),
+    page("keyboard", "Keyboard", "keyboard", "keys binds hotkeys shortcuts layout repeat", system::keyboard).load(system::load_keyboard),
+    page("input", "Mouse & Touchpad", "mouse", "trackpad scroll speed pointer", system::input).load(system::load_config),
+    page("battery", "Battery", "battery_full", "power energy percentage charge", devices::battery),
+    page("notifications", "Notifications", "notifications", "focus do not disturb banner", shell::notifications).head("System"),
+    page("spotlight", "Spotlight", "search", "search clipboard history", shell::spotlight),
+    page("weather", "Weather & Clock", "partly_cloudy_day", "city temperature time zone", shell::weather).load(system::load_zones),
+    page("lock", "Lock Screen", "lock", "sleep idle password login", system::lock),
+    page("apps", "Default Apps", "apps", "browser mail open with", system::apps).load(system::load_apps),
+    page("startup", "Login Items", "rocket_launch", "autostart start open at login", system::startup).load(system::load_startup),
+    page("about", "About", "info", "version computer memory disk", system::about).load(system::load_about),
 ];
 
 pub type Do<T> = Rc<dyn Fn(&mut App, T)>;
@@ -84,7 +92,11 @@ pub struct Row {
     label: String,
     note: String,
     words: String,
-    icon: Option<(String, Col)>,
+    icon: Option<String>,
+    /// Whether the rows below it are shown, and what turns that
+    fold: Option<(bool, Do<()>)>,
+    /// Belongs to the row above
+    under: bool,
     off: bool,
     then: Option<fn(&mut App)>,
     key: Option<fn(&mut App, &Key) -> bool>,
@@ -101,8 +113,17 @@ impl Row {
         self.words = s.into();
         self
     }
-    pub fn icon(&mut self, glyph: &str, c: Col) -> &mut Row {
-        self.icon = Some((glyph.into(), c));
+    pub fn icon(&mut self, glyph: &str) -> &mut Row {
+        self.icon = Some(glyph.into());
+        self
+    }
+    /// A click beside the control, or Right and Left, runs `f`
+    pub fn unfold(&mut self, open: bool, f: impl Fn(&mut App) + 'static) -> &mut Row {
+        self.fold = Some((open, Rc::new(move |a, _| f(a))));
+        self
+    }
+    pub fn under(&mut self) -> &mut Row {
+        self.under = true;
         self
     }
     pub fn off(&mut self, off: bool) -> &mut Row {
@@ -165,7 +186,7 @@ impl Page<'_> {
             self.group("");
         }
         let l = &mut self.groups.last_mut().unwrap().rows;
-        l.push(Row { label: label.into(), note: String::new(), words: String::new(), icon: None, off: false, then: None, key: None, kind });
+        l.push(Row { label: label.into(), note: String::new(), words: String::new(), icon: None, fold: None, under: false, off: false, then: None, key: None, kind });
         l.last_mut().unwrap()
     }
     pub fn text(&mut self, label: impl Into<String>, value: impl Into<String>) -> &mut Row {
@@ -268,6 +289,8 @@ struct Found {
 }
 #[derive(Default)]
 pub struct State {
+    /// The page that just came rises into place
+    turned: Option<Tween>,
     page: &'static str,
     back: Vec<&'static str>,
     next: Vec<&'static str>,
@@ -291,7 +314,8 @@ pub struct State {
     drag: Option<(String, usize, f32)>,
     pressed: Option<Instant>,
     phase: Option<bool>,
-    user: Option<String>,
+    /// Id of the plugin that shows its options
+    pub(self) open: String,
     pub(self) data: system::Data,
     pub(self) lib: pictures::Library,
 }
@@ -333,7 +357,30 @@ pub fn minute(a: &mut App) {
     } else {
         a.s.settings.phase = None;
     }
+    focus_minute(a);
     crate::wallpaper::minute(a);
+}
+/// Shows what is new at the top of the page
+pub fn to_top(a: &mut App) {
+    a.s.settings.scroll = 0.;
+}
+/// Is this page on screen?
+pub fn shows(a: &App, page: &str) -> bool {
+    a.s.settings.page == page && a.find("settings").is_some()
+}
+fn within(now: i64, from: i64, to: i64) -> bool {
+    if from <= to { now >= from && now < to } else { now >= from || now < to }
+}
+/// Focus by the clock. `scheduled` tells that the schedule switched it on, so after a night
+/// switched off it still ends.
+fn focus_minute(a: &mut App) {
+    let now: i64 = crate::bar::time("%H", None).parse::<i64>().unwrap_or(0) * 60 + crate::bar::time("%M", None).parse::<i64>().unwrap_or(0);
+    let time = |k: &str, or: f64| a.store.num("notifications", k, or) as i64;
+    let on = a.store.bool("notifications", "schedule", false) && within(now, time("from", 1320.), time("to", 420.));
+    if on != a.store.bool("notifications", "scheduled", false) {
+        a.set("notifications", "scheduled", on.into());
+        a.set("notifications", "focus", on.into());
+    }
 }
 fn def(id: &str) -> Option<&'static Def> {
     let id = match id { "displays" => "display", "menubar" => "bar", "menuBar" => "bar", "mouse" => "input", "shortcuts" => "keyboard", i => i };
@@ -364,8 +411,8 @@ fn open(a: &mut App) {
         }
         return;
     }
-    a.open(Spec { key: Some(key), ..Spec::window("settings", "System Settings", (880, 640), (680, 440), view) });
-    let id = if a.s.settings.page.is_empty() { "wallpaper" } else { a.s.settings.page };
+    a.open(Spec { key: Some(key), ..Spec::window("settings", "Settings", (880, 640), (680, 440), view) });
+    let id = if a.s.settings.page.is_empty() { "appearance" } else { a.s.settings.page };
     a.s.settings.page = "";
     go(a, id);
 }
@@ -402,6 +449,7 @@ pub fn go(a: &mut App, id: &'static str) {
 fn switch_to(a: &mut App, id: &'static str) {
     enter(a, false);
     let s = &mut a.s.settings;
+    s.turned = Some(Tween::new(1., 0., 200, Ease::Out));
     s.field.clear();
     (s.page, s.scroll, s.drop, s.flash, s.sliding, s.drag, s.show_entry) = (id, 0., None, None, None, None, true);
     if s.focus != Focus::Search {
@@ -428,6 +476,10 @@ fn build(a: &mut App, id: &str) -> Vec<Group> {
     g.iter_mut().filter(|g| g.rows.is_empty()).for_each(|g| g.title.clear());
     g.retain(|g| !g.rows.is_empty() || !g.foot.is_empty());
     g
+}
+/// The page in the sidebar this one belongs to
+fn root(id: &'static str) -> &'static str {
+    def(id).and_then(|d| d.parent).unwrap_or(id)
 }
 fn visible(a: &App, d: &Def) -> bool {
     d.id != "battery" || a.s.battery.present
@@ -522,8 +574,8 @@ fn key(a: &mut App, win: u32, k: &Key) {
                             jump(a, (a.s.settings.current as i32 + d).rem_euclid(n) as usize);
                         }
                     } else {
-                        let l: Vec<&'static str> = PAGES.iter().filter(|p| visible(a, p)).map(|p| p.id).collect();
-                        let at = l.iter().position(|p| *p == a.s.settings.page).unwrap_or(0) as i32;
+                        let l: Vec<&'static str> = PAGES.iter().filter(|p| p.parent.is_none() && visible(a, p)).map(|p| p.id).collect();
+                        let at = l.iter().position(|p| *p == root(a.s.settings.page)).unwrap_or(0) as i32;
                         go(a, l[(at + d).clamp(0, l.len() as i32 - 1) as usize]);
                     }
                 }
@@ -590,6 +642,12 @@ fn row_key(a: &mut App, n: usize, k: &Key) {
     let press = matches!(k.sym, K::space | K::Return | K::KP_Enter);
     let side = match k.sym { K::Left => -1, K::Right => 1, _ => 0 };
     let sub = a.s.settings.sub;
+    if let (Some((open, f)), true) = (&row.fold, side != 0) {
+        if *open != (side > 0) {
+            f(a, ());
+        }
+        return;
+    }
     match (&row.kind, press, side) {
         (_, false, 0) if matches!(k.sym, K::Up | K::Down) => return next_row(a, if k.sym == K::Up { -1 } else { 1 }),
         (Kind::Switch(on, f), true, _) => f(a, !on),
@@ -671,9 +729,17 @@ fn drop_key(a: &mut App, k: &Key) {
     let n = d.names.len();
     match k.sym {
         K::Escape => a.s.settings.drop = None,
-        K::Return | K::KP_Enter | K::space => if let Some(c) = d.current { drop_choose(a, c) },
-        K::Down => d.current = Some(d.current.map_or(0, |c| (c + 1).min(n - 1))),
-        K::Up => d.current = Some(d.current.map_or(n - 1, |c| c.saturating_sub(1))),
+        K::Return | K::KP_Enter => if let Some(c) = d.current { drop_choose(a, c) },
+        // While typing it is part of the name.
+        K::space if d.typed.is_empty() => if let Some(c) = d.current { drop_choose(a, c) },
+        K::Down | K::Up => {
+            d.typed.clear();
+            d.current = Some(match d.current {
+                Some(c) if k.sym == K::Down => (c + 1).min(n - 1),
+                Some(c) => c.saturating_sub(1),
+                None => if k.sym == K::Down { 0 } else { n - 1 },
+            });
+        }
         // The first name that starts with what was typed
         _ => if let Some(t) = &k.text {
             d.typed += &t.to_lowercase();
@@ -714,7 +780,7 @@ const DROP_MOST: f32 = 340.;
 
 fn view(a: &mut App, ui: &mut Ui) {
     let th = ui.th;
-    let bg = Col::hex(if th.light { 0xf2f2f5 } else { 0x1e1e20 });
+    let bg = th.base;
     let body = r(SIDE, 0., ui.w - SIDE, ui.h);
     ui.c.rect(body, 0., bg);
     ui.press(ui.all(), |a, _| click_away(a));
@@ -729,16 +795,33 @@ fn view(a: &mut App, ui: &mut Ui) {
     }
     sidebar(a, ui);
     title_bar(ui, bar);
-    let (back, next) = (!a.s.settings.back.is_empty(), !a.s.settings.next.is_empty());
-    for (i, (icon, on)) in [("chevron_left", back), ("chevron_right", next)].into_iter().enumerate() {
-        let b = r(body.x + 14. + i as f32 * 30., 12., 28., 28.);
-        if on && ui.click(b, move |a| step(a, i == 1)) {
-            ui.c.rect(b, 7., th.ink.a(0.1));
+    let mut x = body.x + 24.;
+    if !a.s.settings.back.is_empty() {
+        let b = r(body.x + 14., 10., 32., 32.);
+        if ui.click(b, |a| step(a, false)) {
+            ui.c.rect(b, 6., th.ink.a(0.1));
         }
-        ui.glyph(b, icon, 22., th.ink.a(if on { 0.85 } else { 0.25 }));
+        ui.glyph(b, "arrow_back", 19., th.ink.a(0.85));
+        x += 32.;
     }
-    let title = def(page).map_or("", |d| d.name);
-    ui.text(r(body.x + 82., 0., body.w - 100., TOP), title, font(16.).bold(), Al::Left);
+    if let Some(d) = def(page) {
+        // The way up from a page that is not in the sidebar
+        if let Some(up) = d.parent.and_then(def) {
+            let w = ui.width(up.name, font(18.)) + 2.;
+            let over = ui.click(r(x, 10., w, 32.), |a| { click_away(a); go(a, up.id) });
+            ui.text(r(x, 0., w, TOP), up.name, font(18.).color(th.ink.a(if over { 0.9 } else { 0.55 })), Al::Left);
+            ui.glyph(r(x + w + 3., 0., 18., TOP), "chevron_right", 18., th.dim());
+            x += w + 26.;
+        }
+        ui.text(r(x, 0., ui.w - 120. - x, TOP), d.name, font(18.).semi(), Al::Left);
+    }
+    for (i, icon) in ["close", "open_in_full", "remove"].into_iter().enumerate().filter(|_| !th.left) {
+        let b = r(ui.w - 44. - i as f32 * 34., 10., 32., 32.);
+        if ui.window_button(b, "settings", [0, 2, 1][i]) {
+            ui.c.rect(b, 6., if i == 0 { th.red.a(0.25) } else { th.ink.a(0.1) });
+        }
+        ui.glyph(b, icon, if i == 1 { 14. } else { 18. }, th.ink.a(0.8));
+    }
     edges(ui);
     if a.s.settings.drop.is_some() {
         dropdown(a, ui);
@@ -762,11 +845,6 @@ fn edges(ui: &mut Ui) {
         ui.on(b, move |a, e| if e.what == What::Press(1) { a.resize_window(e.win, edge) });
         ui.enter(b, move |a, on| a.cursor(if on { cursor } else { C::Default }));
     }
-}
-/// A white glyph on a coloured rounded square
-fn badge(ui: &mut Ui, b: R, icon: &str, c: Col) {
-    ui.c.gradient(b, b.w * 0.27, c.mix(Col::WHITE, 0.14), c);
-    ui.glyph_filled(b, icon, (b.w * 0.68).round(), Col::WHITE);
 }
 pub fn avatar(a: &App) -> Option<String> {
     let user = std::env::var("USER").unwrap_or_default();
@@ -793,11 +871,10 @@ pub fn draw_avatar(a: &App, ui: &mut Ui, b: R, name: &str) {
 fn sidebar(a: &mut App, ui: &mut Ui) {
     let th = ui.th;
     let all = r(0., 0., SIDE, ui.h);
-    ui.blur(all, 0.);
-    // Glass, but quieter than menus so the list stays readable
-    ui.c.rect(all, 0., if th.light { Col(0.92, 0.92, 0.935, 0.88) } else { Col(0.155, 0.155, 0.165, 0.86) });
-    ui.c.rect(r(SIDE - 1., 0., 1., ui.h), 0., th.ink.a(0.1));
-    let head = 158.;
+    ui.c.rect(all, 0., th.base.mix(th.ink, 0.04));
+    // Window buttons at the top left move the rest down.
+    let top_room = if th.left { 34. } else { 0. };
+    let head = 56. + top_room;
     // Entries
     let view = r(0., head, SIDE, ui.h - head);
     ui.scroll(view, |a, dy| {
@@ -819,36 +896,58 @@ fn sidebar(a: &mut App, ui: &mut Ui) {
             let on = a.s.settings.current == i;
             if on { chosen = Some(b) }
             let over = ui.click(b, move |a| { click_away(a); jump(a, i) });
-            entry(ui, b, on, over);
-            badge(ui, r(b.x + 7., b.cy() - 10.5, 21., 21.), d.icon, Col::hex(d.color));
-            let ink = if on { Col::WHITE } else { th.ink };
+            entry(ui, b, d.icon, on, over, None);
+            let ink = th.ink;
             if sub {
+                let ink = if on && th.kit == Kit::Mac { th.on } else { ink };
                 ui.text(r(b.x + 37., b.y + 4., b.w - 42., 17.), &label, font(13.).color(ink), Al::Left);
                 ui.text(r(b.x + 37., b.y + 20., b.w - 42., 15.), &place, font(11.).color(ink.a(0.6)), Al::Left);
             } else {
-                ui.text(r(b.x + 37., b.y, b.w - 42., b.h), &label, font(13.).color(ink), Al::Left);
+                ui.text(r(b.x + 37., b.y, b.w - 42., b.h), &label, font(13.).color(if on && th.kit == Kit::Mac { th.on } else { ink }), Al::Left);
             }
         }
         if n == 0 {
             ui.text(r(10., y + 20., SIDE - 20., 20.), "No Results", font(13.).color(th.dim()), Al::Center);
         }
     } else {
-        for d in &PAGES {
-            if !visible(a, d) {
+        // macOS shows who is signed in, above the pages.
+        if th.kit == Kit::Mac {
+            let name = user_name();
+            let b = r(10., y, SIDE - 20., 46.);
+            if let Some(d) = def("users").or_else(|| def("about")) {
+                let id = d.id;
+                if ui.click(b, move |a| { click_away(a); go(a, id) }) {
+                    ui.c.rect(b, 8., th.ink.a(0.06));
+                }
+            }
+            draw_avatar(a, ui, r(b.x + 6., b.y + 5., 36., 36.), &name);
+            ui.text(r(b.x + 51., b.y + 6., b.w - 55., 18.), &name, font(13.).semi(), Al::Left);
+            ui.text(r(b.x + 51., b.y + 24., b.w - 55., 15.), "This computer", font(11.).color(th.dim()), Al::Left);
+            y += 54.;
+        }
+        for (i, d) in PAGES.iter().enumerate() {
+            if d.parent.is_some() || !visible(a, d) {
                 continue;
             }
-            if d.gap && y > top {
-                y += 12.;
+            if !d.head.is_empty() {
+                y += if y > top { 12. } else { 0. };
+                ui.text(r(20., y, SIDE - 30., 22.), d.head, font(11.).semi().color(th.dim()), Al::Left);
+                y += 24.;
             }
-            let b = r(10., y, SIDE - 20., 30.);
-            y += 31.;
-            let on = a.s.settings.page == d.id;
+            let b = r(10., y, SIDE - 20., 32.);
+            y += 34.;
+            let on = root(a.s.settings.page) == d.id;
             if on { chosen = Some(b) }
             let id = d.id;
             let over = ui.click(b, move |a| { click_away(a); go(a, id) });
-            entry(ui, b, on, over);
-            badge(ui, r(b.x + 7., b.cy() - 10.5, 21., 21.), d.icon, Col::hex(d.color));
-            ui.text(r(b.x + 37., b.y, b.w - 42., b.h), d.name, font(13.).color(if on { Col::WHITE } else { th.ink }), Al::Left);
+            entry(ui, b, d.icon, on, over, Some(TILES[i % TILES.len()]));
+            let f = match (on, th.kit) {
+                (true, Kit::Mac) => font(13.).color(th.on),
+                (true, Kit::Omarchy) => font(13.).bold().color(th.primary),
+                (true, _) => font(13.).semi(),
+                _ => font(13.),
+            };
+            ui.text(r(b.x + 37., b.y, b.w - 42., b.h), d.name, f, Al::Left);
         }
     }
     let s = &mut a.s.settings;
@@ -861,28 +960,15 @@ fn sidebar(a: &mut App, ui: &mut Ui) {
         ui.again();
     }
     ui.set_clip(None);
-    // Head: buttons of the window, search, user
     title_bar(ui, r(0., 0., SIDE, TOP));
-    let near = ui.hover(r(12., 12., 66., 26.));
-    for (i, (c, icon)) in [(0xff5f57, "close"), (0xfebc2e, "remove"), (0x28c840, "open_in_full")].into_iter().enumerate() {
-        let b = r(16. + i as f32 * 20., 19., 12., 12.);
-        ui.c.rect(b, 6., if ui.focused || near { Col::hex(c) } else { th.ink.a(0.22) });
-        if near {
-            ui.glyph(b, icon, 10., Col::BLACK.a(0.6));
-        }
-        let win = ui.win;
-        ui.click(b.inset(-4.), move |a| match i {
-            0 => close(a, win),
-            // Out of the way: the scratchpad is what niri has in place of minimizing.
-            1 => crate::ipc::shell(a, &["scratchpad", "move"]),
-            _ => a.niri("FullscreenWindow", Value::Null),
-        });
+    if th.left {
+        ui.window_buttons("settings");
     }
     let s = &a.s.settings;
-    let sb = r(12., TOP, SIDE - 24., 30.);
+    let sb = r(10., 11. + top_room, SIDE - 20., 32.);
     let on = s.focus == Focus::Search;
-    ui.c.rect(sb, 8., th.ink.a(0.08));
-    ui.c.border(sb, 8., if on { 2. } else { 1. }, if on { th.primary.a(0.7) } else { th.ink.a(0.08) });
+    ui.c.rect(sb, 6., th.ink.a(0.06));
+    ui.c.border(sb, 6., if on { 2. } else { 1. }, if on { th.primary.a(0.7) } else { th.ink.a(0.08) });
     ui.press(sb, |a, _| { click_away(a); a.s.settings.focus = Focus::Search });
     ui.glyph(r(sb.x + 6., sb.y, 18., sb.h), "search", 16., th.dim());
     let input = s.search.clone();
@@ -892,20 +978,46 @@ fn sidebar(a: &mut App, ui: &mut Ui) {
         ui.click(x, |a| { a.s.settings.search.clear(); search(a); a.redraw("settings") });
         ui.glyph_filled(x, "cancel", 15., th.dim());
     }
-    let u = r(10., TOP + 40., SIDE - 20., 54.);
-    let name = a.s.settings.user.get_or_insert_with(user_name).clone();
-    if ui.click(u, |a| { click_away(a); go(a, "about") }) {
-        ui.c.rect(u, 8., th.ink.a(0.06));
-    }
-    draw_avatar(a, ui, r(u.x + 6., u.y + 7., 40., 40.), &name);
-    ui.text(r(u.x + 56., u.y + 9., u.w - 60., 19.), &name, font(14.).semi(), Al::Left);
-    ui.text(r(u.x + 56., u.y + 27., u.w - 60., 16.), "This Computer", font(11.).color(th.dim()), Al::Left);
 }
-fn entry(ui: &mut Ui, b: R, on: bool, over: bool) {
-    let c = if on { ui.th.primary } else { ui.th.ink.a(if over { 0.07 } else { 0. }) };
-    ui.c.rect(b, 7., c);
+/// Colours of the icon squares in the macOS sidebar
+const TILES: [u32; 7] = [0x0a84ff, 0x5e5ce6, 0x8e8e93, 0x30b0c7, 0x34c759, 0xff9500, 0xff375f];
+/// One line of the sidebar; `tile` is the colour macOS puts behind its icon
+fn entry(ui: &mut Ui, b: R, icon: &str, on: bool, over: bool, tile: Option<u32>) {
+    let th = ui.th;
+    let (hot, k) = (ui.anim(b, over, 120), ui.anim(r(b.x, b.y, 1., 1.), on, 160));
+    let (radius, fill) = match th.kit {
+        Kit::Mac => (7., th.primary),
+        Kit::Material => (b.h / 2., th.primary.a(0.24)),
+        Kit::Gnome => (8., th.ink.a(0.12)),
+        Kit::Fluent => (5., th.primary.a(0.16)),
+        Kit::Omarchy => (0., th.primary.a(0.1)),
+    };
+    ui.c.rect(b, radius, th.ink.a(0.07 * hot));
+    ui.c.rect(b, radius, fill.a(fill.3 * k));
+    match th.kit {
+        Kit::Fluent => ui.c.rect(r(b.x, b.cy() - 8. * k, 3., 16. * k), 1.5, th.primary),
+        Kit::Omarchy => ui.c.border(b, 0., k, th.primary),
+        _ => {}
+    }
+    let at = r(b.x + 9., b.y, 20., b.h);
+    match tile.filter(|_| th.kit == Kit::Mac) {
+        Some(c) => {
+            ui.c.rect(r(at.x, b.cy() - 10., 20., 20.), 5., Col::hex(c));
+            ui.glyph_filled(at, icon, 14., Col::WHITE);
+        }
+        None => {
+            let ink = if !on { th.ink.a(0.75) } else if th.kit == Kit::Mac { th.on } else if th.kit == Kit::Gnome { th.ink } else { th.primary };
+            ui.glyph(at, icon, 18., ink);
+        }
+    }
 }
 
+/// Between the rows, which are a card each
+const GAP: f32 = 3.;
+const INDENT: f32 = 34.;
+fn card(th: &Theme) -> Col {
+    th.base.mix(if th.light { Col::WHITE } else { th.ink }, if th.light { 0.75 } else { 0.06 })
+}
 fn content(a: &mut App, ui: &mut Ui, page: &str) {
     let th = ui.th;
     let view = r(SIDE, TOP, ui.w - SIDE, ui.h - TOP);
@@ -925,7 +1037,7 @@ fn content(a: &mut App, ui: &mut Ui, page: &str) {
         if !g.title.is_empty() { y += 26. }
         let mut hs = vec![];
         for row in &g.rows {
-            let h = height(a, ui, row, w);
+            let h = height(a, ui, row, w - if row.under { INDENT } else { 0. }) + GAP;
             if a.s.settings.show == Some(n) { found = Some((y, h)) }
             hs.push(h);
             y += h;
@@ -942,23 +1054,39 @@ fn content(a: &mut App, ui: &mut Ui, page: &str) {
     }
     s.show = None;
     s.scroll = s.scroll.clamp(0., most);
-    let mut y = view.y + 4. - s.scroll;
+    let turned = s.turned;
+    let mut y = view.y + 4. - s.scroll + turned.map_or(0., |t| 14. * ui.tween(&t));
     let mut n = 0;
     for (g, (hs, foot)) in groups.into_iter().zip(sizes) {
         if !g.title.is_empty() {
-            ui.text(r(x + 14., y, w - 28., 20.), &g.title, font(13.).semi(), Al::Left);
+            let title = if th.kit == Kit::Omarchy { font(12.).bold().color(th.primary) } else { font(13.).semi() };
+            ui.text(r(x + 2., y, w - 4., 20.), &g.title, title, Al::Left);
             y += 26.;
         }
-        let card = r(x, y, w, hs.iter().sum());
-        if card.h > 0. {
-            ui.c.rect(card, 10., if th.light { Col::WHITE } else { Col::WHITE.a(0.055) });
-            ui.c.border(card, 10., 1., th.ink.a(if th.light { 0.07 } else { 0.06 }));
+        let boxed = matches!(th.kit, Kit::Mac | Kit::Gnome);
+        if boxed {
+            let all = r(x, y, w, hs.iter().sum::<f32>() - GAP);
+            ui.c.rect(all, 10., card(&th));
+            ui.c.border(all, 10., 1., th.ink.a(0.08));
         }
+        let rows = g.rows.len();
         for (i, (row, h)) in g.rows.into_iter().zip(hs).enumerate() {
-            let b = r(x, y, w, h);
+            let d = if row.under { INDENT } else { 0. };
+            let b = r(x + d, y, w - d, h - GAP);
             if b.bottom() > view.y && b.y < view.bottom() {
-                if i > 0 && !row.label.is_empty() {
-                    ui.line(x + 14., y, w - 28.);
+                match th.kit {
+                    Kit::Mac | Kit::Gnome => if i + 1 < rows {
+                        ui.line(x + 14., b.bottom() + 1., w - 28.);
+                    },
+                    Kit::Material => ui.c.rect(b, 12., th.raised),
+                    Kit::Fluent => {
+                        ui.c.rect(b, 6., card(&th));
+                        ui.c.border(b, 6., 1., th.ink.a(0.07));
+                    }
+                    Kit::Omarchy => {
+                        ui.c.rect(b, 0., card(&th));
+                        ui.c.border(b, 0., 1., th.ink.a(0.22));
+                    }
                 }
                 draw_row(a, ui, n, &row, b);
             }
@@ -966,7 +1094,7 @@ fn content(a: &mut App, ui: &mut Ui, page: &str) {
             n += 1;
         }
         if foot > 0. {
-            ui.para(x + 14., y + 7., w - 28., &g.foot, font(11.5).color(th.dim()), 0, Al::Left);
+            ui.para(x + 2., y + 5., w - 28., &g.foot, font(11.5).color(th.dim()), 0, Al::Left);
         }
         y += foot + 18.;
     }
@@ -986,7 +1114,8 @@ fn height(a: &App, ui: &mut Ui, row: &Row, w: f32) -> f32 {
             lines as f32 * (size.1 + 34.) + 14.
         }
         _ if row.note.is_empty() => 42.,
-        _ => 30. + ui.height(&row.note, font(11.5), w * 0.55, 0).max(15.) + 6.,
+        // A switch leaves the text all the width `draw_row` allows.
+        k => 30. + ui.height(&row.note, font(11.5), w * if matches!(k, Kind::Switch(..)) { 0.62 } else { 0.55 }, 0).max(15.) + 6.,
     }
 }
 fn tile_grid(n: usize, tw: f32, w: f32) -> (usize, usize) {
@@ -998,18 +1127,28 @@ fn draw_row(a: &mut App, ui: &mut Ui, n: usize, row: &Row, b: R) {
     let hits = ui.hits.len();
     if let Some((_, t)) = a.s.settings.flash.filter(|f| f.0 == n) {
         let k = ui.tween(&t);
-        ui.c.rect(b.inset(2.), 8., th.primary.a(0.3 * k));
+        ui.c.rect(b, 6., th.primary.a(0.3 * k));
     }
     let focused = a.s.settings.focus == Focus::Row(n) && ui.focused;
     if focused {
-        ui.c.border(b.inset(3.), 8., 2., th.primary.a(0.7));
+        ui.c.border(b, 6., 2., th.primary.a(0.7));
     }
-    let (full, left) = control(a, ui, n, row, b, focused);
+    let mut inner = b;
+    if let Some((open, f)) = &row.fold {
+        // Below the control, which keeps its own clicks
+        let f = act(f, None);
+        if ui.click(b, move |a| f(a, ())) {
+            ui.c.rect(b, 6., th.ink.a(0.04));
+        }
+        inner.w -= 28.;
+        ui.glyph(r(b.right() - 34., b.y, 20., b.h), if *open { "expand_less" } else { "expand_more" }, 20., th.dim());
+    }
+    let (full, left) = control(a, ui, n, row, inner, focused);
     if !full {
         let mut x = b.x + 14.;
-        if let Some((g, c)) = &row.icon {
-            badge(ui, r(x, b.cy() - 12., 24., 24.), g, *c);
-            x += 34.;
+        if let Some(g) = &row.icon {
+            ui.glyph(r(x, b.cy() - 11., 22., 22.), g, 20., th.ink.a(0.8));
+            x += 36.;
         }
         let w = left - x - 12.;
         if row.note.is_empty() {
@@ -1021,7 +1160,7 @@ fn draw_row(a: &mut App, ui: &mut Ui, n: usize, row: &Row, b: R) {
     }
     if row.off {
         ui.hits.truncate(hits);
-        ui.c.rect(b.inset(1.), 9., if th.light { Col::WHITE.a(0.6) } else { Col::hex(0x2a2a2c).a(0.6) });
+        ui.c.rect(b, 6., card(&th).a(0.6));
     }
 }
 /// Runs what a control does, and what follows it
@@ -1058,7 +1197,9 @@ fn control(a: &mut App, ui: &mut Ui, n: usize, row: &Row, b: R, focused: bool) -
             let w = (b.w * 0.36).clamp(120., 260.);
             let s = r(right - w, b.cy() - 11., w, 22.);
             let (f, live, label) = (act(f, row.then), *live, row.label.clone());
-            ui.slider(s, (now - lo) / (hi - lo), move |a, k, done| {
+            let at = ((now - lo) / (hi - lo)).clamp(0., 1.);
+            let knob = ui.slider_look(s, at);
+            ui.slide_area(s, at, knob, move |a, k, done| {
                 let v = (lo + ((k * (hi - lo)) / st).round() * st).clamp(lo, hi);
                 let moved = a.s.settings.sliding.as_ref().is_none_or(|s| s.1 != v);
                 a.s.settings.sliding = (!done).then(|| (label.clone(), v));
@@ -1075,11 +1216,11 @@ fn control(a: &mut App, ui: &mut Ui, n: usize, row: &Row, b: R, focused: bool) -
             (false, s.x - tw - 10.)
         }
         Kind::Choice(names, at, f) => {
-            let ws: Vec<f32> = names.iter().map(|s| ui.width(s, f13) + 22.).collect();
+            let ws: Vec<f32> = names.iter().take(6).map(|s| ui.width(s, f13) + 22.).collect();
             let total: f32 = ws.iter().sum();
             if names.len() <= 5 && total < b.w * 0.6 {
                 let s = r(right - total - 4., b.cy() - 13., total + 4., 26.);
-                ui.c.rect(s, 7., th.ink.a(0.09));
+                ui.c.border(s, 6., 1., th.ink.a(0.18));
                 let mut x = s.x + 2.;
                 for (i, (name, w)) in names.iter().zip(&ws).enumerate() {
                     let p = r(x, s.y + 2., *w, 22.);
@@ -1087,10 +1228,9 @@ fn control(a: &mut App, ui: &mut Ui, n: usize, row: &Row, b: R, focused: bool) -
                     let f = act(f, row.then);
                     let over = ui.click(p, move |a| f(a, i));
                     if *at == Some(i) {
-                        ui.c.shadow(p, 5.5, 2., 0.5, 0.18);
-                        ui.c.rect(p, 5.5, if th.light { Col::WHITE } else { Col::hex(0x68686c) });
+                        ui.c.rect(p, 4., th.primary.a(0.24));
                     } else if over {
-                        ui.c.rect(p, 5.5, th.ink.a(0.06));
+                        ui.c.rect(p, 4., th.ink.a(0.06));
                     }
                     ui.text(p, name, if *at == Some(i) { f13.medium() } else { f13 }, Al::Center);
                 }
@@ -1111,11 +1251,10 @@ fn control(a: &mut App, ui: &mut Ui, n: usize, row: &Row, b: R, focused: bool) -
                 let y = chosen.unwrap_or(0) as f32 * DROP;
                 a.s.settings.drop = Some(Drop { at: p, names: names.clone(), chosen, current: None, scroll: (y - DROP_MOST / 2.).max(0.), f: f.clone(), typed: String::new() });
             });
-            ui.c.rect(p, 7., th.ink.a(if over { 0.15 } else { 0.1 }));
+            ui.c.rect(p, 6., th.ink.a(if over { 0.12 } else { 0.06 }));
+            ui.c.border(p, 6., 1., th.ink.a(0.18));
             ui.text(r(p.x + 11., p.y, p.w - 36., p.h), name, f13, Al::Left);
-            let k = r(p.right() - 22., p.y + 4., 18., 18.);
-            ui.c.rect(k, 5., th.primary);
-            ui.glyph(k, "unfold_more", 15., Col::WHITE);
+            ui.glyph(r(p.right() - 24., p.y, 18., p.h), "expand_more", 18., th.dim());
             (false, p.x)
         }
         Kind::Buttons(l) => {
@@ -1185,7 +1324,7 @@ fn control(a: &mut App, ui: &mut Ui, n: usize, row: &Row, b: R, focused: bool) -
         Kind::Link(value, f) => {
             let f = act(f, row.then);
             if ui.click(b, move |a| f(a, ())) {
-                ui.c.rect(b.inset(2.), 8., th.ink.a(0.05));
+                ui.c.rect(b, 6., th.ink.a(0.05));
             }
             ui.glyph(r(right - 14., b.y, 16., b.h), "chevron_right", 18., th.ink.a(0.4));
             let w = ui.width(value, f13) + 2.;
@@ -1243,7 +1382,7 @@ fn order(a: &mut App, ui: &mut Ui, n: usize, row: &Row, b: R, l: &[(String, Stri
         }
         if held {
             ui.c.shadow(e, 7., 8., 2., 0.3);
-            ui.c.rect(e, 7., Col::hex(if th.light { 0xffffff } else { 0x3a3a3d }));
+            ui.c.rect(e, 7., if th.light { Col::WHITE } else { th.raised.mix(th.ink, 0.08) });
         }
         if held || ui.hover(e) || (focused && a.s.settings.sub == i) {
             ui.c.rect(e, 7., th.ink.a(if held { 0.14 } else { 0.06 }));
@@ -1275,17 +1414,19 @@ fn dropdown(a: &mut App, ui: &mut Ui) {
     ui.scroll(ui.all(), |_, _| {});
     let Some(d) = &a.s.settings.drop else { return };
     let (names, chosen, current, at) = (d.names.clone(), d.chosen, d.current, d.at);
-    let w = names.iter().map(|s| ui.width(s, font(13.))).fold(at.w - 40., f32::max).min(320.) + 48.;
+    // Measuring a long list for each frame is slow, and some name in it is wide anyway.
+    let w = if names.len() > 60 { 320. } else { names.iter().map(|s| ui.width(s, font(13.))).fold(at.w - 40., f32::max).min(320.) } + 48.;
     let full = names.len() as f32 * DROP + 12.;
     let h = full.min(DROP_MOST).min(ui.h - 20.);
-    // The chosen entry lies on the button, as on a Mac.
-    let y = (at.y - chosen.unwrap_or(0).min(8) as f32 * DROP - 6.).clamp(10., (ui.h - h - 10.).max(10.));
+    // Below the button, or above it when there is more room
+    let y = if at.bottom() + 4. + h > ui.h - 10. && at.y > ui.h / 2. { at.y - 4. - h } else { at.bottom() + 4. };
+    let y = y.clamp(10., (ui.h - h - 10.).max(10.));
     let b = r((at.right() - w).max(SIDE + 6.), y, w, h);
     let scroll = d.scroll.clamp(0., (full - h).max(0.));
     let th = ui.th;
     ui.c.shadow(b, 10., 20., 6., if th.light { 0.22 } else { 0.5 });
-    ui.c.rect(b, 10., Col::hex(if th.light { 0xf7f7f9 } else { 0x2c2c2f }));
-    ui.c.border(b, 10., 1., th.edge);
+    ui.c.rect(b, 10., th.raised);
+    ui.c.border(b, 10., th.line.max(1.), th.edge);
     ui.press(b, |_, _| {});
     ui.scroll(b, move |a, dy| {
         if let Some(d) = &mut a.s.settings.drop {
@@ -1302,13 +1443,23 @@ fn dropdown(a: &mut App, ui: &mut Ui) {
         let over = ui.click(e, move |a| drop_choose(a, i));
         let sel = if current.is_some() { current == Some(i) } else { over };
         if sel {
-            ui.c.rect(e, 6., th.primary);
+            ui.c.rect(e, 4., th.primary);
         }
-        let ink = if sel { Col::WHITE } else { th.ink };
+        let ink = if sel { th.on } else { th.ink };
         if chosen == Some(i) {
             ui.glyph(r(e.x + 4., e.y, 18., DROP), "check", 15., ink);
         }
         ui.text(r(e.x + 26., e.y, e.w - 32., DROP), name, font(13.).color(ink), Al::Left);
     }
     ui.set_clip(None);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hours() {
+        let night = |h: i64| super::within(h * 60, 1320, 420);
+        assert_eq!([21, 22, 0, 6, 7].map(night), [false, true, true, true, false]);
+        assert!(super::within(600, 540, 1020) && !super::within(1020, 540, 1020));
+    }
 }

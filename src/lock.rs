@@ -242,10 +242,10 @@ fn notify(a: &App, ms: u32, what: Idle) -> Option<ExtIdleNotificationV1> {
     let seat = a.wl.seat.clone().or_else(|| a.wl.seats.seats().next())?;
     Some(a.s.lock.notifier.as_ref()?.get_idle_notification(ms, &seat, &a.wl.qh, what))
 }
-/// `lock.after` and `lock.sleep`: minutes, 0 is never
+/// `lock.after`, `lock.blank` and `lock.sleep`: minutes, 0 is never
 pub fn settings_changed(a: &mut App) {
     a.s.lock.idle.drain(..).for_each(|n| n.destroy());
-    for (k, what) in [("after", Idle::Lock), ("sleep", Idle::Sleep)] {
+    for (k, what) in [("after", Idle::Lock), ("blank", Idle::Blank), ("sleep", Idle::Sleep)] {
         let min = a.store.num("lock", k, 0.);
         if min > 0. {
             a.s.lock.idle.extend(notify(a, (min * 60_000.) as u32, what));

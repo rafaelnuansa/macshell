@@ -2,7 +2,6 @@
 //! Their output up to "---" goes in the bar, the rest is the menu. A plugin runs with the
 //! user's rights, so only ones switched on in the settings ever run: those in `bar.items`.
 use crate::{app::App, bar, gfx::*, menu::{self, At, Item, item, line}, ui::*};
-use serde_json::json;
 use smithay_client_toolkit::reexports::calloop::RegistrationToken;
 use std::{collections::HashMap, io::Read, os::unix::{fs::{MetadataExt, PermissionsExt}, process::CommandExt}, path::{Path, PathBuf}, process::{Command, Stdio}, time::Duration};
 
@@ -30,7 +29,7 @@ pub struct Plugin {
     timer: Option<RegistrationToken>,
 }
 const TIMEOUT: Duration = Duration::from_secs(20);
-const EXAMPLES: [(&str, &str); 3] = [("cpu.5s.sh", include_str!("../plugins/cpu.5s.sh")), ("network.5s.sh", include_str!("../plugins/network.5s.sh")), ("uptime.1m.sh", include_str!("../plugins/uptime.1m.sh"))];
+const EXAMPLES: [(&str, &str); 2] = [("network.5s.sh", include_str!("../plugins/network.5s.sh")), ("uptime.1m.sh", include_str!("../plugins/uptime.1m.sh"))];
 
 pub fn folder() -> PathBuf {
     std::env::var("MACSHELL_PLUGINS").map_or_else(|_| format!("{}/.config/macshell/plugins", crate::sys::home()).into(), PathBuf::from)
@@ -45,15 +44,24 @@ pub fn is_on(a: &App, name: &str) -> bool {
     let id = format!("plugin:{name}");
     bar::items(a).contains(&id)
 }
-pub fn set_on(a: &mut App, name: &str, on: bool) {
-    let id = format!("plugin:{name}");
-    let mut l = bar::items(a);
-    l.retain(|i| *i != id);
-    if on {
-        l.insert(0, id);
+/// Id in the bar, name, glyph and what it does, of all plugins: those of the bar, built-in ones, the user's
+pub fn all(a: &App) -> Vec<[String; 4]> {
+    let of = |id: String, x: &(&str, &str, &str, &str)| [id, x.1.into(), x.2.into(), x.3.into()];
+    let mut l: Vec<_> = bar::ITEMS.iter().map(|x| of(x.0.into(), x)).collect();
+    l.extend(crate::extras::ALL.iter().map(|x| of(format!("sys:{}", x.0), x)));
+    l.extend(a.s.plugins.list.iter().map(|p| [format!("plugin:{}", p.name), p.title.clone(), "extension".into(), p.about.clone()]));
+    l
+}
+/// Puts any plugin in a zone of the bar, or takes it out
+pub fn place(a: &mut App, id: &str, to: Option<&str>) {
+    bar::put(a, id, to);
+    if let Some(n) = id.strip_prefix("plugin:") {
+        run(a, n);
     }
-    a.set("bar", "items", json!(l));
-    run(a, name);
+}
+/// Where it goes when it is switched on
+pub fn home(id: &str) -> &'static str {
+    if matches!(id, "logo" | "menus" | "sys:title") { "left" } else { "items" }
 }
 
 /// "10s", "5m", "1h", "1d" as seconds

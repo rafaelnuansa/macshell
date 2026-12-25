@@ -453,8 +453,12 @@ impl App {
     /// Changes a setting, saves it a moment later and draws everything again
     pub fn set(&mut self, section: &str, key: &str, value: Value) {
         self.store.put(section, key, value);
-        if section == "look" {
+        if matches!(section, "look" | "windows") {
+            let old = self.theme.kit;
             self.theme = theme(&self.store);
+            if old != self.theme.kit {
+                crate::skins::apply_font(self);
+            }
         }
         crate::setting_changed(self, section);
         self.redraw_all();
@@ -541,6 +545,14 @@ impl App {
             again |= ui.again;
             if let Some(a) = closing {
                 ui.c.fade(a);
+            } else if ui.th.calm {
+            } else if let Some(k) = self.win(id).filter(|w| w.spec.fade > 0).map(|w| now.saturating_duration_since(w.opened).as_secs_f32() / 0.18).filter(|k| *k < 1.) {
+                // Every popup comes the same way: it fades in while it settles into place.
+                let k = 1. - (1. - k).powi(3);
+                let from = if crate::bar::at_bottom() { -10. } else { 10. };
+                ui.c.shift((from * (k - 1.) * ui.c.s).round() as i32);
+                ui.c.fade(k);
+                again = true;
             }
             let want = ui.want;
             (hits, blur, input) = (std::mem::take(&mut ui.hits), std::mem::take(&mut ui.blur), ui.input.take());
@@ -754,9 +766,8 @@ fn rounded(c: &CompositorState, boxes: &[(R, f32)]) -> Option<Region> {
 }
 
 pub fn theme(s: &Store) -> Theme {
-    let mut t = Theme::new(s.bool("look", "light", false), s.bool("look", "reduceMotion", false), s.str("look", "accent", "blue"));
-    // 25 is the look it is designed for, 0 is opaque
-    t.glass.3 = (1. - (1. - t.glass.3) * s.num("look", "transparency", 25.) as f32 / 25.).clamp(0.05, 1.);
+    let t = crate::skins::theme(s, s.bool("look", "light", false));
+    set_round(t.round);
     t
 }
 
@@ -802,7 +813,7 @@ pub fn main_loop(greeter: bool, start: fn(&mut App)) {
         outs: vec![],
         exit: false,
         greeter,
-        gfx: Some(Box::new(Gfx { text: Text::new(), icons: Default::default() })),
+        gfx: Some(Box::new(Gfx { text: Text::new(), icons: Default::default(), anims: Default::default() })),
         next: 0,
         popup: None,
         saving: None,

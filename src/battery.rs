@@ -246,6 +246,8 @@ pub struct Look {
     pub percent: String, // inside, beside or hidden
     pub color: String,
     pub scale: f32,
+    /// Red at and below this level
+    pub low: u8,
 }
 impl Look {
     pub fn of(a: &App) -> Look {
@@ -256,6 +258,7 @@ impl Look {
             percent: a.store.str("battery", "percent", st.percent).into(),
             color: a.store.str("battery", "color", st.color).into(),
             scale: match a.store.str("battery", "size", "medium") { "small" => 0.88, "large" => 1.12, _ => 1. },
+            low: a.store.num("battery", "low", 20.) as u8,
         }
     }
     fn holds(&self) -> bool {
@@ -289,7 +292,7 @@ impl Look {
     }
 }
 /// What is shown; the settings page draws several
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Sample {
     pub level: u8,
     pub charging: bool,
@@ -300,8 +303,8 @@ impl Sample {
     pub fn of(s: &State) -> Sample {
         Sample { level: s.level.min(100), charging: s.charging, plugged: s.plugged, saver: s.profile == "power-saver" }
     }
-    fn low(&self) -> bool {
-        self.level <= 20 && !self.charging
+    fn low(&self, at: u8) -> bool {
+        self.level <= at && !self.charging
     }
 }
 /// Room for the bolt left of the body, for styles that have no place for it inside
@@ -325,6 +328,10 @@ fn bolt(ui: &mut Ui, b: R, c: Col) {
 }
 /// A box filled up to `t`, from the left or the bottom, with a sharp straight edge
 fn meter(ui: &mut Ui, b: R, radius: f32, t: f32, up: bool, fill: Col, track: Col) {
+    // This fills the pixels itself, so it has to heed the measuring pass.
+    if ui.c.mute {
+        return;
+    }
     let s = ui.c.s;
     let col = |c: Col| Color::from_rgba(c.2, c.1, c.0, c.3).unwrap(); // the buffer is BGRA
     // On whole pixels
@@ -340,7 +347,7 @@ fn meter(ui: &mut Ui, b: R, radius: f32, t: f32, up: bool, fill: Col, track: Col
         ui.c.px.fill_path(&p, &Paint { shader, anti_alias: true, ..Paint::default() }, FillRule::Winding, Transform::identity(), None);
     }
 }
-fn arc(cx: f32, cy: f32, rad: f32, t: f32) -> Option<Path> {
+pub fn arc(cx: f32, cy: f32, rad: f32, t: f32) -> Option<Path> {
     let mut p = PathBuilder::new();
     let n = (64. * t).ceil().max(1.) as i32;
     for i in 0..=n {
@@ -357,7 +364,7 @@ pub fn draw(ui: &mut Ui, l: &Look, s: &Sample, x: f32, cy: f32) {
     let dark = Col::hex(0x22282f);
     let cream = l.color == "cream";
     let fill = match l.color.as_str() {
-        _ if s.low() => if cream { Col::hex(0xe87b7f) } else { th.red },
+        _ if s.low(l.low) => if cream { Col::hex(0xe87b7f) } else { th.red },
         "cream" => Col::hex(if th.light { 0xc7b288 } else { 0xd6c8ab }),
         "green" => th.green,
         "accent" => th.primary,
@@ -367,7 +374,7 @@ pub fn draw(ui: &mut Ui, l: &Look, s: &Sample, x: f32, cy: f32) {
     };
     let track = fill.a(0.42);
     // Digits and bolt on top of the fill
-    let over = if cream { dark } else if fill == th.ink { if th.light { Col::WHITE } else { dark } } else if fill == th.yellow { dark } else { Col::WHITE };
+    let over = if cream { dark } else { crate::skins::on(fill) };
     let t = s.level as f32 / 100.;
     let px = ui.c.s;
     let snap = |v: f32| (v * px).round() / px;

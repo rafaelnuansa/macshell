@@ -214,7 +214,8 @@ binds {
     Mod+Alt+C { clear-dynamic-cast-target; }
 
     // === Display Profiles ===
-    Mod+P repeat=false hotkey-overlay-title="Displays" { spawn "/usr/local/bin/macshell" "settings" "open" "display"; }
+    Mod+P repeat=false hotkey-overlay-title="Display Mode" { spawn "/usr/local/bin/macshell" "display" "project"; }
+    XF86Display repeat=false hotkey-overlay-title="Display Mode" { spawn "/usr/local/bin/macshell" "display" "project"; }
 
     // === System Controls ===
     Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }

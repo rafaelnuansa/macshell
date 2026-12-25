@@ -148,6 +148,7 @@ fn event(a: &mut App, v: &Value) {
                 }
             }
         }
+        "ConfigLoaded" => return if e["failed"] != true { crate::display::sync(a) },
         "OverviewOpenedOrClosed" => s.overview = e["is_open"] == true,
         _ => return,
     }

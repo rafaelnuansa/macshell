@@ -616,22 +616,22 @@ pub fn badge(ui: &mut Ui, d: &Data, b: R, alpha: f32) -> bool {
     }
     ui.c.rect(b, b.w / 4., if d.critical() { th.red } else { th.primary }.a(alpha));
     let name = glyph.unwrap_or(if d.critical() { "priority_high" } else { "notifications" });
-    ui.glyph(b, name, b.w * 0.6, Col::WHITE.a(alpha));
+    ui.glyph(b, name, b.w * 0.6, if d.critical() { Col::WHITE } else { th.on }.a(alpha));
     false
 }
 /// The close button on the corner, as on macOS
 pub fn cross(ui: &mut Ui, card: R, f: impl Fn(&mut App) + 'static) {
     let th = ui.th;
     let b = r(card.x - 6., card.y - 5., 20., 20.);
-    ui.c.rect(b, 10., if th.light { Col::WHITE } else { Col::hex(0x4a4a4f) });
+    ui.c.rect(b, 10., if th.light { Col::WHITE } else { th.raised.mix(th.ink, 0.15) });
     ui.c.border(b, 10., 1., if th.light { Col::BLACK.a(0.18) } else { Col::WHITE.a(0.22) });
     ui.glyph(b, "close", 13., th.ink);
     ui.click(b.inset(-3.), f);
 }
 pub fn tile(ui: &mut Ui, b: R, behind: bool) {
-    let light = ui.th.light;
-    ui.c.rect(b, 18., Col::hex(if light { if behind { 0xe6e6ea } else { 0xf4f4f6 } } else if behind { 0x1f1f22 } else { 0x29292d }));
-    ui.c.border(b, 18., 1., if light { Col::BLACK.a(0.13) } else { Col::WHITE.a(0.14) });
+    let th = ui.th;
+    ui.c.rect(b, 18., if behind { th.raised.mix(Col::BLACK, if th.light { 0.06 } else { 0.24 }) } else { th.raised });
+    ui.c.border(b, 18., th.line, th.edge);
 }
 
 struct Look {

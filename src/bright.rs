@@ -41,6 +41,7 @@ pub fn start(a: &mut App) {
     });
 }
 fn redraw(a: &mut App) {
+    a.redraw("bar");
     a.redraw("controlCenter");
     a.redraw("settings");
 }

@@ -38,6 +38,7 @@ struct Edited {
     typed: Option<Instant>,
 }
 const SIDE: f32 = 220.;
+const TOP: f32 = 50.;
 const ROW: f32 = 52.;
 const SIZE: f32 = 15.;
 const LINE: f32 = 19.;
@@ -118,6 +119,10 @@ fn with(a: &mut App, f: impl FnOnce(&mut Open, &mut FontSystem)) {
     a.redraw("notes");
 }
 
+/// Text on screen gets the new font too
+pub fn font_changed(a: &mut App) {
+    with(a, |o, _| o.ed.with_buffer_mut(|b| b.lines.iter_mut().for_each(|l| l.reset_shaping())));
+}
 fn editor(fs: &mut FontSystem, text: &str) -> Editor<'static> {
     let mut b = Buffer::new_empty(Metrics::new(SIZE, LINE));
     b.set_wrap(Wrap::WordOrGlyph);
@@ -350,18 +355,19 @@ fn view(a: &mut App, ui: &mut Ui) {
     let Some(mut o) = a.s.notes.open.take() else { return };
     let th = ui.th;
     let yellow = Col::hex(if th.light { 0xe0a800 } else { 0xffd60a });
-    ui.c.rect(ui.all(), 0., Col::hex(if th.light { 0xffffff } else { 0x1e1e20 }));
+    ui.c.rect(ui.all(), 0., if th.light { th.raised } else { th.base });
     ui.c.rect(r(0., 0., SIDE, ui.h), 0., th.ink.a(0.05));
     let win = ui.win;
-    ui.press(r(0., 0., SIDE, 50.), move |a, n| if n == 1 { a.drag_window(win) });
-    ui.text(r(18., 15., 100., 22.), "Notes", font(17.).bold(), Al::Left);
+    ui.press(r(0., 0., ui.w, TOP), move |a, n| if n == 1 { a.drag_window(win) });
+    ui.window_buttons("notes");
+    ui.text(r(SIDE + 24., 0., ui.w - SIDE - 48., TOP), "Notes", font(16.).bold(), Al::Left);
     let tools: [(&str, fn(&mut Open, &mut FontSystem)); 2] = [("delete", Open::remove), ("edit_square", Open::add)];
     for (i, (glyph, f)) in tools.into_iter().enumerate() {
         let b = r(SIDE - 70. + i as f32 * 30., 13., 30., 28.);
         let over = ui.click(b, move |a| with(a, f));
         ui.glyph(b, glyph, 18., yellow.a(if over { 1. } else { 0.75 }));
     }
-    let list = r(10., 50., SIDE - 20., ui.h - 58.);
+    let list = r(10., TOP, SIDE - 20., ui.h - TOP - 8.);
     let max = (o.notes.len() as f32 * ROW - 2. - list.h).max(0.);
     o.side = o.side.clamp(0., max);
     ui.set_clip(Some((list, 0.)));
@@ -386,8 +392,8 @@ fn view(a: &mut App, ui: &mut Ui) {
         ui.text(r(b.x + 10., b.y + 27., b.w - 20., 15.), &sub, font(11.).color(th.dim()), Al::Left);
     }
 
-    let pane = r(SIDE, 0., ui.w - SIDE, ui.h);
-    let area = r(pane.x + 24., 20., pane.w - 48., pane.h - 32.);
+    let pane = r(SIDE, TOP, ui.w - SIDE, ui.h - TOP);
+    let area = r(pane.x + 24., TOP + 4., pane.w - 48., pane.h - 16.);
     ui.set_clip(Some((pane, 0.)));
     ui.enter(pane, |a, on| a.cursor(if on { CursorIcon::Text } else { CursorIcon::Default }));
     ui.on(pane, move |a, e| {

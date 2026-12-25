@@ -17,7 +17,6 @@ layout { gaps 12; background-color "transparent"; focus-ring { off; }; }
 window-rule { geometry-corner-radius 12; clip-to-geometry true; }
 layer-rule { match namespace="^macshell:wallpaper\$"; place-within-backdrop true; }
 layer-rule { match namespace="^macshell:bar\$"; background-effect { xray true; }; }
-window-rule { match app-id="^macshell\$"; open-floating true; }
 binds {
     Alt+Tab { spawn "$here/m" "$D" "switcher" "next"; }
     Alt+Shift+Tab { spawn "$here/m" "$D" "switcher" "previous"; }

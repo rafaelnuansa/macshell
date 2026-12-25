@@ -21,6 +21,14 @@ impl Col {
     pub const fn a(self, a: f32) -> Col {
         Col(self.0, self.1, self.2, a)
     }
+    /// 0..1 as the eye sees it
+    pub fn brightness(self) -> f32 {
+        0.2126 * self.0 + 0.7152 * self.1 + 0.0722 * self.2
+    }
+    pub fn to_hex(self) -> u32 {
+        let c = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
+        c(self.0) << 16 | c(self.1) << 8 | c(self.2)
+    }
     pub fn mix(self, o: Col, t: f32) -> Col {
         let m = |a: f32, b: f32| a + (b - a) * t;
         Col(m(self.0, o.0), m(self.1, o.1), m(self.2, o.2), m(self.3, o.3))
@@ -84,6 +92,20 @@ pub struct Text {
     pub fonts: FontSystem,
     swash: SwashCache,
     layouts: HashMap<(String, u32, u16, u32, u32, u8, u32), Rc<Buffer>>,
+    /// The font without a choice, and the weights of the chosen one (empty: it has them all)
+    usual: &'static str,
+    weights: Vec<u16>,
+}
+/// Installed fonts for Latin text: family, file, and whether one file has all weights
+pub fn families() -> Vec<(String, String, bool)> {
+    let (t, _) = crate::app::output(&["fc-list", "-f", "%{family[0]}\t%{file}\t%{variable}\n", ":lang=en:outline=true:scalable=true"]);
+    let mut v: Vec<_> = t.lines().filter_map(|l| {
+        let mut p = l.split('\t');
+        Some((p.next()?.to_string(), p.next()?.to_string(), p.next()? == "True"))
+    }).filter(|f| !f.0.is_empty() && !f.0.starts_with('.')).collect();
+    v.sort_by_cached_key(|f| (f.0.to_lowercase(), f.clone()));
+    v.dedup();
+    v
 }
 
 /// How text looks. `font(13.).bold().color(c)`
@@ -155,12 +177,37 @@ impl Text {
         }
         let mono = names_mono(&db);
         db.set_monospace_family(mono);
-        db.set_sans_serif_family(if sf { "SF Pro Display" } else { "Inter Variable" });
-        Text { fonts: FontSystem::new_with_locale_and_db("en-US".into(), db), swash: SwashCache::new(), layouts: HashMap::new() }
+        let usual = if sf { "SF Pro Display" } else { "Inter Variable" };
+        db.set_sans_serif_family(usual);
+        Text { fonts: FontSystem::new_with_locale_and_db("en-US".into(), db), swash: SwashCache::new(), layouts: HashMap::new(), usual, weights: vec![] }
+    }
+    /// Another font for all text, out of `families()`; the usual one when it is not there
+    pub fn set_family(&mut self, name: &str, all: &[(String, String, bool)]) {
+        let db = self.fonts.db_mut();
+        let mine: Vec<_> = all.iter().filter(|f| f.0 == name).collect();
+        for (_, file, _) in &mine {
+            let there = db.faces().any(|f| match &f.source {
+                fontdb::Source::File(p) | fontdb::Source::SharedFile(p, _) => p == Path::new(file),
+                _ => false,
+            });
+            if !there {
+                let _ = db.load_font_file(file);
+            }
+        }
+        self.weights = db.faces().filter(|f| f.style == fontdb::Style::Normal && f.families.iter().any(|n| n.0 == name)).map(|f| f.weight.0).collect();
+        db.set_sans_serif_family(if self.weights.is_empty() { self.usual } else { name });
+        if mine.iter().any(|f| f.2) {
+            self.weights.clear();
+        }
+        self.layouts.clear();
     }
 
     /// `width`: wrap or cut there; `lines`: 1 is a single line, more wraps, 0 wraps without end
-    fn layout(&mut self, text: &str, f: Font, width: Option<f32>, lines: u32, al: Al, s: f32) -> Rc<Buffer> {
+    fn layout(&mut self, text: &str, mut f: Font, width: Option<f32>, lines: u32, al: Al, s: f32) -> Rc<Buffer> {
+        // A weight the font lacks would be drawn in another font.
+        if let (0, Some(w)) = (f.family, self.weights.iter().min_by_key(|w| w.abs_diff(f.weight))) {
+            f.weight = *w;
+        }
         let key = (text.to_string(), (f.size * 64.) as u32, f.weight, width.map_or(u32::MAX, |w| (w * 8.) as u32), lines | (f.family as u32) << 16, al as u8, (s * 256.) as u32 ^ ((f.line * 16.) as u32) << 12);
         if let Some(b) = self.layouts.get(&key) {
             return b.clone();
@@ -224,6 +271,18 @@ pub struct Canvas<'a> {
     pub px: PixmapMut<'a>,
     pub s: f32,
     clip: Option<(R, Option<Mask>)>,
+    /// Draws nothing, to find out how wide something is
+    pub mute: bool,
+}
+
+thread_local!(static ROUND: std::cell::Cell<f32> = const { std::cell::Cell::new(1.) });
+/// The theme's corners, times what the views ask for
+pub fn set_round(k: f32) {
+    ROUND.set(k);
+}
+/// Circles and pills keep their shape in every theme.
+pub fn corner(b: R, radius: f32) -> f32 {
+    if radius * 2. >= b.w.min(b.h) - 1.5 { radius } else { radius * ROUND.get() }
 }
 
 pub fn rrect(b: R, radius: f32) -> Option<tiny_skia::Path> {
@@ -253,7 +312,7 @@ pub fn rrect(b: R, radius: f32) -> Option<tiny_skia::Path> {
 
 impl<'a> Canvas<'a> {
     pub fn new(px: PixmapMut<'a>, s: f32) -> Canvas<'a> {
-        Canvas { px, s, clip: None }
+        Canvas { px, s, clip: None, mute: false }
     }
     fn dev(&self, b: R) -> R {
         r(b.x * self.s, b.y * self.s, b.w * self.s, b.h * self.s)
@@ -263,7 +322,7 @@ impl<'a> Canvas<'a> {
         self.clip = clip.and_then(|(b, radius)| {
             let b = self.dev(b);
             let mut m = Mask::new(self.px.width(), self.px.height())?;
-            if let Some(p) = rrect(b, radius * self.s) {
+            if let Some(p) = rrect(b, corner(b, radius * self.s)) {
                 m.fill_path(&p, FillRule::Winding, true, Transform::identity());
             }
             Some((b, Some(m)))
@@ -275,29 +334,39 @@ impl<'a> Canvas<'a> {
         p
     }
     pub fn path(&mut self, path: &tiny_skia::Path, c: Col) {
+        if self.mute {
+            return;
+        }
         // `path` is in logical pixels
         let t = Transform::from_scale(self.s, self.s);
         self.px.fill_path(path, &Self::paint(c), FillRule::Winding, t, self.clip.as_ref().and_then(|c| c.1.as_ref()));
     }
     pub fn stroke(&mut self, path: &tiny_skia::Path, width: f32, c: Col) {
+        if self.mute {
+            return;
+        }
         let st = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
         let t = Transform::from_scale(self.s, self.s);
         self.px.stroke_path(path, &Self::paint(c), &st, t, self.clip.as_ref().and_then(|c| c.1.as_ref()));
     }
     pub fn rect(&mut self, b: R, radius: f32, c: Col) {
-        if c.3 <= 0. {
+        if c.3 <= 0. || self.mute {
             return;
         }
         let d = self.dev(b);
-        if let Some(p) = rrect(d, radius * self.s) {
+        if let Some(p) = rrect(d, corner(d, radius * self.s)) {
             self.px.fill_path(&p, &Self::paint(c), FillRule::Winding, Transform::identity(), self.clip.as_ref().and_then(|c| c.1.as_ref()));
         }
     }
     /// An outline drawn inside the box
     pub fn border(&mut self, b: R, radius: f32, width: f32, c: Col) {
+        if c.3 <= 0. || width <= 0. || self.mute {
+            return;
+        }
         let w = (width * self.s).round().max(1.);
+        let radius = corner(self.dev(b), radius * self.s);
         let d = self.dev(b).inset(w / 2.);
-        if let Some(p) = rrect(d, radius * self.s - w / 2.) {
+        if let Some(p) = rrect(d, radius - w / 2.) {
             let st = Stroke { width: w, ..Stroke::default() };
             self.px.stroke_path(&p, &Self::paint(c), &st, Transform::identity(), self.clip.as_ref().and_then(|c| c.1.as_ref()));
         }
@@ -306,7 +375,7 @@ impl<'a> Canvas<'a> {
     pub fn gradient(&mut self, b: R, radius: f32, top: Col, bottom: Col) {
         let d = self.dev(b);
         let (Some(p), Some(g)) = (
-            rrect(d, radius * self.s),
+            rrect(d, corner(d, radius * self.s)),
             LinearGradient::new(Point::from_xy(d.x, d.y), Point::from_xy(d.x, d.bottom()), vec![GradientStop::new(0., top.skia()), GradientStop::new(1., bottom.skia())], SpreadMode::Pad, Transform::identity()),
         ) else {
             return;
@@ -317,7 +386,8 @@ impl<'a> Canvas<'a> {
     /// A soft shadow around a box, drawn only outside of it, so glass stays clear.
     pub fn shadow(&mut self, b: R, radius: f32, blur: f32, dy: f32, alpha: f32) {
         let s = self.s;
-        let (d, rad, blur) = (self.dev(b), radius * s, blur * s);
+        let (d, blur) = (self.dev(b), blur * s);
+        let rad = corner(d, radius * s);
         let sh = r(d.x, d.y + dy * s, d.w, d.h);
         let (w, h) = (self.px.width() as i32, self.px.height() as i32);
         let dist = |b: R, x: f32, y: f32| {
@@ -353,6 +423,9 @@ impl<'a> Canvas<'a> {
     }
     /// Fills the box with the image, cropping what sticks out.
     pub fn image(&mut self, img: &Pixmap, b: R, radius: f32, opacity: f32) {
+        if self.mute {
+            return;
+        }
         let d = self.dev(b);
         let (iw, ih) = (img.width() as f32, img.height() as f32);
         let k = (d.w / iw).max(d.h / ih);
@@ -366,7 +439,7 @@ impl<'a> Canvas<'a> {
         let mut paint = Paint { shader: Pattern::new(img.as_ref(), SpreadMode::Pad, q, opacity, t), anti_alias: radius > 0. || !exact, ..Paint::default() };
         paint.blend_mode = BlendMode::SourceOver;
         let whole = if exact && radius == 0. { r(d.x.round(), d.y.round(), d.w.round(), d.h.round()) } else { d };
-        if let Some(p) = rrect(whole, radius * self.s) {
+        if let Some(p) = rrect(whole, corner(whole, radius * self.s)) {
             self.px.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), self.clip.as_ref().and_then(|c| c.1.as_ref()));
         }
     }
@@ -377,6 +450,9 @@ impl<'a> Canvas<'a> {
     }
 
     fn layout_at(&mut self, t: &mut Text, b: &Buffer, x: f32, y: f32, c: Col) {
+        if self.mute {
+            return;
+        }
         let (w, h) = (self.px.width() as i32, self.px.height() as i32);
         let (cx1, cy1, cx2, cy2) = match &self.clip {
             Some((k, _)) => (k.x as i32, k.y as i32, (k.right() as i32).min(w), (k.bottom() as i32).min(h)),
@@ -448,6 +524,22 @@ impl<'a> Canvas<'a> {
         let w = l.layout_runs().next().map_or(0., |r| r.line_w);
         let x = (b.cx() * self.s - w / 2.).round();
         self.layout_at(t, &l, x, ((b.cy() - size / 2.) * self.s).round(), c);
+    }
+    /// Moves everything drawn so far down by `rows` real pixels, up when negative
+    pub fn shift(&mut self, rows: i32) {
+        let (w, len) = (self.px.width() as usize * 4, self.px.data_mut().len());
+        let n = rows.unsigned_abs() as usize * w;
+        if n == 0 || n >= len {
+            return;
+        }
+        let d = self.px.data_mut();
+        if rows > 0 {
+            d.copy_within(..len - n, n);
+            d[..n].fill(0);
+        } else {
+            d.copy_within(n.., 0);
+            d[len - n..].fill(0);
+        }
     }
     /// Multiplies everything drawn so far, to fade a whole window
     pub fn fade(&mut self, a: f32) {

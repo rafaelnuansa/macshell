@@ -1,17 +1,20 @@
-//! Control Center: the panel, its pages, and the status icons in the bar
+//! Control Center: the panel and its pages, and the Wi-Fi, Bluetooth and Control Center icons in the bar
 use crate::{app::{App, Spec}, audio, bar, bright, dbus::{self, Props, get}, gfx::*, ipc::Answer, media, net, sys, ui::*};
-use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::Keysym as K, shell::wlr_layer::Anchor};
+use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::Keysym as K};
 use std::{collections::HashMap, rc::Rc};
 
 #[derive(Default)]
 pub struct State {
+    /// Right edge of each icon in the bar, by item and output
+    at: HashMap<(&'static str, String), f32>,
+    /// Opened from its own icon: that page alone, with no way back
+    solo: bool,
     /// "", "wifi", "bluetooth" or "sound"
     page: String,
     /// Network waiting for its password, and whether the last one was wrong
     asking: Option<(String, bool)>,
     password: Option<Input>,
     scroll: f32,
-    opened: Option<Tween>,
     tints: HashMap<&'static str, Tween>,
     drag: Option<Drag>,
     scans: Option<RegistrationToken>,
@@ -52,28 +55,41 @@ fn next_profile(a: &mut App) {
 pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
     match args {
         ["toggle"] if a.popup() == NAME => a.close_popup(),
-        ["toggle"] => open(a, "", ""),
-        ["open", p @ ("main" | "wifi" | "bluetooth" | "sound")] => open(a, "", if *p == "main" { "" } else { p }),
+        ["toggle"] => open(a, "", "", "control"),
+        ["open", p @ ("main" | "wifi" | "bluetooth" | "sound")] => open(a, "", if *p == "main" { "" } else { p }, "control"),
         ["close"] => if a.popup() == NAME { a.close_popup() },
         _ => return None,
     }
     Some(String::new())
 }
-fn open(a: &mut App, output: &str, page: &str) {
+/// `from`: the bar item it hangs under
+fn open(a: &mut App, output: &str, page: &str, from: &'static str) {
     if a.popup() != NAME {
-        let margin = ((bar::height() + 6. - PAD) as i32, (8. - PAD) as i32, 0, 0);
-        let spec = Spec { anchor: Anchor::TOP | Anchor::RIGHT, margin, fade: 120, size: ((W + 2. * PAD) as u32, 400), ..Spec::layer(NAME, output, view).keys(key) };
+        let out = if output.is_empty() { a.focused_output() } else { output.into() };
+        // Its right edge under the icon, wherever that is in the bar
+        let screen = a.out(&out).w as f32;
+        let right = if bar::items(a).iter().any(|i| i == from) { a.s.control.at.get(&(from, out.clone())).copied() } else { None }.unwrap_or(screen - 8.);
+        let (anchor, margin) = bar::hang((right - W).min(screen - W - 8.).max(8.), 6., PAD);
+        let spec = Spec { anchor, margin, fade: 120, size: ((W + 2. * PAD) as u32, 400), ..Spec::layer(NAME, &out, view).keys(key) };
         a.open_popup(spec, 0., Some(|a| {
             go(a, "");
             a.s.control.drag = None;
             a.redraw("bar");
         }));
-        a.s.control.opened = Some(Tween::new(0., 1., 130, Ease::Out));
         a.s.control.tints.clear();
         media::want_art(a);
         a.redraw("bar");
     }
+    a.s.control.solo = from != "control";
     go(a, page);
+}
+/// A click on an icon of the bar: its popup, or closed when that one is showing
+fn click(a: &mut App, out: &str, page: &str, from: &'static str) {
+    let same = a.popup() == NAME && a.s.control.solo == (from != "control") && (page.is_empty() || a.s.control.page == page);
+    a.close_popup();
+    if !same {
+        open(a, out, page, from);
+    }
 }
 fn go(a: &mut App, page: &str) {
     let s = &mut a.s.control;
@@ -136,7 +152,7 @@ fn key(a: &mut App, _: u32, k: &Key) {
     let asking = a.s.control.asking.is_some();
     match k.sym {
         K::Escape if asking => forget_password(a),
-        K::Escape if !a.s.control.page.is_empty() => go(a, ""),
+        K::Escape if !a.s.control.page.is_empty() && !a.s.control.solo => go(a, ""),
         K::Escape => a.close_popup(),
         K::Return | K::KP_Enter if asking => submit(a),
         _ => if let Some(i) = &mut a.s.control.password {
@@ -151,27 +167,40 @@ fn leave_to(a: &mut App, args: &'static [&'static str]) {
 }
 
 // ---- bar
-pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
+pub fn wifi_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     let n = &a.s.net;
-    let wifi = if n.wired { "lan" } else if !n.wifi_on { "wifi_off" } else if n.ssid.is_empty() { "wifi_find" } else { net::wifi_icon(n.signal) };
-    let mut icons = vec![(wifi, 17.)];
-    if n.devices.iter().any(|d| d.connected) {
-        icons.push(("bluetooth_connected", 16.));
+    let icon = if n.wired { "lan" } else if !n.wifi_on { "wifi_off" } else if n.ssid.is_empty() { "wifi_find" } else { net::wifi_icon(n.signal) };
+    status(a, ui, right, "wifi", "wifi", icon)
+}
+pub fn bluetooth_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
+    let n = &a.s.net;
+    if !n.bt_present {
+        return right;
     }
-    icons.push((audio::icon(a), 17.));
-    let w = icons.iter().map(|i| i.1 + 9.).sum::<f32>() + 15. + 14.;
+    let icon = if !n.bt_on { "bluetooth_disabled" } else if n.devices.iter().any(|d| d.connected) { "bluetooth_connected" } else { "bluetooth" };
+    status(a, ui, right, "bluetooth", "bluetooth", icon)
+}
+fn status(a: &mut App, ui: &mut Ui, right: f32, id: &'static str, page: &'static str, icon: &str) -> f32 {
+    let (left, w) = (right - 27., 27.);
+    let out = ui.out.clone();
+    a.s.control.at.insert((id, out.clone()), right);
+    let active = a.popup() == NAME && a.s.control.solo && a.s.control.page == page;
+    bar::button(ui, left, w, active, move |a, _| click(a, &out, page, id));
+    ui.glyph(r(left + 5., 0., 17., bar::height()), icon, 17., ui.th.ink);
+    left
+}
+pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
+    let w = 29.;
     let left = right - w;
     let out = ui.out.clone();
-    bar::button(ui, left, w, a.popup() == NAME, move |a, _| if a.popup() == NAME { a.close_popup() } else { open(a, &out, "") });
+    a.s.control.at.insert(("control", out.clone()), right);
+    let active = a.popup() == NAME && !a.s.control.solo;
+    bar::button(ui, left, w, active, move |a, _| click(a, &out, "", "control"));
     ui.scroll(r(left, 0., w, bar::height()), |a, dy| audio::step(a, -dy / 48. * 0.02));
-    let (ink, mut x) = (ui.th.ink, left + 7.);
-    for (name, size) in icons {
-        ui.glyph(r(x, 0., size, bar::height()), name, size, ink);
-        x += size + 9.;
-    }
+    let (ink, x) = (ui.th.ink, left + 7.);
     // The macOS glyph: two switches, one on and one off
     let hole = if ui.th.light { Col::WHITE } else { Col::hex(0x2a1512) };
-    let (top, low) = (r(x, 9., 15., 7.), r(x, 18., 15., 7.));
+    let (top, low) = (r(x, bar::height() / 2. - 8., 15., 7.), r(x, bar::height() / 2. + 1., 15., 7.));
     ui.c.border(top, 3.5, 1.2, ink);
     ui.c.rect(r(x + 2., top.cy() - 1.7, 3.4, 3.4), 1.7, ink);
     ui.c.rect(low, 3.5, ink);
@@ -205,12 +234,6 @@ fn view(a: &mut App, ui: &mut Ui) {
         (Some(q), _) => ask_view(a, ui, x, y, &q),
         (_, "") => main(a, ui, x, y),
         _ => list(a, ui, x, y, &page, rows),
-    }
-    if let Some(t) = a.s.control.opened {
-        let k = ui.tween(&t);
-        if k < 1. {
-            ui.c.fade(k);
-        }
     }
 }
 fn card(ui: &mut Ui, b: R, radius: f32) {
@@ -246,7 +269,7 @@ fn toggle(a: &mut App, ui: &mut Ui, x: f32, y: f32, w: f32, t: Toggle) {
     let k = tint(a, ui, t.id, t.on);
     let c = th.ink.a(if hot { 0.24 } else { 0.15 }).mix(th.primary, k);
     ui.c.rect(if hot && ui.held(d) { d.inset(1.3) } else { d }, 16., c);
-    ui.glyph(d, t.icon, 18., th.ink.mix(Col::WHITE, k));
+    ui.glyph(d, t.icon, 18., th.ink.mix(th.on, k));
     let tw = w - 41. - if page.is_empty() { 0. } else { 14. };
     ui.text(r(x + 41., y + 1., tw, 17.), t.id, font(13.).semi(), Al::Left);
     ui.text(r(x + 41., y + 18., tw, 14.), &t.status, font(11.).color(th.ink.a(0.55)), Al::Left);
@@ -261,7 +284,7 @@ fn square(a: &mut App, ui: &mut Ui, b: R, id: &'static str, icon: &str, on: bool
     card(ui, s, 16.);
     let k = tint(a, ui, id, on);
     ui.c.rect(s, 16., th.ink.a(if over { 0.08 } else { 0. }).mix(th.primary, k));
-    let ink = th.ink.mix(Col::WHITE, k);
+    let ink = th.ink.mix(th.on, k);
     let f = font(10.).medium().line(11.).color(ink);
     let h = ui.height(id, f, b.w - 8., 2);
     let y = b.cy() - (23. + h) / 2.;
@@ -280,9 +303,10 @@ fn slider(ui: &mut Ui, y: f32, title: &str, icon: &str, v: f32, page: &'static s
     let t = r(b.x + 12., y + 33., b.w - 24., 22.);
     ui.c.rect(t, 11., th.ink.a(0.13));
     let fill = r(t.x, t.y, 22. + (t.w - 22.) * v.clamp(0., 1.), 22.);
-    ui.c.rect(fill, 11., Col::WHITE);
-    ui.c.border(fill, 11., 1., Col::BLACK.a(0.12));
-    ui.glyph(r(t.x + 4., t.y, 14., 22.), icon, 14., Col::hex(0x5b5b60));
+    let m = matches!(th.kit, Kit::Material | Kit::Omarchy);
+    ui.c.rect(fill, 11., if m { th.primary } else { Col::WHITE });
+    ui.c.border(fill, 11., 1., Col::BLACK.a(if m { 0. } else { 0.12 }));
+    ui.glyph(r(t.x + 4., t.y, 14., 22.), icon, 14., if m { th.on } else { Col::hex(0x5b5b60) });
     let at = move |x: f32| ((x - t.x - 11.) / (t.w - 22.)).clamp(0., 1.);
     ui.on(t.inset(-4.), move |a, e| match e.what {
         What::Press(1) => {
@@ -506,10 +530,14 @@ fn list(a: &mut App, ui: &mut Ui, x: f32, mut y: f32, page: &str, rows: Vec<Row>
         "bluetooth" => ("Bluetooth", "Bluetooth Settings…", "bluetooth", a.s.net.bt_on),
         _ => ("Sound Output", "Sound Settings…", "sound", true),
     };
-    let back = r(x, y, 150., 30.);
-    let over = ui.click(back, |a| go(a, ""));
-    ui.glyph(r(x, y, 20., 30.), "chevron_left", 20., th.ink.a(if over { 1. } else { 0.8 }));
-    ui.text(r(x + 26., y, 160., 30.), title, font(15.).bold(), Al::Left);
+    if a.s.control.solo {
+        ui.text(r(x + 6., y, 180., 30.), title, font(15.).bold(), Al::Left);
+    } else {
+        let back = r(x, y, 150., 30.);
+        let over = ui.click(back, |a| go(a, ""));
+        ui.glyph(r(x, y, 20., 30.), "chevron_left", 20., th.ink.a(if over { 1. } else { 0.8 }));
+        ui.text(r(x + 26., y, 160., 30.), title, font(15.).bold(), Al::Left);
+    }
     match page {
         "wifi" => ui.switch(x + IN - 42., y + 4., on, move |a| net::set_wifi(a, !on)),
         "bluetooth" => ui.switch(x + IN - 42., y + 4., on, move |a| net::set_bt(a, !on)),
@@ -544,7 +572,7 @@ fn list(a: &mut App, ui: &mut Ui, x: f32, mut y: f32, page: &str, rows: Vec<Row>
         }
         let d = r(k.x + 6., k.y + 6., 28., 28.);
         ui.c.rect(d, 14., if row.on { th.primary } else { th.ink.a(0.13) });
-        ui.glyph(d, row.icon, 16., if row.on { Col::WHITE } else { th.ink });
+        ui.glyph(d, row.icon, 16., if row.on { th.on } else { th.ink });
         let (tx, tw) = (k.x + 43., k.w - 43. - 28.);
         let ty = if row.status.is_empty() { k.y + 11. } else { k.y + 4. };
         ui.text(r(tx, ty, tw, 18.), &row.title, font(13.), Al::Left);

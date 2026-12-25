@@ -1,58 +1,174 @@
 //! Pages about parts of the shell: menu bar, dock, control center, notifications and so on
 use super::Page;
-use crate::{app::App, bar, dock, gfx::*, ipc::shell, plugins};
+use crate::{ai, app::App, bar, extras, dock, gfx::*, ipc::shell, plugins, stats};
 use serde_json::json;
 use std::rc::Rc;
 
-/// Name and glyph of an item of the bar
-fn item_of(a: &App, id: &str) -> (String, String) {
-    if let Some(p) = id.strip_prefix("plugin:") {
-        let title = a.s.plugins.list.iter().find(|x| x.name == p).map_or(p, |x| &x.title);
-        return (format!("{title} (plugin)"), "material:extension".into());
-    }
-    let icon = match id { "spaces" => "select_window", "tray" => "apps", "ai" => "auto_awesome", "battery" => "battery_full", "control" => "toggle_on", "clock" => "schedule", _ => "extension" };
-    (bar::ITEMS.iter().find(|i| i.0 == id).map_or(id, |i| i.1).into(), format!("material:{icon}"))
+/// Name and glyph of a plugin in the bar
+fn item_of(all: &[[String; 4]], id: &str) -> (String, String) {
+    all.iter().find(|x| x[0] == id).map_or((id.into(), "material:extension".into()), |x| (x[1].clone(), format!("material:{}", x[2])))
 }
 pub fn bar(p: &mut Page) {
-    let on = bar::items(p.a);
-    p.group("Items");
-    let list = on.iter().map(|id| { let (n, i) = item_of(p.a, id); (id.clone(), n, i) }).collect();
-    p.order("Order of the items", list, |a, l| {
-        a.set("bar", "items", json!(l));
-        // Plugins that came or went
-        for n in a.s.plugins.list.iter().map(|p| p.name.clone()).collect::<Vec<_>>() {
-            plugins::run(a, &n);
-        }
-    }).words("menu bar widgets");
-    for (id, name) in bar::ITEMS.iter().filter(|i| !on.iter().any(|o| o == i.0)) {
-        let on = on.clone();
-        p.button(*name, "Add", move |a| {
-            let mut l = on.clone();
-            l.push(id.to_string());
-            a.set("bar", "items", json!(l));
-        });
-    }
-    p.foot("From left to right, on the right side of the bar. Drag to change the order. More items come from plugins.");
-
-    p.group("Appearance");
-    p.slide("Bar height", "bar.height", bar::HEIGHT, (26., 44., 2.), " px");
-    p.slide("Bar opacity", "bar.opacity", 43., (0., 100., 5.), "%").words("transparency");
+    p.group("Position and shape");
+    p.choice("Position", "bar.position", "top", &[("top", "Top"), ("bottom", "Bottom")]).words("place screen edge");
+    p.choice("Style", "bar.style", "full", &[("full", "Full width"), ("floating", "Floating"), ("islands", "Islands"), ("pills", "Pills")]).words("shape rounded");
+    let full = p.a.store.str("bar", "style", "full") == "full";
+    p.slide("Space around it", "bar.margin", 6., (0., 24., 1.), " px").off(full).words("margin gap");
+    p.slide("Corners", "bar.corner", 12., (0., 24., 1.), " px").off(full).words("radius round");
+    p.slide("Bar height", "bar.height", bar::HEIGHT, (26., 48., 2.), " px");
+    p.slide("Space between items", "bar.gap", 6., (0., 24., 1.), " px").words("gap");
     p.slide("Icon size", "bar.iconSize", 17., (12., 22., 1.), " px").note("Of the app icons in the bar");
-    p.choice("App menus", "bar.menus", "all", &[("all", "All"), ("name", "App name only"), ("none", "Hidden")]).words("file edit view");
 
-    clock(p, "Clock");
-    p.group("Workspaces");
-    p.slide("App icons per workspace", "spaces.icons", 3., (0., 8., 1.), "").note("On the active workspace; 0 shows a dot");
-    p.group("Other items");
-    p.switch("AI usage", "ai.show", true);
-    p.link("Battery style", "", |a| super::go(a, "battery"));
-    p.link("Plugins", "", |a| super::go(a, "plugins"));
+    p.group("Colours");
+    p.choice("Bar colour", "bar.color", "theme", &[("theme", "Theme"), ("accent", "Accent"), ("black", "Black")]).words("background");
+    p.slide("Bar opacity", "bar.opacity", 43., (0., 100., 5.), "%").words("transparency");
+    p.choice("Text colour", "bar.ink", "auto", &[("auto", "Automatic"), ("light", "Light"), ("dark", "Dark")]).words("ink icons");
+
+    let all = plugins::all(p.a);
+    for (z, title) in bar::ZONES.iter().zip(["Left side", "Middle", "Right side"]) {
+        p.group(title);
+        let list: Vec<_> = bar::zone(p.a, z).iter().map(|id| { let (n, i) = item_of(&all, id); (id.clone(), n, i) }).collect();
+        if list.is_empty() {
+            p.text("Nothing here", "");
+            continue;
+        }
+        p.order(title, list, move |a, l| {
+            a.set("bar", z, json!(l));
+            // Plugins that went
+            for n in a.s.plugins.list.iter().map(|p| p.name.clone()).collect::<Vec<_>>() {
+                plugins::run(a, &n);
+            }
+        }).words("menu bar widgets order");
+    }
+    p.foot("Drag to change the order.");
+    p.group("");
+    p.link("Add, move or set up plugins", "Plugins", |a| super::go(a, "plugins")).words("items");
+    p.button("Bar", "Reset", |a| {
+        if let Some(b) = a.store.data["bar"].as_object_mut() {
+            b.clear();
+        }
+        // Saves, and lets the bar follow
+        a.set("bar", "position", "top".into());
+    }).note("Back to how it was at first, with the plugins it came with").words("default");
+}
+/// Name, shape, fill, label, colour, icons on all
+type Preset = (&'static str, &'static str, &'static str, &'static str, &'static str, bool);
+const PRESETS: [Preset; 9] = [
+    ("Capsule", "capsule", "soft", "none", "accent", false), ("Numbers", "capsule", "solid", "number", "accent", false), ("Blocks", "square", "solid", "number", "text", false),
+    ("Underline", "line", "soft", "number", "accent", false), ("Rainbow", "capsule", "solid", "none", "rainbow", false), ("Rainbow numbers", "plain", "soft", "number", "rainbow", false),
+    ("All apps", "square", "soft", "none", "accent", true), ("Roman", "plain", "soft", "roman", "accent", false), ("Outline", "capsule", "outline", "name", "accent", false),
+];
+pub fn spaces(p: &mut Page) {
+    p.group("");
+    let now = [("shape", "capsule"), ("fill", "soft"), ("label", "none"), ("color", "accent")].map(|(k, or)| p.a.store.str("spaces", k, or).to_string());
+    let all = p.a.store.bool("spaces", "all", false);
+    let at = PRESETS.iter().position(|x| [x.1, x.2, x.3, x.4] == [&*now[0], &*now[1], &*now[2], &*now[3]] && x.5 == all);
+    p.choice_by("Preset", PRESETS.iter().map(|x| x.0.to_string()).collect(), at, |a, i| {
+        let x = PRESETS[i];
+        for (k, v) in [("shape", x.1), ("fill", x.2), ("label", x.3), ("color", x.4)] {
+            a.set("spaces", k, v.into());
+        }
+        a.set("spaces", "all", x.5.into());
+    }).note("The bar shows it at once").words("style variation");
+    p.group("Look");
+    p.choice("Shape", "spaces.shape", "capsule", &[("capsule", "Capsule"), ("square", "Square"), ("line", "Underline"), ("plain", "None")]);
+    p.choice("Fill", "spaces.fill", "soft", &[("soft", "Soft"), ("solid", "Solid"), ("outline", "Outline")]).off(matches!(now[0].as_str(), "line" | "plain"));
+    p.choice("Label", "spaces.label", "none", &[("none", "None"), ("number", "1 2 3"), ("roman", "I II III"), ("name", "Name")]).words("number text");
+    let kind = match now[3].as_str() { "accent" => 0, "text" => 1, "rainbow" => 2, _ => 3 };
+    p.choice_by("Colour", ["Accent", "Text", "Rainbow", "Own"].map(String::from).to_vec(), Some(kind), |a, i| a.set("spaces", "color", ["accent", "text", "rainbow", "#ff9f0a"][i].into())).words("color");
+    if kind == 3 {
+        color(p, "Own colour", &now[3], |a, c| a.set("spaces", "color", c.into()));
+    }
+    p.slide("Space between", "spaces.gap", 1., (0., 16., 1.), " px").words("gap");
+    p.slide("Width of the active one", "spaces.wide", 28., (17., 80., 1.), " px");
+    p.switch("Bouncy animation", "spaces.bounce", true).words("motion");
+    p.group("Content");
+    p.slide("App icons per workspace", "spaces.icons", 3., (0., 8., 1.), "").note("0 shows none");
+    p.switch("Icons on all workspaces", "spaces.all", false).note("Not only on the active one");
+    p.switch("Show empty workspaces", "spaces.empty", true).words("hide");
+    p.group("Use");
+    p.switch("Scroll to change workspace", "spaces.wheel", true).words("mouse wheel");
+    p.switch("Window list under the pointer", "spaces.card", true).words("hover popup titles");
+    p.foot("A right click on a workspace opens the overview.");
+}
+/// Dots and a field for one colour
+pub fn color(p: &mut Page, label: &'static str, now: &str, f: impl Fn(&mut App, String) + Clone + 'static) {
+    let l = [0xff453a, 0xff9f0a, 0xffd60a, 0x30d158, 0x2dd4bf, 0x0a84ff, 0x7aa2f7, 0xbf5af2, 0xff375f, 0xffffff];
+    let at = crate::skins::hex(now).and_then(|c| l.iter().position(|x| *x == c.to_hex()));
+    let g = f.clone();
+    p.dots(label, l.map(Col::hex).to_vec(), at, move |a, i| g(a, format!("#{:06x}", l[i]))).words("color");
+    p.field(format!("{label}, as a code"), now, "#ff8800", move |a, t| match crate::skins::hex(&t) {
+        Some(c) => f(a, format!("#{:06x}", c.to_hex())),
+        None => crate::osd::toast(a, "Not a colour", "Write it like #ff8800", true),
+    }).words("hex color");
+}
+pub fn stats(p: &mut Page) {
+    let on = bar::items(p.a).iter().any(|i| i == "stats");
+    p.group("");
+    p.switch_by("Show in the bar", on, |a, on| {
+        bar::put(a, "stats", on.then_some("items"));
+    }).icon("monitoring").note("Click it for details and the busiest programs");
+    p.custom("Preview", |_, _| 58., |a, ui, b| {
+        let s = b.inset(10.);
+        super::devices::strip(ui, s, 8.);
+        let style = a.store.str("stats", "style", "icon").to_string();
+        let w = stats::draw(a, ui, &style, 0., 0., false);
+        stats::draw(a, ui, &style, s.cx() - w / 2., s.cy(), true);
+    });
+    p.group("Items");
+    let now = stats::shown(p.a);
+    let all: Vec<_> = stats::METRICS.iter().filter(|m| stats::there(p.a, m.0)).collect();
+    p.order("Order of the values", all_of(&now, &all), |a, l| a.set("stats", "show", json!(l))).words("cpu ram");
+    for (id, name, icon, _) in all.into_iter().filter(|m| !now.iter().any(|n| n == m.0)) {
+        let mut l = now.clone();
+        l.push(id.to_string());
+        p.button(*name, "Add", move |a| a.set("stats", "show", json!(l))).icon(icon);
+    }
+    p.foot("From left to right. Drag to change the order.");
+    p.group("Appearance");
+    let style = p.a.store.str("stats", "style", "icon").to_string();
+    p.choice("Style", "stats.style", "icon", &stats::STYLES).words("icon ring graph label");
+    p.switch("Compact", "stats.compact", false).words("small narrow").note("Smaller, with less room between");
+    let named = stats::labels(p.a, &style);
+    p.switch_by("Show labels", named, |a, on| a.set("stats", "labels", on.into())).words("names cpu ram hide");
+    p.switch("Show numbers", "stats.values", true).words("percent values hide");
+    p.switch("Show the percent sign", "stats.sign", true).words("hide %");
+    p.choice("Colour", "stats.color", "theme", &[("theme", "Automatic"), ("level", "By load"), ("accent", "Accent")]).words("color");
+    p.slide("Red from", "stats.warn", 85., (50., 100., 5.), "%").words("warning alert").note("Also for the temperature, in °C");
+    p.group("Values");
+    p.choice("Memory as", "stats.memory", "percent", &[("percent", "Percentage"), ("used", "Gigabytes")]).words("ram");
+    p.choice("Most active by", "stats.top", "cpu", &[("cpu", "Processor"), ("ram", "Memory")]).words("menu programs");
+    p.pick("Update every", "stats.every", 3., &[(1., "1 s"), (2., "2 s"), (3., "3 s"), (5., "5 s"), (10., "10 s")]).words("interval refresh").note("Less often saves a little power");
+    p.button("Activity Monitor", "Open", |a| crate::sys::ipc(a, &["apps", "monitor"]).map_or((), drop));
+}
+pub fn ai(p: &mut Page) {
+    let on = ai::shown(p.a);
+    p.group("");
+    p.switch_by("Show in the bar", on, |a, on| bar::put(a, "ai", on.then_some("items"))).icon("auto_awesome").note("Click it for all limits");
+    p.choice("Style", "ai.style", "numbers", &[("numbers", "Numbers"), ("rings", "Rings"), ("icon", "Icon only")]);
+    p.choice("In the bar", "ai.main", "Claude", &ai::ORDER.map(|n| (n, n))).words("provider service");
+    p.choice("Numbers show", "ai.count", "used", &[("used", "Used"), ("left", "Left")]).words("remaining percent");
+    p.pick("Update every", "ai.every", 5., &[(2., "2 min"), (5., "5 min"), (15., "15 min"), (30., "30 min")]).words("interval refresh");
+    p.group("Services");
+    for name in ai::ORDER {
+        let (on, note) = (ai::is_on(p.a, name), ai::summary(p.a, name));
+        p.switch_by(name, on, move |a, on| ai::set_on(a, name, on)).note(note).words("provider");
+    }
+    p.switch("Tokens and cost of Claude", "ai.costs", true).note("Counted from the logs on this computer, at the prices of the API; a subscription does not bill this");
+    p.button("Usage", "Refresh", ai::refresh);
+    p.foot("Uses the sign-ins of Claude Code, GitHub (gh) and OpenCode on this computer.");
+}
+fn all_of(now: &[String], all: &[&(&str, &str, &str, &str)]) -> Vec<(String, String, String)> {
+    now.iter().filter_map(|n| all.iter().find(|m| m.0 == n)).map(|m| (m.0.into(), m.1.into(), format!("material:{}", m.2))).collect()
 }
 fn clock(p: &mut Page, title: &str) {
     p.group(title);
     p.switch("24-hour time", "clock.hours24", true).words("clock am pm");
     p.choice("Date", "clock.date", "full", &[("full", "Day and date"), ("day", "Day"), ("none", "Hidden")]).words("clock");
     p.switch("Show seconds", "clock.seconds", false).words("clock").note("The bar is then drawn every second");
+    let own = p.a.store.str("clock", "format", "").to_string();
+    let shown = if own.is_empty() { "For example %A %H:%M or %d/%m/%Y %T; empty uses the choices above".into() } else { format!("Shows {}", bar::time(&own, None)) };
+    p.field("Own format", &own, "%a %-d %b %H:%M", |a, t| a.set("clock", "format", t.trim().into())).note(shown).words("clock date custom strftime");
 }
 
 pub fn dock(p: &mut Page) {
@@ -67,6 +183,11 @@ pub fn dock(p: &mut Page) {
     if mode != "always" {
         p.switch("Show at the screen edge", "dock.edge", mode == "hidden").words("autohide").note("Push the pointer against the bottom of the screen");
     }
+    p.group("Look");
+    p.slide("Opacity", "dock.opacity", 45., (0., 100., 5.), "%").words("transparency background").note("0 shows only the icons");
+    p.slide("Corners", "dock.corner", 20., (0., 36., 2.), " px").words("radius round");
+    p.choice("Mark of open apps", "dock.mark", "dot", &[("dot", "Dot"), ("line", "Line"), ("none", "None")]).words("indicator running");
+    p.group("");
     p.switch("Show running apps", "dock.running", true).note("Also those that are not kept in the Dock");
     p.group("Kept in the Dock");
     let pins = dock::pins(p.a);
@@ -75,7 +196,7 @@ pub fn dock(p: &mut Page) {
         (k.clone(), dock::name_of(p.a, k), icon)
     }).collect();
     p.order("Apps in the Dock", list, dock::save_pins).words("pins favourites");
-    let mut more: Vec<(String, String)> = [("launchpad", "Launchpad"), ("settings", "System Settings")].map(|x| (x.0.to_string(), x.1.to_string())).to_vec();
+    let mut more: Vec<(String, String)> = [("launchpad", "Launchpad"), ("settings", "Settings")].map(|x| (x.0.to_string(), x.1.to_string())).to_vec();
     more.extend(p.a.s.apps.list.iter().filter(|e| !e.hidden).map(|e| (e.id.clone(), e.name.clone())));
     more.retain(|m| !pins.contains(&m.0));
     p.choice_by("Add an app", more.iter().map(|m| m.1.clone()).collect(), None, move |a, i| {
@@ -101,7 +222,7 @@ pub fn control(p: &mut Page) {
         p.switch_by(name, on.iter().any(|o| o == id), move |a, on| {
             let l: Vec<&str> = TILES.iter().map(|t| t.0).filter(|t| if *t == id { on } else { l.iter().any(|o| o == t) }).collect();
             a.set("control", "tiles", json!(l));
-        }).icon(icon, Col::hex(0x8e8e93));
+        }).icon(icon);
     }
     p.group("");
     p.button("Control Center", "Open", |a| shell(a, &["controlCenter", "toggle"]));
@@ -111,9 +232,21 @@ pub fn notifications(p: &mut Page) {
     p.group("");
     p.switch("Focus", "notifications.focus", false).words("do not disturb silence").note("Banners stay hidden; everything still lands in Notification Center");
     p.switch("Hide previews", "notifications.hidePreviews", false).words("privacy").note("Show the text of a banner only under the pointer");
+    p.group("Focus schedule");
+    p.switch("Turn on by itself", "notifications.schedule", false).words("focus schedule night do not disturb").then(super::minute);
+    if p.a.store.bool("notifications", "schedule", false) {
+        let hours: Vec<(f64, String)> = (0..24).map(|h| (h as f64 * 60., format!("{h}:00"))).collect();
+        let hours: Vec<(f64, &str)> = hours.iter().map(|h| (h.0, h.1.as_str())).collect();
+        p.pick("Focus from", "notifications.from", 1320., &hours).then(super::minute);
+        p.pick("Focus until", "notifications.to", 420., &hours).then(super::minute);
+    }
     p.group("Banners");
     p.pick("Show for", "notifications.seconds", 5., &[(3., "3 s"), (5., "5 s"), (10., "10 s"), (20., "20 s")]).words("time timeout").note("Unless the app asks for another time");
     p.choice("Position", "notifications.position", "right", &[("left", "Left"), ("center", "Centre"), ("right", "Right")]);
+    p.group("Volume and brightness display");
+    p.switch("Show it", "osd.show", true).words("osd overlay volume brightness").note("When a key changes the volume, brightness or a switch");
+    p.choice("Place on the screen", "osd.position", "top", &[("top", "Top"), ("center", "Middle"), ("bottom", "Bottom")]).words("osd position");
+    p.pick("Stays for", "osd.seconds", 1.4, &[(0.8, "0.8 s"), (1.4, "1.4 s"), (2.5, "2.5 s"), (4., "4 s")]).words("osd time");
     p.group("Apps");
     let muted: Vec<String> = p.a.store.get("notifications", "muted").as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
     let set = |a: &mut App, l: Vec<String>| a.set("notifications", "muted", json!(l));
@@ -148,13 +281,105 @@ pub fn weather(p: &mut Page) {
     let f = p.a.store.bool("weather", "fahrenheit", false);
     p.choice_by("Temperature", vec!["°C".into(), "°F".into()], Some(f as usize), |a, i| a.set("weather", "fahrenheit", (i == 1).into())).words("celsius fahrenheit");
     clock(p, "Clock");
+    super::system::zone(p);
 }
 
+/// The page with more settings of a plugin
+fn page_of(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "stats" => "stats",
+        "spaces" => "spaces",
+        "ai" => "ai",
+        "battery" => "battery",
+        "control" => "control",
+        "clock" | "sys:weather" => "weather",
+        "sys:volume" | "sys:mic" => "sound",
+        "sys:brightness" | "sys:night" => "display",
+        "sys:wifi" => "wifi",
+        "sys:bluetooth" => "bluetooth",
+        "sys:focus" => "notifications",
+        "sys:dark" => "appearance",
+        "sys:search" | "sys:clipboard" => "spotlight",
+        _ => return None,
+    })
+}
+/// What an unfolded plugin shows below itself
+fn options(p: &mut Page, id: &str) {
+    let zone = bar::ZONES.iter().position(|z| bar::zone(p.a, z).iter().any(|i| i == id));
+    let i = id.to_string();
+    p.choice_by("Place", ["Left", "Middle", "Right"].map(String::from).to_vec(), zone, move |a, n| plugins::place(a, &i, Some(bar::ZONES[n]))).words("position").under();
+    match id {
+        "logo" => drop(p.choice("Icon", "bar.logo", "logo", &[("logo", "Logo"), ("apps", "Grid"), ("menu", "Lines"), ("search", "Search"), ("power", "Power")]).under()),
+        "menus" => drop(p.choice("Show", "bar.menus", "all", &[("all", "Name and menus"), ("name", "Name only"), ("none", "Nothing")]).under()),
+        "sys:title" => {
+            p.choice("Text", "extras.title", "title", &[("title", "Title"), ("app", "App"), ("both", "App – Title"), ("lines", "Two lines")]).under();
+            p.choice("Style", "extras.titleLook", "plain", &[("plain", "Plain"), ("bold", "Bold"), ("capsule", "Capsule"), ("outline", "Outline"), ("underline", "Underline")]).under();
+            p.switch("App icon", "extras.titleIcon", false).under();
+            let or = p.a.store.num("extras", "width", 200.) as f32;
+            p.slide("Longest title", "extras.titleWidth", or, (60., 600., 20.), " px").under();
+        }
+        _ => {}
+    }
+    if let Some(x) = id.strip_prefix("sys:").filter(|x| extras::has_text(x)) {
+        let x = x.to_string();
+        let hidden: Vec<String> = p.a.store.get("extras", "icons").as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+        p.switch_by("Show text", !hidden.contains(&x), move |a, text| {
+            let mut l = hidden.clone();
+            l.retain(|i| *i != x);
+            if !text {
+                l.push(x.clone());
+            }
+            a.set("extras", "icons", json!(l));
+        }).under();
+    }
+    if let Some(n) = id.strip_prefix("plugin:").map(String::from) {
+        let running = p.a.s.plugins.list.iter().any(|x| x.name == n && x.running);
+        p.button("Output", if running { "Running…" } else { "Refresh" }, move |a| plugins::run(a, &n)).off(zone.is_none()).under();
+    }
+    if let Some(to) = page_of(id).filter(|id| super::def(id).is_some_and(|d| super::visible(p.a, d))) {
+        p.link("More settings", super::def(to).map_or("", |d| d.name), move |a| super::go(a, to)).under();
+    }
+}
+/// A switch that unfolds its options
+fn plugin(p: &mut Page, id: &str, name: &str, glyph: &str, note: String) {
+    let on = bar::items(p.a).iter().any(|i| i == id);
+    let open = p.a.s.settings.open == id;
+    let (i, j) = (id.to_string(), id.to_string());
+    p.switch_by(name, on, move |a, on| plugins::place(a, &i, on.then(|| plugins::home(&i))))
+        .note(note).icon(glyph).words(if id == "sys:title" { "bar widget active style variation capsule outline underline" } else { "bar widget" })
+        .unfold(open, move |a| a.s.settings.open = if open { String::new() } else { j.clone() });
+    if open {
+        options(p, id);
+    }
+}
 pub fn plugins(p: &mut Page) {
-    p.group("");
-    let folder = plugins::folder();
-    let shown = folder.to_string_lossy().replacen(&crate::sys::home(), "~", 1);
+    let all = plugins::all(p.a);
+    let count = |s: &str| all.iter().filter(|x| x[0].starts_with(s)).count();
+    let (own, extra) = (count("plugin:"), count("sys:"));
+    for (i, [id, name, glyph, about]) in all.iter().enumerate().take(all.len() - own) {
+        if i == 0 {
+            p.group("Basics");
+        } else if i == all.len() - own - extra {
+            p.foot("Everything in the bar is a plugin. Click one for its place and options; the order is on the Bar page.");
+            p.group("More");
+        }
+        plugin(p, id, name, glyph, about.clone());
+    }
+    p.slide("Longest text", "extras.width", 200., (60., 500., 20.), " px").words("width").note("Of plugins with text, such as Now Playing");
+    p.foot("Updates asks the package servers and Weather a weather service; the others only look at this computer.");
+    p.group("Your own");
+    for x in p.a.s.plugins.list.clone() {
+        let every = match x.every { 0 => "once".into(), s if s % 3600 == 0 => format!("every {} h", s / 3600), s if s % 60 == 0 => format!("every {} min", s / 60), s => format!("every {s} s") };
+        let by = if x.author.is_empty() { String::new() } else { format!(" by {}", x.author) };
+        let mut note = format!("{}{}, runs {every}{by}", if x.about.is_empty() { String::new() } else { format!("{}\n", x.about) }, x.name);
+        if plugins::is_on(p.a, &x.name) && !x.error.is_empty() {
+            note += &format!("\nProblem: {}", x.error);
+        }
+        plugin(p, &format!("plugin:{}", x.name), &x.title, "extension", note);
+    }
+    let shown = plugins::folder().to_string_lossy().replacen(&crate::sys::home(), "~", 1);
     p.buttons("Plugin folder", vec![
+        ("Add Examples", false, Rc::new(|a, _| plugins::add_examples(a))),
         ("Open", false, Rc::new(|a, _| {
             let d = plugins::folder();
             let _ = std::fs::create_dir_all(&d);
@@ -167,22 +392,5 @@ pub fn plugins(p: &mut Page) {
             }
         })),
     ]).note(shown);
-    p.foot("Programs called NAME.INTERVAL.EXT, such as cpu.5s.sh, made for xbar or SwiftBar work here. A plugin can do everything you can do, so switch on only those you trust. None runs before you switch it on.");
-    let list = p.a.s.plugins.list.clone();
-    p.group("Plugins");
-    for x in &list {
-        let (name, on) = (x.name.clone(), plugins::is_on(p.a, &x.name));
-        let every = match x.every { 0 => "once".into(), s if s % 3600 == 0 => format!("every {} h", s / 3600), s if s % 60 == 0 => format!("every {} min", s / 60), s => format!("every {s} s") };
-        let by = if x.author.is_empty() { String::new() } else { format!(" by {}", x.author) };
-        let mut note = format!("{}{}, runs {every}{by}", if x.about.is_empty() { String::new() } else { format!("{}\n", x.about) }, x.name);
-        if on && !x.error.is_empty() {
-            note += &format!("\nProblem: {}", x.error);
-        }
-        p.switch_by(&x.title, on, move |a, on| plugins::set_on(a, &name, on)).note(note).icon("extension", Col::hex(0xff9f0a));
-        if on {
-            let n = x.name.clone();
-            p.button(format!("Run {} now", x.title), if x.running { "Running…" } else { "Refresh" }, move |a| plugins::run(a, &n));
-        }
-    }
-    p.button(if list.is_empty() { "No plugins yet" } else { "Examples" }, "Add Examples", plugins::add_examples).note("CPU and memory, network speed, uptime");
+    p.foot("Programs called NAME.INTERVAL.EXT, such as network.5s.sh, made for xbar or SwiftBar work here. A plugin can do everything you can do, so switch on only those you trust. None runs before you switch it on.");
 }

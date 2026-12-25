@@ -333,10 +333,10 @@ fn calendar(a: &mut App, ui: &mut Ui, x: f32, y: f32) -> f32 {
             ui.c.rect(q.mid(28., 28.), 14., if now { th.primary } else { th.ink.a(0.14) });
         }
         let k = if !inside { 0.25 } else if weekday(d) % 6 == 0 && !now { 0.6 } else { 1. };
-        let c = if now { Col::WHITE } else { th.ink }.a(k);
+        let c = if now { th.on } else { th.ink }.a(k);
         ui.text(q, &number.to_string(), if now { font(13.).bold() } else { font(13.) }.color(c), Al::Center);
         if a.s.center.events.contains_key(&d) {
-            ui.c.rect(r(q.cx() - 2., q.y + 25., 4., 4.), 2., if now { Col::WHITE } else { th.primary });
+            ui.c.rect(r(q.cx() - 2., q.y + 25., 4., 4.), 2., if now { th.on } else { th.primary });
         }
     }
     top += rows as f32 * 32. + 6.;

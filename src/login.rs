@@ -1,5 +1,5 @@
 //! What the lock screen and the login screen share: wallpaper, clock, password field, power buttons.
-use crate::{app::{App, run}, bar::time, gfx::*, sys, ui::*};
+use crate::{app::{App, run}, bar::time, battery::{self, Look, Sample}, gfx::*, sys, ui::*};
 use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::{Keysym as K, Modifiers}};
 use std::{collections::HashMap, path::PathBuf, time::Instant};
 use tiny_skia::Pixmap;
@@ -83,7 +83,7 @@ pub struct State {
     /// 0 the field, 1 to 3 the power buttons, more: up to the caller
     pub focus: usize,
     shaken: Option<Instant>,
-    battery: Option<(u32, bool)>,
+    battery: Option<Sample>,
     timer: Option<RegistrationToken>,
     pictures: HashMap<u32, Picture>,
 }
@@ -104,7 +104,7 @@ pub fn tick(a: &mut App) {
     let mut t = a.s.login.timer.take();
     a.cancel(&mut t);
     redraw(a);
-    a.bg(battery, |a, b| if a.s.login.battery != b {
+    a.bg(charge, |a, b| if a.s.login.battery != b {
         a.s.login.battery = b;
         redraw(a);
     });
@@ -114,10 +114,17 @@ pub fn tick(a: &mut App) {
         tick(a);
     }));
 }
-fn battery() -> Option<(u32, bool)> {
+/// From the kernel, as the login screen may have no UPower
+fn charge() -> Option<Sample> {
     let dir = std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("BAT")))?;
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default().trim().to_string();
-    Some((read("capacity").parse::<u32>().ok()?.min(100), matches!(read("status").as_str(), "Charging" | "Full" | "Not charging")))
+    let status = read("status");
+    Some(Sample {
+        level: read("capacity").parse::<u8>().ok()?.min(100),
+        charging: status == "Charging",
+        plugged: matches!(status.as_str(), "Charging" | "Full" | "Not charging"),
+        saver: std::fs::read_to_string("/sys/firmware/acpi/platform_profile").is_ok_and(|p| p.trim() == "low-power"),
+    })
 }
 /// Shakes the field, as macOS does on a wrong password
 pub fn fail(a: &mut App, message: &str) {
@@ -194,10 +201,15 @@ pub fn scene(a: &mut App, ui: &mut Ui, wallpaper: &str) {
     ui.text(r(0., y, ui.w, 28.), &time("%A, %-d %B", None), font(22.).semi().color(white(0.9)), Al::Center);
     let h24 = a.store.bool("clock", "hours24", true);
     ui.text(r(0., y + 24., ui.w, 140.), &time(if h24 { "%H:%M" } else { "%-I:%M" }, None), font(112.).bold().color(white(0.92)), Al::Center);
-    if let Some((n, plugged)) = a.s.login.battery {
-        let g = if plugged { "battery_charging_full" } else if n <= 20 { "battery_alert" } else { "battery_full" };
-        ui.glyph_filled(r(ui.w - 38., 12., 20., 20.), g, 18., white(0.9));
-        ui.text(r(ui.w - 98., 12., 58., 20.), &format!("{n}%"), font(13.).medium().color(white(0.9)), Al::Right);
+    let note = a.store.str("lock", "message", "");
+    ui.text(r(ui.w * 0.2, ui.h - 34., ui.w * 0.6, 20.), note, font(13.).color(white(0.8)), Al::Center);
+    if let Some(s) = a.s.login.battery {
+        // As in the menu bar, but light on the dark picture in light mode too
+        let th = std::mem::replace(&mut ui.th, crate::skins::theme(&a.store, false));
+        let look = Look::of(a);
+        let x = ui.w - 18. - battery::width(ui, &look, &s);
+        battery::draw(ui, &look, &s, x, 22.);
+        ui.th = th;
     }
 }
 /// Blurred at a quarter of the size, which is much faster and looks the same

@@ -25,8 +25,8 @@ struct Queue {
     jobs: Mutex<(Vec<PathBuf>, bool)>, // and whether it is over
     wake: Condvar,
 }
-const TW: f32 = 146.;
-const TH: f32 = 91.;
+pub const TW: f32 = 146.;
+pub const TH: f32 = 91.;
 const HEAD: f32 = 34.;
 const KEEP: usize = 160; // small copies in memory
 
@@ -100,7 +100,7 @@ fn thumb(p: &Path, cache: &Path) -> Option<Pixmap> {
     Some(t)
 }
 /// Draws the small copy, or asks for it
-fn draw_thumb(a: &mut App, ui: &mut Ui, b: R, p: &Path) {
+pub fn draw_thumb(a: &mut App, ui: &mut Ui, b: R, p: &Path) {
     let ink = ui.th.ink;
     if let Some(c) = wallpaper::color(&p.to_string_lossy()) {
         return ui.c.rect(b, 8., c);

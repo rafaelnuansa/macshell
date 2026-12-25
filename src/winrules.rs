@@ -170,7 +170,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     ui.input_only(vec![b]);
     let th = ui.th;
     ui.c.shadow(b, 22., 22., 8., if th.light { 0.2 } else { 0.4 });
-    ui.c.rect(b, 22., Col::hex(if th.light { 0xf4f4f6 } else { 0x29292d }));
+    ui.c.rect(b, 22., th.raised);
     ui.c.border(b, 22., 1., th.ink.a(0.15));
     let (x, w, mut y) = (b.x + 20., W - 40., b.y + 18.);
     let title = match ask {

@@ -189,7 +189,7 @@ fn view(a: &mut App, ui: &mut Ui) {
         if !ui.icon(ib, &e.icon, 1.) {
             let t = ib.mid(icon * 0.84, icon * 0.84);
             ui.c.rect(t, t.w * 0.23, th.primary);
-            ui.text(t, &e.name.chars().take(1).flat_map(char::to_uppercase).collect::<String>(), font(t.w * 0.5).color(Col::WHITE), Al::Center);
+            ui.text(t, &e.name.chars().take(1).flat_map(char::to_uppercase).collect::<String>(), font(t.w * 0.5).color(th.on), Al::Center);
         }
         if i == s.current {
             // Longer than its icon is fine, outside of the panel isn't

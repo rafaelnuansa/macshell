@@ -1,5 +1,6 @@
 //! Lock screen, windows, shortcuts, mouse and touchpad, default apps, about
 use super::{Page, number};
+use std::{path::PathBuf, rc::Rc};
 use crate::{app::{App, output}, gfx::*, ipc::shell, kdl::{self, Node}, niri, sys};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -10,11 +11,23 @@ pub struct Data {
     /// Connections: name, up, details
     pub net: Vec<(String, bool, Vec<(String, String)>)>,
     pub themes: Vec<String>,
+    pub fonts: Vec<(String, String, bool)>,
     /// niri's config
     config: Vec<Node>,
     /// Kind of file -> apps that open it, and the default
     apps: HashMap<&'static str, (Vec<(String, String)>, String)>,
     about: Vec<(String, String)>,
+    /// Keyboard layouts: id, name
+    layouts: Vec<(String, String)>,
+    zones: Vec<String>,
+    /// Time from the network
+    ntp: bool,
+    /// What niri says about its config
+    check: String,
+    /// Autostart files: path, name, on
+    startup: Vec<(PathBuf, String, bool)>,
+    /// The display whose settings are shown
+    pub screen: String,
     /// Screen being dragged: name, distance, where from
     pub moving: Option<(String, f32, f32, f32, f32)>,
 }
@@ -22,9 +35,12 @@ pub struct Data {
 pub fn lock(p: &mut Page) {
     p.group("When not in use");
     p.pick("Lock after", "lock.after", 0., &[(1., "1 minute"), (2., "2 minutes"), (5., "5 minutes"), (10., "10 minutes"), (15., "15 minutes"), (30., "30 minutes"), (60., "1 hour"), (0., "Never")]).words("idle");
+    p.pick("Turn the display off after", "lock.blank", 0., &[(1., "1 minute"), (2., "2 minutes"), (5., "5 minutes"), (10., "10 minutes"), (15., "15 minutes"), (30., "30 minutes"), (0., "Never")]).words("idle screen blank");
     p.pick("Sleep after", "lock.sleep", 0., &[(5., "5 minutes"), (15., "15 minutes"), (30., "30 minutes"), (60., "1 hour"), (120., "2 hours"), (0., "Never")]).words("idle suspend");
     p.foot("Keep Awake in Control Center holds both back.");
     p.group("");
+    let text = p.a.store.str("lock", "message", "").to_string();
+    p.field("Message", &text, "None", |a, t| a.set("lock", "message", t.trim().into())).words("text owner lost").note("On the lock screen and the login screen");
     p.button("Lock the screen now", "Lock", |a| shell(a, &["lock", "lock"]));
 }
 
@@ -33,6 +49,21 @@ pub fn load_config(a: &mut App, on: bool) {
     if on && a.s.settings.data.config.is_empty() {
         reload_config(a);
     }
+}
+/// The config, and whether niri takes it
+pub fn load_compositor(a: &mut App, on: bool) {
+    if !on {
+        return;
+    }
+    reload_config(a);
+    a.bg(|| std::process::Command::new("niri").arg("validate").env("NO_COLOR", "1").output(), |a, r| {
+        a.s.settings.data.check = match r {
+            Ok(o) if o.status.success() => "niri accepts it".into(),
+            Ok(o) => format!("Problem: {}", String::from_utf8_lossy(&o.stderr).trim().chars().take(400).collect::<String>()),
+            Err(e) => e.to_string(),
+        };
+        a.redraw("settings");
+    });
 }
 fn reload_config(a: &mut App) {
     a.bg(kdl::config, |a, c| {
@@ -57,6 +88,35 @@ pub fn windows(p: &mut Page) {
     let center = p.a.store.get("windows", "center").as_str().map(String::from).or(kdl::last(&p.a.s.settings.data.config, &["layout", "center-focused-column"]).map(|n| n.arg().to_string())).unwrap_or("never".into());
     let l = ["never", "on-overflow", "always"];
     p.choice_by("Centre the active window", ["Never", "When needed", "Always"].map(String::from).to_vec(), l.iter().position(|x| *x == center), move |a, i| set_window(a, "center", json!(l[i])));
+    let width = setting(p, "windows", "width", &["layout", "default-column-width", "proportion"], 0.5);
+    let l = [0.333, 0.5, 0.667, 1.];
+    p.choice_by("New windows open", ["A third", "Half", "Two thirds", "Full width"].map(String::from).to_vec(), l.iter().position(|x| (x - width).abs() < 0.01), move |a, i| set_window(a, "width", number(l[i]))).words("size default column");
+    let alone = p.a.store.get("windows", "alone").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["layout", "always-center-single-column"]).is_some_and(|n| n.arg() != "false"));
+    p.switch_by("Centre a window that is alone", alone, |a, on| set_window(a, "alone", on.into()));
+    p.group("Focus and effects");
+    let ring = setting(p, "windows", "ring", &["layout", "focus-ring", "width"], 0.);
+    p.slide_by("Ring around the active window", ring, (0., 8., 1.), " px", |a, v| set_window(a, "ring", number(v))).late().words("border focus").note("In the accent colour; 0 is none");
+    let shadow = p.a.store.get("windows", "shadow").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["layout", "shadow", "on"]).is_some());
+    p.switch_by("Shadows", shadow, |a, on| set_window(a, "shadow", on.into()));
+    let soft = setting(p, "windows", "softness", &["layout", "shadow", "softness"], 30.);
+    p.slide_by("Shadow size", soft, (5., 80., 5.), " px", |a, v| set_window(a, "softness", number(v))).late().off(!shadow).words("softness");
+    let blur = setting(p, "windows", "blur", &["blur", "passes"], 3.);
+    p.slide_by("Blur strength", blur, (0., 6., 1.), "", |a, v| set_window(a, "blur", number(v))).late().words("glass transparency background").note("Behind menus, the bar and the Dock; 0 is none");
+    let dim = p.a.store.num("windows", "inactive", 100.) as f32;
+    p.slide_by("Opacity of inactive windows", dim, (50., 100., 5.), "%", |a, v| set_window(a, "inactive", number(v))).late().words("transparency dim");
+    let speed = setting(p, "windows", "slowdown", &["animations", "slowdown"], 1.);
+    let l = [0., 0.5, 1., 2.];
+    p.choice_by("Animations", ["Off", "Fast", "Normal", "Slow"].map(String::from).to_vec(), l.iter().position(|x| *x == speed), move |a, i| set_window(a, "slowdown", number(l[i]))).words("speed motion");
+    p.group("Overview");
+    let corner = p.a.store.get("windows", "corner").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["gestures", "hot-corners", "off"]).is_none());
+    p.switch_by("Open at the top left corner", corner, |a, on| set_window(a, "corner", on.into())).words("hot corner mission control");
+    let zoom = setting(p, "windows", "zoom", &["overview", "zoom"], 0.5);
+    p.slide_by("Size of the workspaces", zoom * 100., (20., 75., 5.), "%", |a, v| set_window(a, "zoom", number(v / 100.))).late().words("overview zoom");
+    p.button("Overview", "Open", |a| a.niri("ToggleOverview", Value::Null));
+    p.group("niri");
+    let state = p.a.s.settings.data.check.clone();
+    p.button("Configuration", "Check", |a| load_compositor(a, true)).words("niri config kdl validate error").note(if state.is_empty() { "Checking…".into() } else { state });
+    p.button("Config folder", "Open", |a| crate::sys::open_path(a, &format!("{}/.config/niri", sys::home()))).words("niri kdl edit");
     p.group("Rules for apps");
     for (i, r) in crate::winrules::rules(p.a).iter().enumerate() {
         let what: Vec<&str> = [(r.floating, "Floating"), (r.maximized, "Fills the screen"), (r.hidden, "Hidden while sharing"), (r.opacity < 100, "See-through")].into_iter().filter(|w| w.0).map(|w| w.1).collect();
@@ -66,15 +126,60 @@ pub fn windows(p: &mut Page) {
 }
 fn set_window(a: &mut App, key: &str, v: Value) {
     a.set("windows", key, v);
+    write_windows(a);
+}
+/// Also when the accent changed, which colours the ring
+pub fn write_windows(a: &mut App) {
+    let accent = a.theme.primary.to_hex();
     let w = &a.store.data["windows"];
-    let mut t = String::from("// Written by macshell, see Settings, Windows\nlayout {\n");
+    let mut t = String::from("// Written by macshell, see Settings, Compositor\nlayout {\n");
     if let Some(g) = w["gaps"].as_f64() {
         t += &format!("    gaps {g}\n");
     }
     if let Some(c) = w["center"].as_str() {
         t += &format!("    center-focused-column {}\n", kdl::quote(c));
     }
+    if let Some(n) = w["width"].as_f64() {
+        t += &format!("    default-column-width {{ proportion {n}; }}\n");
+    }
+    match w["ring"].as_f64() {
+        Some(0.) => t += "    focus-ring { off; }\n",
+        Some(n) => t += &format!("    focus-ring {{\n        on\n        width {n}\n        active-color \"#{accent:06x}\"\n    }}\n"),
+        None => {}
+    }
+    if let Some(on) = w["alone"].as_bool() {
+        t += &format!("    always-center-single-column {on}\n");
+    }
+    let soft = w["softness"].as_f64().map_or(String::new(), |n| format!("softness {n}; "));
+    match w["shadow"].as_bool() {
+        Some(false) => t += "    shadow { off; }\n",
+        Some(true) => t += &format!("    shadow {{ on; {soft}}}\n"),
+        None if !soft.is_empty() => t += &format!("    shadow {{ {soft}}}\n"),
+        None => {}
+    }
     t += "}\n";
+    match w["blur"].as_f64() {
+        Some(0.) => t += "blur { off; }\n",
+        Some(n) => t += &format!("blur {{ on; passes {n}; }}\n"),
+        None => {}
+    }
+    if let Some(on) = w["corner"].as_bool() {
+        t += &format!("gestures {{ hot-corners {{ {}; }}; }}\n", if on { "top-left" } else { "off" });
+    }
+    if let Some(n) = w["zoom"].as_f64() {
+        t += &format!("overview {{ zoom {n}; }}\n");
+    }
+    match w["slowdown"].as_f64() {
+        Some(0.) => t += "animations { off; }\n",
+        Some(n) => t += &format!("animations {{\n    on\n    slowdown {n}\n}}\n"),
+        None => {}
+    }
+    if let Some(n) = w["pointer"].as_f64() {
+        t += &format!("cursor {{ xcursor-size {n}; }}\n");
+    }
+    if let Some(n) = w["inactive"].as_f64().filter(|n| *n < 100.) {
+        t += &format!("window-rule {{\n    match is-focused=false\n    opacity {}\n}}\n", n / 100.);
+    }
     if let Some(r) = w["radius"].as_f64() {
         t += &format!("window-rule {{\n    geometry-corner-radius {r}\n    clip-to-geometry true\n}}\n");
     }
@@ -105,7 +210,35 @@ fn action(n: &Node) -> String {
         }
     }
 }
+/// Layouts by name, from the list that comes with xkb
+pub fn load_keyboard(a: &mut App, on: bool) {
+    load_config(a, on);
+    if on {
+        let t = std::fs::read_to_string("/usr/share/X11/xkb/rules/evdev.lst").unwrap_or_default();
+        let l = t.lines().skip_while(|l| *l != "! layout").skip(1).take_while(|l| !l.starts_with('!'));
+        a.s.settings.data.layouts = l.filter_map(|l| l.trim().split_once(' ')).map(|(id, name)| (id.into(), name.trim().into())).collect();
+        a.s.settings.data.layouts.sort_by(|a, b| a.1.cmp(&b.1));
+    }
+}
 pub fn keyboard(p: &mut Page) {
+    let s = section(p.a, "keyboard");
+    let num = |k: &str, or: f32| s.kid(k).and_then(|n| n.arg().parse().ok()).unwrap_or(or);
+    p.group("Typing");
+    let xkb = s.kid("xkb").cloned().unwrap_or(Node { name: "xkb".into(), ..Node::default() });
+    let (now, l) = (xkb.kid("layout").map_or("", |n| n.arg()).to_string(), p.a.s.settings.data.layouts.clone());
+    let at = if now.is_empty() { Some(0) } else { l.iter().position(|x| x.0 == now).map(|i| i + 1) };
+    let names = std::iter::once("System default".into()).chain(l.iter().map(|x| x.1.clone())).collect();
+    p.choice_by("Layout", names, at, move |a, i| {
+        let mut x = xkb.clone();
+        // A variant belongs to its layout.
+        x.kids.retain(|k| k.name != "layout" && k.name != "variant");
+        // Empty, not left out: niri adds this section to the one in the user's config.
+        x.kids.push(Node { name: "layout".into(), args: vec![if i > 0 { l[i - 1].0.clone() } else { String::new() }], ..Node::default() });
+        set_node(a, "keyboard", "xkb", Some(x));
+    }).words("language input source").note(if now.contains(',') { format!("Now several: {now}") } else { String::new() });
+    p.slide_by("Key repeat rate", num("repeat-rate", 25.), (5., 80., 5.), " per second", |a, v| set_input(a, "keyboard", "repeat-rate", Some(format!("{v:.0}")))).late();
+    p.slide_by("Delay until repeat", num("repeat-delay", 600.), (150., 1000., 50.), " ms", |a, v| set_input(a, "keyboard", "repeat-delay", Some(format!("{v:.0}")))).late();
+    p.switch_by("Num Lock at the start", s.kid("numlock").is_some_and(|n| n.arg() != "false"), |a, on| set_input(a, "keyboard", "numlock", Some(on.to_string())));
     let mut l: Vec<(String, String, u8)> = vec![];
     for b in p.a.s.settings.data.config.iter().filter(|n| n.name == "binds").flat_map(|n| &n.kids) {
         let Some(act) = b.kids.first() else { continue };
@@ -154,7 +287,7 @@ const PAD: &[Opt] = &[
     Opt::Flag("disabled-on-external-mouse", "Off while a mouse is connected"),
 ];
 const MOUSE: &[Opt] = &[Opt::Speed, Opt::Scroll, Opt::Flag("natural-scroll", "Natural scrolling"), Opt::Flag("left-handed", "Left-handed"), Opt::Pick("accel-profile", &[("adaptive", "On"), ("flat", "Off")])];
-const DEVICES: [(&str, &str, &[Opt]); 2] = [("touchpad", "Touchpad", PAD), ("mouse", "Mouse", MOUSE)];
+const DEVICES: [(&str, &str, &[Opt]); 3] = [("keyboard", "Keyboard", &[]), ("touchpad", "Touchpad", PAD), ("mouse", "Mouse", MOUSE)];
 
 /// The section as it counts now: the last one in the config, as niri does not merge them
 fn section(a: &App, dev: &str) -> Node {
@@ -162,40 +295,42 @@ fn section(a: &App, dev: &str) -> Node {
 }
 /// Changes one line of a device section; None removes it
 fn set_input(a: &mut App, dev: &str, name: &str, v: Option<String>) {
+    set_node(a, dev, name, v.map(|v| Node { name: name.into(), args: if v.is_empty() { vec![] } else { vec![v] }, ..Node::default() }));
+}
+fn set_node(a: &mut App, dev: &str, name: &str, v: Option<Node>) {
     let mut n = section(a, dev);
     n.kids.retain(|k| k.name != name);
-    if let Some(v) = v {
-        n.kids.push(Node { name: name.into(), args: if v.is_empty() { vec![] } else { vec![v] }, ..Node::default() });
-    }
-    // Whole sections, or what the user's own config says there would be lost
-    let mut t = String::from("// Written by macshell, see Settings, Mouse & Touchpad\ninput {\n");
-    for (d, ..) in DEVICES {
-        let s = if d == dev { n.clone() } else { section(a, d) };
-        if s.kids.is_empty() {
-            continue;
-        }
-        t += &format!("    {d} {{\n");
-        for k in &s.kids {
-            let mut l = format!("        {}", k.name);
-            for v in &k.args {
-                l += &if v.parse::<f64>().is_ok() || v == "true" || v == "false" { format!(" {v}") } else { format!(" {}", kdl::quote(v)) };
-            }
-            for (p, v) in &k.props {
-                l += &format!(" {p}={v}");
-            }
-            t += &(l + "\n");
-        }
-        t += "    }\n";
-    }
-    t += "}\n";
+    n.kids.extend(v);
     // Shown at once, and kept if niri takes it
-    let c = &mut a.s.settings.data.config;
-    c.push(Node { name: "input".into(), kids: vec![n], ..Node::default() });
-    kdl::write(a, "input.kdl", t, |a, _| if a.find("settings").is_some() { reload_config(a) });
+    a.s.settings.data.config.push(Node { name: "input".into(), kids: vec![n], ..Node::default() });
+    write_input(a, None);
+}
+/// Switches of the input section itself
+const POINTER: [(&str, &str); 2] = [("focus-follows-mouse", "Focus follows the pointer"), ("warp-mouse-to-focus", "Pointer follows the focus")];
+fn write_input(a: &mut App, change: Option<(&str, bool)>) {
+    // Whole sections, or what the user's own config says there would be lost
+    let mut kids: Vec<Node> = DEVICES.iter().map(|d| section(a, d.0)).filter(|s| !s.kids.is_empty()).collect();
+    for (name, _) in POINTER {
+        let now = kdl::last(&a.s.settings.data.config, &["input", name]).cloned();
+        match change.filter(|c| c.0 == name) {
+            Some((_, false)) => {}
+            Some(_) => kids.push(now.unwrap_or(Node { name: name.into(), ..Node::default() })),
+            None => kids.extend(now),
+        }
+    }
+    let all = Node { name: "input".into(), kids, ..Node::default() };
+    kdl::write(a, "input.kdl", format!("// Written by macshell, see Settings, Keyboard and Mouse & Touchpad\n{all}"), |a, _| if a.find("settings").is_some() { reload_config(a) });
     a.redraw("settings");
 }
 pub fn input(p: &mut Page) {
-    for (dev, title, opts) in DEVICES {
+    p.group("Pointer");
+    let size = setting(p, "windows", "pointer", &["cursor", "xcursor-size"], 24.);
+    p.slide_by("Pointer size", size, (16., 64., 4.), " px", |a, v| set_window(a, "pointer", number(v))).late().words("cursor").note("Apps that are open follow when started again");
+    for (k, name) in POINTER {
+        let on = kdl::last(&p.a.s.settings.data.config, &["input", k]).is_some();
+        p.switch_by(name, on, move |a, on| write_input(a, Some((k, on)))).words("mouse cursor");
+    }
+    for (dev, title, opts) in DEVICES.into_iter().skip(1) {
         let s = section(p.a, dev);
         p.group(title);
         let num = |k: &str, or: f32| s.kid(k).and_then(|n| n.arg().parse().ok()).unwrap_or(or);
@@ -213,6 +348,113 @@ pub fn input(p: &mut Page) {
         }
     }
     p.foot("Written to a file of its own that niri includes; niri checks it first.");
+}
+
+// ---- time zone
+pub fn load_zones(a: &mut App, on: bool) {
+    if on {
+        a.bg(|| (output(&["timedatectl", "list-timezones"]).0.lines().map(String::from).collect(), output(&["timedatectl", "show", "-p", "NTP", "--value"]).0.trim() == "yes"), |a, r| {
+            (a.s.settings.data.zones, a.s.settings.data.ntp) = r;
+            a.redraw("settings");
+        });
+    }
+}
+/// The system asks for the password itself.
+fn timedate(a: &mut App, args: [String; 2]) {
+    a.bg(move || output(&["timedatectl", &args[0], &args[1]]), |a, (e, ok)| {
+        if !ok {
+            eprintln!("timedatectl: {e}");
+        }
+        unsafe { tzset() };
+        crate::bar::changed(a);
+        load_zones(a, true);
+    });
+}
+unsafe extern "C" {
+    fn tzset();
+}
+pub fn zone(p: &mut Page) {
+    let (zones, ntp) = (p.a.s.settings.data.zones.clone(), p.a.s.settings.data.ntp);
+    if zones.is_empty() {
+        return;
+    }
+    p.group("Date & Time");
+    p.switch_by("Set the time automatically", ntp, |a, on| timedate(a, ["set-ntp".into(), on.to_string()])).words("ntp network clock");
+    let link = std::fs::read_link("/etc/localtime").unwrap_or_default().to_string_lossy().to_string();
+    let at = zones.iter().position(|z| link.ends_with(&format!("zoneinfo/{z}")));
+    p.choice_by("Time zone", zones.iter().map(|z| z.replace('_', " ")).collect(), at, move |a, i| timedate(a, ["set-timezone".into(), zones[i].clone()])).words("region city");
+}
+
+// ---- login items
+fn autostart() -> PathBuf {
+    std::env::var("XDG_CONFIG_HOME").map_or_else(|_| PathBuf::from(sys::home()).join(".config"), PathBuf::from).join("autostart")
+}
+/// A desktop file's text, started at login or not
+fn with_hidden(t: &str, hidden: bool) -> String {
+    let mut out = String::new();
+    let mut main = false;
+    for l in t.lines() {
+        if l.starts_with('[') {
+            main = l.trim() == "[Desktop Entry]";
+        }
+        if !(main && l.split('=').next().is_some_and(|k| k.trim() == "Hidden")) {
+            out += l;
+            out.push('\n');
+        }
+        if main && l.starts_with('[') {
+            out += &format!("Hidden={hidden}\n");
+        }
+    }
+    out
+}
+pub fn load_startup(a: &mut App, on: bool) {
+    if !on {
+        return;
+    }
+    let mut l: Vec<(PathBuf, String, bool)> = vec![];
+    // The user's file replaces the system's of the same name.
+    for f in [autostart(), "/etc/xdg/autostart".into()].iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|f| f.path()) {
+        if f.extension().is_none_or(|e| e != "desktop") || l.iter().any(|x| x.0.file_name() == f.file_name()) {
+            continue;
+        }
+        let t = std::fs::read_to_string(&f).unwrap_or_default();
+        let main = t.split("\n[").next().unwrap_or("");
+        let get = |k: &str| main.lines().find_map(|l| l.strip_prefix(k)?.trim_start().strip_prefix('=')).unwrap_or("").trim();
+        let here = |k: &str| get(k).split(';').any(|d| d.eq_ignore_ascii_case("niri"));
+        let own = f.starts_with(autostart());
+        if (get("OnlyShowIn").is_empty() || here("OnlyShowIn")) && !here("NotShowIn") && (own || get("NoDisplay") != "true") {
+            l.push((f.clone(), get("Name").into(), get("Hidden") != "true"));
+        }
+    }
+    l.sort_by_key(|x| x.1.to_lowercase());
+    a.s.settings.data.startup = l;
+    a.redraw("settings");
+}
+/// Always writes the user's own file, never the system's
+fn set_startup(a: &mut App, from: &std::path::Path, on: bool) {
+    let (dir, name) = (autostart(), from.file_name().unwrap_or_default().to_owned());
+    let tmp = dir.join(".macshell.new");
+    let done = std::fs::read_to_string(from).and_then(|t| {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&tmp, with_hidden(&t, !on))?;
+        std::fs::rename(&tmp, dir.join(name))
+    });
+    if let Err(e) = done {
+        eprintln!("autostart: {e}");
+    }
+    load_startup(a, true);
+}
+pub fn startup(p: &mut Page) {
+    p.group("Open at login");
+    let l = p.a.s.settings.data.startup.clone();
+    for (f, name, on) in &l {
+        let f = f.clone();
+        p.switch_by(name, *on, move |a, on| set_startup(a, &f, on));
+    }
+    let more: Vec<(String, PathBuf)> = p.a.s.apps.list.iter().filter(|e| !e.hidden && !l.iter().any(|x| x.0.file_name() == e.path.file_name())).map(|e| (e.name.clone(), e.path.clone())).collect();
+    let more = Rc::new(more);
+    p.choice_by("Add an app", more.iter().map(|m| m.0.clone()).collect(), None, move |a, i| set_startup(a, &more[i].1, true));
+    p.foot("Counts from the next login.");
 }
 
 // ---- default apps
@@ -254,7 +496,7 @@ pub fn apps(p: &mut Page) {
     for (name, icon, mimes) in FILES {
         let (l, now) = p.a.s.settings.data.apps.get(mimes[0]).cloned().unwrap_or_default();
         if l.is_empty() {
-            p.text(name, empty).icon(icon, Col::hex(0x8e8e93));
+            p.text(name, empty).icon(icon);
             continue;
         }
         // Two apps may have the same name.
@@ -275,7 +517,7 @@ pub fn apps(p: &mut Page) {
                 }
                 load_apps(a, true);
             });
-        }).icon(icon, Col::hex(0x5e5ce6));
+        }).icon(icon);
     }
     p.foot("The app that opens links and files of each kind.");
 }
@@ -330,4 +572,13 @@ pub fn about(p: &mut Page) {
     p.group("");
     p.button("Software Update", "Check…", |a| sys::ipc(a, &["apps", "update"]).map_or((), drop)).words("upgrade packages");
     p.button("Activity Monitor", "Open", |a| sys::ipc(a, &["apps", "monitor"]).map_or((), drop));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hidden_line() {
+        let t = "[Desktop Entry]\nName=A\nHidden=true\n[Desktop Action x]\nName=B";
+        assert_eq!(super::with_hidden(t, false), "[Desktop Entry]\nHidden=false\nName=A\n[Desktop Action x]\nName=B\n");
+    }
 }

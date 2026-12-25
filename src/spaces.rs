@@ -14,34 +14,110 @@ pub struct State {
     timer: Option<RegistrationToken>,
 }
 
+/// How they look: `spaces.*` in the settings
+struct Look {
+    shape: String,
+    fill: String,
+    label: String,
+    color: String,
+    rainbow: bool,
+    /// Icons on all of them, not only the active one
+    all: bool,
+    empty: bool,
+    gap: f32,
+    wide: f32,
+    ease: Ease,
+}
+impl Look {
+    fn of(a: &App) -> Look {
+        let s = |k: &str, or: &str| a.store.str("spaces", k, or).to_string();
+        let color = s("color", "accent");
+        Look {
+            shape: s("shape", "capsule"),
+            fill: s("fill", "soft"),
+            label: s("label", "none"),
+            rainbow: color == "rainbow",
+            color,
+            all: a.store.bool("spaces", "all", false),
+            empty: a.store.bool("spaces", "empty", true),
+            gap: a.store.num("spaces", "gap", 1.) as f32,
+            wide: a.store.num("spaces", "wide", 28.) as f32,
+            ease: if a.store.bool("spaces", "bounce", true) { Ease::Back } else { Ease::Out },
+        }
+    }
+    fn color(&self, idx: u64, th: &Theme) -> Col {
+        match self.color.as_str() {
+            "accent" => th.primary,
+            "text" => th.ink,
+            "rainbow" => {
+                let c = ACCENTS[[0, 1, 2, 4, 5, 6][(idx.max(1) as usize - 1) % 6]];
+                Col::hex(if th.light { c.2 } else { c.1 })
+            }
+            c => crate::skins::hex(c).unwrap_or(th.primary),
+        }
+    }
+    fn label(&self, w: &Workspace) -> String {
+        let n = w.idx as usize;
+        match self.label.as_str() {
+            "number" => n.to_string(),
+            "roman" => roman(n),
+            "name" => w.name.clone().unwrap_or(n.to_string()),
+            _ => String::new(),
+        }
+    }
+}
+fn roman(mut n: usize) -> String {
+    let mut s = String::new();
+    for (v, t) in [(50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")] {
+        while n >= v {
+            s += t;
+            n -= v;
+        }
+    }
+    s
+}
+
 pub fn list(a: &App, out: &str) -> Vec<Workspace> {
     let mut v: Vec<Workspace> = a.s.niri.spaces.iter().filter(|w| w.output == out && (w.active || w.name.as_deref() != Some(crate::scratch::NAME))).cloned().collect();
     v.sort_by_key(|w| w.idx);
     v
 }
 pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
-    let spaces = list(a, &ui.out);
+    let look = Look::of(a);
+    let spaces: Vec<Workspace> = list(a, &ui.out).into_iter().filter(|w| look.empty || w.active || w.urgent || !a.windows_of(w.id).is_empty()).collect();
     let most = a.store.num("spaces", "icons", 3.) as usize;
     let z = icon_size(a);
     a.s.spaces.widths.retain(|k, _| a.s.niri.spaces.iter().any(|w| w.id == *k));
-    struct Slot { ws: Workspace, wins: Vec<crate::niri::Window>, first: usize, w: f32 }
+    struct Slot { ws: Workspace, wins: Vec<crate::niri::Window>, first: usize, w: f32, label: String, most: usize }
     let mut slots = vec![];
+    let lf = font(12.).semi();
     for ws in spaces {
         let wins = a.windows_of(ws.id);
+        // How many icons this one shows
+        let most = if ws.active || look.all { most } else { 0 };
         let first = wins.iter().position(|w| Some(w.id) == ws.window).map_or(0, |i| (i + 1).saturating_sub(most));
         let extra = if most > 0 { wins.len().saturating_sub(most) } else { 0 };
         let n = wins.len().min(most) as f32;
         let icons = n * (z + 1.) + (n - 1.).max(0.) * 3. + if extra > 0 { 3. + ui.width(&format!("+{extra}"), font(11.).bold()) } else { 0. };
-        let to = if ws.active { (icons + 12.).max(28.) } else { 17. };
+        let label = look.label(&ws);
+        let lw = if label.is_empty() { 0. } else { ui.width(&label, lf).min(110.) + if icons > 0. { 5. } else { 0. } };
+        let to = match ws.active {
+            true => (icons + lw + 12.).max(look.wide),
+            false if icons + lw > 0. => icons + lw + 12.,
+            false => 17.,
+        };
         let t = a.s.spaces.widths.entry(ws.id).or_insert(Tween::still(to));
-        t.go(to, 320, Ease::Back);
+        t.go(to, 320, look.ease);
         let w = ui.tween(&t.clone());
-        slots.push(Slot { ws, wins, first, w });
+        slots.push(Slot { ws, wins, first, w, label, most });
     }
-    let total = slots.iter().map(|s| s.w + 1.).sum::<f32>();
+    let total = slots.iter().map(|s| s.w + look.gap).sum::<f32>();
     let left = right - total;
     let out = ui.out.clone();
     ui.scroll(r(left, 0., total, height()), move |a, dy| {
+        if !a.store.bool("spaces", "wheel", true) {
+            return;
+        }
         let s = &mut a.s.spaces;
         if s.wheel * dy < 0. { s.wheel = 0. }
         s.wheel += dy;
@@ -57,7 +133,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     let mut x = left;
     for s in slots {
         let b = r(x, 0., s.w, height());
-        x += s.w + 1.;
+        x += s.w + look.gap;
         let (id, active, th) = (s.ws.id, s.ws.active, ui.th);
         let over = ui.press(b, move |a, n| {
             hide(a);
@@ -65,49 +141,86 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
         });
         let (cx, o) = (b.cx(), ui.out.clone());
         ui.enter(b, move |a, on| if on { rest(a, &o, id, cx) } else { hide(a) });
+        let tint = look.color(s.ws.idx, &th);
+        let mut ink = th.ink;
+        let c = b.mid(b.w, 24.);
+        let corner = if look.shape == "square" { 6. } else { 12. };
+        let content = !s.label.is_empty() || (s.most > 0 && !s.wins.is_empty());
         if active {
-            let c = b.mid(b.w, 24.);
-            ui.c.rect(c, 12., th.primary.a(0.3));
-            ui.c.border(c, 12., 1., th.primary.a(0.65));
-            if s.wins.is_empty() || most == 0 {
-                ui.c.rect(c.mid(8., 8.), 4., th.primary);
-            }
-            let shown = &s.wins[s.first.min(s.wins.len())..(s.first + most).min(s.wins.len())];
-            let extra = if most > 0 { s.wins.len().saturating_sub(most) } else { 0 };
-            let ew = if extra > 0 { 3. + ui.width(&format!("+{extra}"), font(11.).bold()) } else { 0. };
-            let n = shown.len() as f32;
-            let mut ix = b.cx() - (n * (z + 4.) - 3. + ew) / 2.;
-            for w in shown {
-                let ib = r(ix, 0., z + 1., height());
-                let wid = w.id;
-                let over = ui.press(ib, move |a, _| { hide(a); a.focus_window(wid) });
-                let icon = a.s.apps.icon(&w.app_id);
-                let k = if s.ws.window == Some(w.id) || over { 1. } else { 0.5 };
-                let ic = ib.mid(z, z);
-                if !ui.icon(ic, &icon, k) {
-                    ui.icon(ic, "application-x-executable", k);
+            match (look.shape.as_str(), look.fill.as_str()) {
+                ("line", _) => ui.c.rect(r(c.x + 3., b.bottom() - 4., c.w - 6., 3.), 1.5, tint),
+                ("plain", _) => ink = tint,
+                (_, "solid") => {
+                    ui.c.rect(c, corner, tint);
+                    ink = crate::skins::on(tint);
                 }
-                ix += z + 4.;
+                (_, "outline") => ui.c.border(c, corner, 1.5, tint),
+                _ => {
+                    ui.c.rect(c, corner, tint.a(0.3));
+                    ui.c.border(c, corner, 1., tint.a(0.65));
+                }
             }
-            if extra > 0 {
-                ui.text(r(ix, 0., ew, height()), &format!("+{extra}"), font(11.).bold(), Al::Left);
+            if !content {
+                ui.c.rect(c.mid(8., 8.), if look.shape == "square" { 2. } else { 4. }, if look.fill == "solid" && ink != th.ink { ink } else { tint });
+            }
+        } else if content {
+            // The colour also marks the others when every workspace has its own.
+            let k = if over { 0.95 } else if s.wins.is_empty() { 0.4 } else { 0.75 };
+            ink = if s.ws.urgent { th.red } else if look.rainbow { tint.a(k) } else { th.ink.a(k) };
+            if over {
+                ui.c.rect(c, corner, th.ink.a(0.1));
             }
         } else {
             let d = if over { 11. } else if s.wins.is_empty() { 7. } else { 8. };
-            let dot = b.mid(d, d);
+            let dot = if look.shape == "line" { b.mid(d + 3., 3.) } else { b.mid(d, d) };
+            let corner = if look.shape == "square" { 2. } else { dot.h / 2. };
+            let ink = if look.rainbow { tint } else { th.ink };
             if s.ws.urgent {
-                ui.c.rect(dot, d / 2., th.red);
-            } else if s.wins.is_empty() {
-                ui.c.border(dot, d / 2., 1.5, th.ink.a(if over { 0.9 } else { 0.4 }));
+                ui.c.rect(dot, corner, th.red);
+            } else if s.wins.is_empty() && look.shape != "line" {
+                ui.c.border(dot, corner, 1.5, ink.a(if over { 0.9 } else { 0.4 }));
             } else {
-                ui.c.rect(dot, d / 2., th.ink.a(if over { 0.95 } else { 0.6 }));
+                ui.c.rect(dot, corner, ink.a(if over { 0.95 } else if s.wins.is_empty() { 0.3 } else { 0.6 }));
             }
+        }
+        if !content {
+            continue;
+        }
+        let shown = &s.wins[s.first.min(s.wins.len())..(s.first + s.most).min(s.wins.len())];
+        let extra = if s.most > 0 { s.wins.len().saturating_sub(s.most) } else { 0 };
+        let ew = if extra > 0 { 3. + ui.width(&format!("+{extra}"), font(11.).bold()) } else { 0. };
+        let n = shown.len() as f32;
+        let lw = if s.label.is_empty() { 0. } else { ui.width(&s.label, lf).min(110.) };
+        let iw = if shown.is_empty() { 0. } else { n * (z + 4.) - 3. + ew };
+        let all = lw + iw + if lw > 0. && iw > 0. { 5. } else { 0. };
+        let mut ix = b.cx() - all / 2.;
+        if lw > 0. {
+            ui.text(r(ix, 0., lw + 1., height()), &s.label, lf.color(ink), Al::Left);
+            ix += lw + 5.;
+        }
+        for w in shown {
+            let ib = r(ix, 0., z + 1., height());
+            let wid = w.id;
+            let over = ui.press(ib, move |a, _| { hide(a); a.focus_window(wid) });
+            let icon = a.s.apps.icon(&w.app_id);
+            let k = if !active { if over { 0.9 } else { 0.55 } } else if s.ws.window == Some(w.id) || over { 1. } else { 0.5 };
+            let ic = ib.mid(z, z);
+            if !ui.icon(ic, &icon, k) {
+                ui.icon(ic, "application-x-executable", k);
+            }
+            ix += z + 4.;
+        }
+        if extra > 0 {
+            ui.text(r(ix, 0., ew, height()), &format!("+{extra}"), font(11.).bold().color(ink), Al::Left);
         }
     }
     left
 }
 
 fn rest(a: &mut App, out: &str, id: u64, cx: f32) {
+    if !a.store.bool("spaces", "card", true) {
+        return;
+    }
     let mut t = a.s.spaces.timer.take();
     a.cancel(&mut t);
     let open = a.is_open(a.s.spaces.win);
@@ -141,10 +254,10 @@ fn card(a: &mut App, ui: &mut Ui) {
     let n = wins.len().min(8) as f32;
     let (w, h, p) = (250., 17. + n * 29. + 22., 26.);
     ui.resize(w + 2. * p, h + 2. * p);
-    let x = (cx - w / 2.).min(a.out(&ui.out).w as f32 - w - 6.).max(6.) - p;
-    let m = ((height() + 6. - p) as i32, 0, 0, x as i32);
+    let x = (cx - w / 2.).min(a.out(&ui.out).w as f32 - w - 6.).max(6.);
+    let (anchor, m) = crate::bar::hang(x, 6., p);
     if a.wins.iter().any(|w| w.id == ui.win && w.spec.margin != m) {
-        a.place(ui.win, |s| s.margin = m);
+        a.place(ui.win, |s| (s.anchor, s.margin) = (anchor, m));
     }
     let b = r(p, p, w, h);
     ui.panel(b, 14.);
@@ -163,5 +276,13 @@ fn card(a: &mut App, ui: &mut Ui) {
         ui.icon(r(b.x + 12., y + 1., 20., 20.), &icon, 1.);
         ui.text(r(b.x + 40., y, w - 52., 22.), if k.title.is_empty() { &k.app_id } else { &k.title }, font(12.), Al::Left);
         y += 29.;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn numerals() {
+        assert_eq!([1, 4, 9, 14, 42].map(super::roman), ["I", "IV", "IX", "XIV", "XLII"]);
     }
 }

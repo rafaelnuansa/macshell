@@ -10,6 +10,7 @@ pub struct Item {
     pub checked: bool,
     pub disabled: bool,
     pub line: bool, // a separator
+    pub icon: &'static str,
     /// Runs without closing the menu, e.g. to open a submenu
     pub stay: bool,
     /// Of the label, where it isn't the usual one
@@ -30,6 +31,9 @@ pub fn line() -> Item {
 impl Item {
     pub fn hint(self, h: impl Into<String>) -> Item {
         Item { hint: h.into(), ..self }
+    }
+    pub fn icon(self, icon: &'static str) -> Item {
+        Item { icon, ..self }
     }
     fn font(&self) -> Font {
         font(if self.size > 0. { self.size } else { 13. })
@@ -62,7 +66,7 @@ pub struct State {
 
 pub fn open(a: &mut App, owner: &str, output: &str, at: At, items: Vec<Item>) {
     let spec = Spec {
-        anchor: if matches!(at, At::Below(_)) { Anchor::TOP | Anchor::LEFT } else { Anchor::BOTTOM | Anchor::LEFT },
+        anchor: if matches!(at, At::Below(_)) { crate::bar::hang(0., 0., 0.).0 } else { Anchor::BOTTOM | Anchor::LEFT },
         fade: 110,
         ..Spec::layer("GlobalMenu", output, view).keys(key)
     };
@@ -120,7 +124,8 @@ const PAD: f32 = 26.; // room for the shadow
 fn view(a: &mut App, ui: &mut Ui) {
     let items = a.s.menu.items.clone();
     let checks = items.iter().any(|i| i.checked);
-    let left = if checks { 24. } else { 10. };
+    let icons = items.iter().any(|i| !i.icon.is_empty());
+    let left = if icons { 30. } else if checks { 24. } else { 10. };
     let mut widest = 0f32;
     for i in items.iter().filter(|i| !i.line) {
         let hint = if i.hint.is_empty() { 0. } else { ui.width(&i.hint, font(12.)) + 36. };
@@ -131,12 +136,11 @@ fn view(a: &mut App, ui: &mut Ui) {
     ui.resize(w + 2. * PAD, h + 2. * PAD);
     let o = a.out(&ui.out);
     if let Some(at) = a.s.menu.at {
-        let (x, top, bottom) = match at {
-            At::Below(x) => (x, crate::bar::height() + 4. - PAD, 0.),
-            At::Above(c, b) => (c - w / 2., 0., b - PAD),
+        let fit = |x: f32| x.min(o.w as f32 - w - 4.).max(4.);
+        let m = match at {
+            At::Below(x) => crate::bar::hang(fit(x), 4., PAD).1,
+            At::Above(c, b) => (0, 0, (b - PAD) as i32, (fit(c - w / 2.) - PAD) as i32),
         };
-        let x = x.min(o.w as f32 - w - 4.).max(4.) - PAD;
-        let m = (top as i32, 0, bottom as i32, x as i32);
         if a.wins.iter().any(|w| w.id == ui.win && w.spec.margin != m) {
             a.place(ui.win, |s| s.margin = m);
         }
@@ -160,12 +164,14 @@ fn view(a: &mut App, ui: &mut Ui) {
         });
         ui.click(row, move |a| choose(a, n));
         let sel = a.s.menu.current == Some(n) && !i.disabled;
-        let ink = if sel { Col::WHITE } else if i.disabled { ui.th.ink.a(0.4) } else { i.color.unwrap_or(ui.th.ink) };
-        if sel {
-            ui.c.rect(row, 7., ui.th.primary);
-        }
+        let tinted = ui.th.kit == Kit::Material;
+        let ink = if sel && !tinted { ui.th.on } else if i.disabled { ui.th.ink.a(0.4) } else { i.color.unwrap_or(ui.th.ink) };
+        let k = ui.anim(row, sel, 90);
+        ui.c.rect(row, if tinted { 13. } else { 7. }, ui.th.primary.a(k * if tinted { 0.22 } else { 1. }));
         if i.checked {
-            ui.glyph(r(row.x + 4., row.y, 17., 26.), "check", 15., ink);
+            ui.glyph(r(row.x + if icons { 7. } else { 4. }, row.y, 17., 26.), "check", 15., ink);
+        } else if !i.icon.is_empty() {
+            ui.glyph(r(row.x + 7., row.y, 17., 26.), i.icon, 16., ink.a(0.8));
         }
         let hint = if i.hint.is_empty() { 0. } else { ui.width(&i.hint, font(12.)) };
         let room = row.w - left - 10. - if hint > 0. { hint + 16. } else { 0. };

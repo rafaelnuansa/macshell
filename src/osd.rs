@@ -29,7 +29,7 @@ pub fn start(a: &mut App) {
 pub fn show(a: &mut App, o: Osd) {
     // The first values after the start are not a change.
     let ready = a.s.osd.started.is_some_and(|t| t.elapsed() > Duration::from_secs(3));
-    if !o.force && (!ready || a.popup() == "controlCenter") {
+    if !o.force && (!ready || a.popup() == "controlCenter" || !a.store.bool("osd", "show", true)) {
         return;
     }
     let open = a.find("osd").is_some();
@@ -46,9 +46,15 @@ pub fn show(a: &mut App, o: Osd) {
         a.redraw("osd");
     } else {
         a.s.osd.enter = Some(Tween::new(0., 1., 200, Ease::Out));
-        a.open(Spec { size: (300, 96), anchor: Anchor::TOP, zone: 0, fade: 260, ..Spec::layer("osd", "", view) });
+        let (anchor, margin) = match a.store.str("osd", "position", "top") {
+            "bottom" => (Anchor::BOTTOM, (0, 0, 40, 0)),
+            "center" => (Anchor::empty(), (0, 0, 0, 0)),
+            _ => (Anchor::TOP, (0, 0, 0, 0)),
+        };
+        a.open(Spec { size: (300, 96), anchor, margin, zone: 0, fade: 260, ..Spec::layer("osd", "", view) });
     }
-    a.s.osd.timer = Some(a.after(1400, |a| {
+    let ms = (a.store.num("osd", "seconds", 1.4) * 1000.) as u64;
+    a.s.osd.timer = Some(a.after(ms, |a| {
         a.s.osd.timer = None;
         if let Some(w) = a.find("osd") {
             a.close(w);
@@ -92,8 +98,8 @@ fn view(a: &mut App, ui: &mut Ui) {
     let th = ui.th;
     let k = ui.tween(&enter);
     let c = r(15., 10. * k, 270., 62.);
-    ui.c.rect(c, 21., Col::hex(if th.light { 0xf4f4f6 } else { 0x29292d }));
-    ui.c.border(c, 21., 1., if th.light { Col::BLACK.a(0.13) } else { Col::WHITE.a(0.15) });
+    ui.c.rect(c, 21., th.raised);
+    ui.c.border(c, 21., th.line, th.edge);
     if o.level.is_some() {
         ui.text(r(c.x + 17., c.y + 9., 150., 18.), &o.title, font(13.).bold(), Al::Left);
         ui.text(r(c.x + 153., c.y + 9., 100., 18.), &o.status, font(12.).color(th.dim()), Al::Right);
@@ -110,7 +116,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     } else {
         let d = r(c.x + 14., c.y + 13., 36., 36.);
         ui.c.rect(d, 18., if o.off { th.ink.a(0.15) } else { th.primary });
-        ui.glyph(d, o.icon, 20., if o.off { th.ink } else { Col::WHITE });
+        ui.glyph(d, o.icon, 20., if o.off { th.ink } else { th.on });
         let (x, w, y) = (c.x + 62., c.w - 76., if o.status.is_empty() { c.y + 22. } else { c.y + 14. });
         ui.text(r(x, y, w, 18.), &o.title, font(13.).bold(), Al::Left);
         ui.text(r(x, y + 17., w, 17.), &o.status, font(12.).color(th.dim()), Al::Left);

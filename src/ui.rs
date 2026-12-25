@@ -5,37 +5,45 @@ use std::{rc::Rc, time::{Duration, Instant}};
 
 #[derive(Clone, Copy)]
 pub struct Theme {
+    /// Whose switches, sliders and buttons
+    pub kit: Kit,
+    /// Window buttons at the top left, as on macOS
+    pub left: bool,
+    /// Strength of the shadow under panels; 1 is the designed one
+    pub shadow: f32,
     pub light: bool,
     pub calm: bool, // reduce motion
     pub ink: Col,
     pub primary: Col,
+    /// Text on `primary`
+    pub on: Col,
     pub red: Col,
     pub green: Col,
     pub yellow: Col,
     /// Fill and edge of blurred panels
     pub glass: Col,
     pub edge: Col,
+    pub line: f32,
     /// Fill of cards on top of glass
     pub card: Col,
+    /// Windows; what floats on them, such as banners; the sidebar; the menu bar
+    pub base: Col,
+    pub raised: Col,
+    pub side: Col,
+    pub bar: Col,
+    /// Times every corner radius
+    pub round: f32,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kit {
+    Mac,
+    Material,
+    Fluent,
+    Gnome,
+    Omarchy,
 }
 pub const ACCENTS: [(&str, u32, u32); 8] = [("blue", 0x0a84ff, 0x007aff), ("purple", 0xbf5af2, 0xaf52de), ("pink", 0xff375f, 0xff2d55), ("red", 0xff453a, 0xff3b30), ("orange", 0xff9f0a, 0xff9500), ("yellow", 0xffd60a, 0xffcc00), ("green", 0x30d158, 0x28cd41), ("graphite", 0x8e8e93, 0x8e8e93)];
 impl Theme {
-    pub fn new(light: bool, calm: bool, accent: &str) -> Theme {
-        let a = ACCENTS.iter().find(|a| a.0 == accent).unwrap_or(&ACCENTS[0]);
-        let ink = Col::hex(if light { 0x1d1d1f } else { 0xf5f5f7 });
-        Theme {
-            light,
-            calm,
-            ink,
-            primary: Col::hex(if light { a.2 } else { a.1 }),
-            red: Col::hex(if light { 0xff3b30 } else { 0xff453a }),
-            green: Col::hex(if light { 0x28cd41 } else { 0x30d158 }),
-            yellow: Col::hex(if light { 0xffcc00 } else { 0xffd60a }),
-            glass: if light { Col(0.97, 0.97, 0.98, 0.78) } else { Col(0.12, 0.12, 0.135, 0.74) },
-            edge: if light { Col::BLACK.a(0.14) } else { Col::WHITE.a(0.17) },
-            card: if light { Col::WHITE.a(0.55) } else { Col::WHITE.a(0.09) },
-        }
-    }
     pub fn dim(&self) -> Col {
         self.ink.a(0.6)
     }
@@ -74,6 +82,8 @@ pub struct Hit {
 pub struct Gfx {
     pub text: Text,
     pub icons: crate::icons::Icons,
+    /// Running animations, by window and place
+    pub anims: std::collections::HashMap<(u32, i32, i32), Tween>,
 }
 
 pub struct Ui<'a> {
@@ -112,7 +122,7 @@ impl Ui<'_> {
     }
     /// niri blurs what is behind this box
     pub fn blur(&mut self, b: R, radius: f32) {
-        self.blur.push((b, radius));
+        self.blur.push((b, corner(b, radius)));
     }
     /// Only these boxes take the pointer; elsewhere it goes through the window.
     pub fn input_only(&mut self, boxes: Vec<R>) {
@@ -155,6 +165,32 @@ impl Ui<'_> {
     }
     pub fn held(&self, b: R) -> bool {
         self.down.is_some_and(|m| b.has(m))
+    }
+
+    /// Close, put away and full screen, at the top left of a normal window
+    pub fn window_buttons(&mut self, name: &'static str) {
+        let near = self.hover(r(12., 12., 66., 26.));
+        for (i, (c, icon)) in [(0xff5f57, "close"), (0xfebc2e, "remove"), (0x28c840, "open_in_full")].into_iter().enumerate() {
+            let b = r(16. + i as f32 * 20., 19., 12., 12.);
+            self.c.rect(b, 6., if self.focused || near { Col::hex(c) } else { self.th.ink.a(0.22) });
+            if near {
+                self.glyph(b, icon, 10., Col::BLACK.a(0.6));
+            }
+            self.window_button(b.inset(-4.), name, i);
+        }
+    }
+    /// What a button of a window does: 0 closes, 1 puts away, 2 fills the screen. True while hovered.
+    pub fn window_button(&mut self, b: R, name: &'static str, i: usize) -> bool {
+        let win = self.win;
+        self.click(b, move |a| match i {
+            0 => {
+                crate::window_closing(a, name);
+                a.close(win);
+            }
+            // Out of the way: the scratchpad is what niri has in place of minimizing.
+            1 => crate::ipc::shell(a, &["scratchpad", "move"]),
+            _ => a.niri("FullscreenWindow", serde_json::Value::Null),
+        })
     }
 
     // ---- shorthands; the font takes the theme's ink unless it has a colour
@@ -203,20 +239,59 @@ impl Ui<'_> {
     /// The rounded blurred panel of menus and popups, with its shadow
     pub fn panel(&mut self, b: R, radius: f32) {
         let th = self.th;
-        self.c.shadow(b, radius, 22., 8., if th.light { 0.2 } else { 0.4 });
+        self.c.shadow(b, radius, 22., 8., th.shadow * if th.light { 0.2 } else { 0.4 });
         self.blur(b, radius);
         self.c.rect(b, radius, th.glass);
-        self.c.border(b, radius, 1., th.edge);
+        self.c.border(b, radius, th.line, th.edge);
     }
     pub fn line(&mut self, x: f32, y: f32, w: f32) {
         let c = self.th.ink.a(0.13);
         self.c.rect(r(x, y, w, 1.), 0., c);
     }
+    /// 0..1, heading for `on`. Keyed by the place, so any widget can fade without state of its own.
+    pub fn anim(&mut self, b: R, on: bool, ms: u64) -> f32 {
+        let to = on as u8 as f32;
+        if self.c.mute {
+            return to;
+        }
+        if self.g.anims.len() > 500 {
+            self.g.anims.clear();
+        }
+        let t = self.g.anims.entry((self.win, b.x as i32, b.y as i32)).or_insert(Tween::still(to));
+        t.go(to, ms, Ease::Out);
+        let t = *t;
+        self.tween(&t)
+    }
+    /// 38 by 22, in the style of the theme
     pub fn switch(&mut self, x: f32, y: f32, on: bool, f: impl Fn(&mut App) + 'static) {
-        let b = r(x, y, 38., 22.);
-        let c = if on { self.th.primary } else { self.th.ink.a(0.2) };
-        self.c.rect(b, 11., c);
-        self.c.rect(r(x + if on { 18. } else { 2. }, y + 2., 18., 18.), 9., Col::WHITE);
+        let (th, b) = (self.th, r(x, y, 38., 22.));
+        let k = self.anim(b, on, 170);
+        let knob = |ui: &mut Self, size: f32, pad: f32, radius: f32, c: Col| {
+            ui.c.rect(r(x + pad + k * (38. - size - 2. * pad), y + 11. - size / 2., size, size), radius, c);
+        };
+        match th.kit {
+            Kit::Mac | Kit::Gnome => {
+                self.c.rect(b, 11., th.ink.a(0.2).mix(th.primary, k));
+                knob(self, 18., 2., 9., Col::WHITE);
+            }
+            Kit::Material => {
+                self.c.rect(b, 11., th.ink.a(0.08).mix(th.primary, k));
+                self.c.border(b, 11., 2. * (1. - k), th.ink.a(0.45));
+                let size = 12. + 4. * k;
+                knob(self, size, 5. - 2. * k, size / 2., th.ink.a(0.6).mix(th.on, k));
+            }
+            Kit::Fluent => {
+                let b = r(x, y + 1., 38., 20.);
+                self.c.rect(b, 10., th.primary.a(k));
+                self.c.border(b, 10., 1. - k, th.ink.a(0.55));
+                knob(self, 12. + 2. * k, 4. - k, 7., th.ink.a(0.65).mix(th.on, k));
+            }
+            Kit::Omarchy => {
+                self.c.rect(b, 0., th.primary.a(0.25 * k));
+                self.c.border(b, 0., 1.5, th.ink.a(0.4).mix(th.primary, k));
+                knob(self, 14., 4., 0., th.ink.a(0.6).mix(th.primary, k));
+            }
+        }
         self.click(b.inset(-4.), f);
     }
     pub fn button_width(&mut self, label: &str) -> f32 {
@@ -226,25 +301,52 @@ impl Ui<'_> {
     pub fn button(&mut self, b: R, label: &str, prominent: bool, enabled: bool, f: impl Fn(&mut App) + 'static) {
         let th = self.th;
         let over = enabled && self.click(b, f);
+        let hot = self.anim(b, over, 120);
         let k = if enabled { 1. } else { 0.45 };
-        self.c.rect(b, 8., if prominent { th.primary.a(k) } else { th.ink.a(if over { 0.2 } else { 0.13 } * k) });
-        if over && self.held(b) {
-            self.c.rect(b, 8., Col::BLACK.a(0.15));
+        let rad = match th.kit { Kit::Material => b.h / 2., Kit::Omarchy => 0., Kit::Fluent => 5., _ => 8. };
+        // Material tints the plain ones
+        let plain = if th.kit == Kit::Material { th.primary.a((0.18 + 0.08 * hot) * k) } else { th.ink.a((0.13 + 0.07 * hot) * k) };
+        self.c.rect(b, rad, if prominent { th.primary.a(k) } else { plain });
+        if th.kit == Kit::Omarchy {
+            self.c.border(b, 0., 1., th.ink.a(0.25).mix(th.primary, hot));
         }
-        self.text(b, label, font(13.).color(if prominent { Col::WHITE.a(k) } else { th.ink.a(k) }), Al::Center);
+        if over && self.held(b) {
+            self.c.rect(b, rad, Col::BLACK.a(0.15));
+        }
+        let f = if th.kit == Kit::Material { font(13.).medium() } else { font(13.) };
+        self.text(b, label, f.color(if prominent { th.on.a(k) } else { th.ink.a(k) }), Al::Center);
     }
-    /// macOS slider; `f` gets 0..1 while dragging, and `true` on release
+    /// Slider of the theme; `f` gets 0..1 while dragging, and `true` on release
     pub fn slider(&mut self, b: R, v: f32, f: impl Fn(&mut App, f32, bool) + 'static) {
-        let th = self.th;
         let v = v.clamp(0., 1.);
-        let knob = 20f32.min(b.h);
-        let track = r(b.x, b.cy() - 2.5, b.w, 5.);
+        let knob = self.slider_look(b, v);
+        self.slide_area(b, v, knob, f);
+    }
+    /// Draws one; returns how wide its handle is
+    pub fn slider_look(&mut self, b: R, v: f32) -> f32 {
+        let th = self.th;
+        let (knob, thick) = match th.kit { Kit::Material => (4., 4.), Kit::Omarchy => (8., 6.), Kit::Gnome => (18., 7.), Kit::Fluent => (18., 4.), Kit::Mac => (18., 5.) };
         let x = b.x + (b.w - knob) * v;
-        self.c.rect(track, 2.5, th.ink.a(0.18));
-        self.c.rect(r(b.x, track.y, x - b.x + knob / 2., 5.), 2.5, th.primary);
-        let k = r(x, b.cy() - knob / 2., knob, knob);
-        self.c.shadow(k, knob / 2., 3., 1., 0.35);
-        self.c.rect(k, knob / 2., Col::WHITE);
+        let track = r(b.x, b.cy() - thick / 2., b.w, thick);
+        let radius = if th.kit == Kit::Omarchy { 0. } else { thick / 2. };
+        self.c.rect(track, radius, th.ink.a(0.18));
+        self.c.rect(r(b.x, track.y, x - b.x + knob / 2., thick), radius, th.primary);
+        match th.kit {
+            Kit::Material => self.c.rect(r(x, b.cy() - 9., 4., 18.), 2., th.primary),
+            Kit::Omarchy => self.c.rect(r(x, b.cy() - 8., 8., 16.), 0., th.ink),
+            _ => {
+                let k = r(x, b.cy() - 9., 18., 18.);
+                self.c.shadow(k, 9., 3., 1., 0.35);
+                self.c.rect(k, 9., Col::WHITE);
+                if th.kit == Kit::Fluent {
+                    self.c.rect(k.inset(4.), 5., th.primary);
+                }
+            }
+        }
+        knob
+    }
+    /// The pointer on a slider whose handle is `knob` wide
+    pub fn slide_area(&mut self, b: R, v: f32, knob: f32, f: impl Fn(&mut App, f32, bool) + 'static) {
         let (x0, w) = (b.x + knob / 2., b.w - knob);
         let f = Rc::new(f);
         let g = f.clone();

@@ -36,7 +36,7 @@ struct Dock {
 fn special(key: &str) -> Option<(&'static str, &'static str)> {
     match key {
         "launchpad" => Some(("Launchpad", "view-app-grid")),
-        "settings" => Some(("System Settings", "preferences-system")),
+        "settings" => Some(("Settings", "preferences-system")),
         "trash" => Some(("Trash", "user-trash")),
         _ => None,
     }
@@ -93,7 +93,7 @@ pub fn name_of(a: &mut App, key: &str) -> String {
 /// where tiled windows are, but they always fill the height.
 fn covered(a: &App, out: &str) -> bool {
     let size = a.store.num("dock", "iconSize", 50.);
-    let h = a.out(out).h as f64 - (size + 19. + FLOOR as f64);
+    let h = a.out(out).h as f64 - (size + 19. + FLOOR as f64 + crate::bar::below() as f64);
     let Some(ws) = a.s.niri.spaces.iter().find(|w| w.output == out && w.active) else { return false };
     a.s.niri.windows.iter().filter(|w| w.workspace == Some(ws.id)).any(|w| w.pos.map_or(!w.floating, |p| p.1 + w.size.1 > h))
 }
@@ -117,7 +117,7 @@ pub fn update(a: &mut App) {
     let forced = a.s.dock.forced;
     let mode = mode(a).to_string();
     // Room kept free of windows
-    let zone = if mode == "always" { (a.store.num("dock", "iconSize", 50.) as f32 + 19. + FLOOR) as i32 } else { -1 };
+    let zone = if mode == "always" { (a.store.num("dock", "iconSize", 50.) as f32 + 19. + FLOOR) as i32 } else if crate::bar::at_bottom() { 0 } else { -1 };
     edges(a, &mode);
     for o in outs {
         let busy = a.s.dock.docks.get(&o.name).is_some_and(|d| d.menu || d.drag.is_some());
@@ -138,6 +138,14 @@ pub fn update(a: &mut App) {
     }
     a.redraw("Dock");
 }
+/// Opens them anew, for when the bar moved
+pub fn restart(a: &mut App) {
+    let edges: Vec<u32> = a.wins.iter().filter(|w| w.spec.name == "dock-edge").map(|w| w.id).collect();
+    for w in a.s.dock.docks.drain().map(|d| d.1.win).chain(edges).collect::<Vec<_>>() {
+        a.close(w);
+    }
+    update(a);
+}
 /// A line of one pixel at the bottom that brings the dock up, where that is wanted
 fn edges(a: &mut App, mode: &str) {
     let want = mode != "always" && a.store.bool("dock", "edge", mode == "hidden");
@@ -147,7 +155,7 @@ fn edges(a: &mut App, mode: &str) {
     }
     for o in a.outs.clone() {
         if !have.iter().any(|w| w.1 == o.name) {
-            a.open(Spec { layer: Layer::Top, anchor: Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, size: (0, 1), ..Spec::layer("dock-edge", &o.name, |_, ui| {
+            a.open(Spec { layer: Layer::Top, anchor: Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, size: (0, 1), zone: if crate::bar::at_bottom() { 0 } else { -1 }, ..Spec::layer("dock-edge", &o.name, |_, ui| {
                 ui.enter(ui.all(), |a, on| if on && !a.s.dock.forced { force(a, true) });
             }) });
         }
@@ -325,10 +333,13 @@ fn view(a: &mut App, ui: &mut Ui) {
     let origin = SIDE;
     let th = ui.th;
     let g = r(origin + row.left - PAD, ui.h - FLOOR - bar_h + s * (bar_h + FLOOR + 8.), row.total + PAD * 2., bar_h);
-    ui.c.shadow(g, 20., 14., 3., 0.22 * (1. - s));
-    ui.blur(g, 20.);
-    ui.c.rect(g, 20., if th.light { Col::WHITE.a(0.42) } else { Col(0.13, 0.13, 0.15, 0.45) });
-    ui.c.border(g, 20., 1., Col::WHITE.a(if th.light { 0.6 } else { 0.2 }));
+    let (corner, thick) = (a.store.num("dock", "corner", 20.) as f32, a.store.num("dock", "opacity", 45.) as f32 / 100.);
+    if thick > 0. {
+        ui.c.shadow(g, corner, 14., 3., 0.22 * (1. - s));
+        ui.blur(g, corner);
+        ui.c.rect(g, corner, if th.light { th.bar } else { th.glass }.a(thick));
+        ui.c.border(g, corner, th.line, if th.light { Col::WHITE.a(0.6) } else { th.edge });
+    }
 
     // The pointer area reaches up over grown icons, and down to the screen edge.
     let up = if ui.mouse.is_some() && magnify { (peak - 1.) * size } else { 0. };
@@ -380,7 +391,10 @@ fn view(a: &mut App, ui: &mut Ui) {
             ui.c.rect(b.inset(z * 0.06), z * 0.2, Col::BLACK.a(0.3));
         }
         if dragged.is_none() && a.s.dock.keys.values().any(|k| k == key) {
-            ui.c.rect(r(x + w / 2. - 2., g.y + bar_h - 8., 4., 4.), 2., th.ink.a(if focus.as_ref() == Some(key) { 1. } else { 0.6 }));
+            let here = focus.as_ref() == Some(key);
+            let long = match a.store.str("dock", "mark", "dot") { "none" => 0., "line" => if here { 18. } else { 8. }, _ => 4. };
+            let c = if long > 4. && here { th.primary } else { th.ink.a(if here { 1. } else { 0.6 }) };
+            ui.c.rect(r(x + w / 2. - long / 2., g.y + bar_h - 8., long, 4.), 2., c);
         }
         if hovered == Some(i) && (amount > 0.6 || !magnify) {
             label = Some((name_of(a, key), x + w / 2., g.y + PAD + size - z - 40.));
@@ -391,7 +405,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     if let Some((t, cx, y)) = label {
         let w = ui.width(&t, font(13.).medium()) + 24.;
         let b = r((cx - w / 2.).clamp(2., ui.w - w - 2.), y.max(2.), w, 27.);
-        let c = Col::hex(if th.light { 0xf2f2f4 } else { 0x333337 });
+        let c = th.raised;
         ui.c.shadow(b, 9., 8., 2., 0.3);
         let mut p = tiny_skia::PathBuilder::new();
         p.move_to(cx - 7., b.bottom() - 0.5);
@@ -424,7 +438,7 @@ fn pointer_event(a: &mut App, out: &str, e: Ev, origin: f32, size: f32) {
                 let items = menu_for(a, &keys[i]);
                 let w = a.wins.iter().find(|w| w.id == e.win).map_or(0., |w| w.w as f32);
                 let left = (a.out(out).w as f32 - w) / 2.;
-                menu::open(a, "dock", out, At::Above(left + cx, size + 19. + FLOOR + 8.), items);
+                menu::open(a, "dock", out, At::Above(left + cx, size + 19. + FLOOR + 8. + crate::bar::below()), items);
                 if let Some(d) = a.s.dock.docks.get_mut(out) {
                     d.menu = true;
                 }

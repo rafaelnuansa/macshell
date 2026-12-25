@@ -361,14 +361,14 @@ fn chooser(a: &mut App, ui: &mut Ui) {
             ui.c.rect(row, 7., ui.th.primary);
         }
         if i == a.s.greeter.session {
-            ui.glyph(r(row.x + 5., row.y, 18., 28.), "check", 15., Col::WHITE);
+            ui.glyph(r(row.x + 5., row.y, 18., 28.), "check", 15., ui.th.on);
         }
         ui.text(r(row.x + 27., row.y, row.w - 34., 28.), n, f, Al::Left);
     }
 }
 
 // ---- the desktop's side
-/// Leaves wallpaper, picture and clock style where the login screen may read them.
+/// Leaves wallpaper, picture, font, clock and battery style where the login screen may read them.
 /// Does nothing where greeter/install.sh didn't run.
 pub fn publish(a: &App) {
     #[allow(unused_mut)]
@@ -378,7 +378,7 @@ pub fn publish(a: &App) {
         dir = d.into();
     }
     let Some(user) = login::user(unsafe { libc::getuid() }).filter(|_| dir.is_dir() && !a.greeter) else { return };
-    let look = json!({ "clock": { "hours24": a.store.bool("clock", "hours24", true) }, "look": { "accent": a.store.str("look", "accent", "blue"), "reduceMotion": a.theme.calm } });
+    let look = json!({ "clock": { "hours24": a.store.bool("clock", "hours24", true) }, "look": { "theme": a.store.get("look", "theme"), "accent": a.store.get("look", "accent"), "customBase": a.store.get("look", "customBase"), "customInk": a.store.get("look", "customInk"), "corners": a.store.get("look", "corners"), "reduceMotion": a.theme.calm, "font": a.store.get("look", "font") }, "battery": a.store.data["battery"], "lock": { "message": a.store.get("lock", "message") } });
     let (paper, face) = (crate::wallpaper::path(a), format!("{}/.face", crate::sys::home()));
     std::thread::spawn(move || {
         let done = put(&dir, "settings.json", look.to_string().as_bytes())

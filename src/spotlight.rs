@@ -327,7 +327,7 @@ fn score(e: &Entry, q: &str) -> u32 {
 fn apps(a: &App, q: &str) -> Vec<Hit> {
     let q = q.to_lowercase();
     let own: Vec<Hit> = [
-        ("settings", "System Settings", "preferences-system", vec!["settings", "open", ""]),
+        ("settings", "Settings", "preferences-system", vec!["settings", "open", ""]),
         ("monitor", "Activity Monitor", "utilities-system-monitor", vec!["apps", "monitor"]),
         ("notes", "Notes", "accessories-text-editor", vec!["notes", "open"]),
     ].into_iter().filter(|c| c.1.to_lowercase().contains(&q)).map(|c| Hit { key: format!("core:{}", c.0), icon: c.2.into(), name: c.1.into(), sub: String::new(), tag: "Application", big: false, run: Do::Call(c.3) }).collect();

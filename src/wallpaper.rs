@@ -11,6 +11,29 @@ pub struct State {
     /// Per window: what it shows or is about to, and pictures waiting to be drawn
     shown: HashMap<u32, Want>,
     ready: HashMap<u32, Frame>,
+    /// Per output: how bright it is behind the bar, at the top and the bottom, from left to right
+    bright: HashMap<String, [[f32; COLUMNS]; 2]>,
+}
+const COLUMNS: usize = 16;
+/// Brightness behind the bar around `x`, of a screen `w` wide
+pub fn behind(a: &App, out: &str, x: f32, w: f32, bottom: bool) -> Option<f32> {
+    let i = ((x / w * COLUMNS as f32) as usize).min(COLUMNS - 1);
+    a.s.wallpaper.bright.get(out).map(|b| b[bottom as usize][i])
+}
+fn brightness(p: &Pixmap) -> [[f32; COLUMNS]; 2] {
+    let (w, h) = (p.width() as usize, p.height() as usize);
+    let rows = h.min(40);
+    [0, h - rows].map(|y0| std::array::from_fn(|i| {
+        let (mut sum, mut n) = (0., 0.);
+        for y in (y0..y0 + rows).step_by(4) {
+            for x in (i * w / COLUMNS..(i + 1) * w / COLUMNS).step_by(4) {
+                let c = &p.data()[(y * w + x) * 4..]; // BGRA
+                sum += Col(c[2] as f32, c[1] as f32, c[0] as f32, 255.).brightness() / 255.;
+                n += 1.;
+            }
+        }
+        if n > 0. { sum / n } else { 0. }
+    }))
 }
 #[derive(Clone, PartialEq, Debug)]
 struct Want {
@@ -37,6 +60,18 @@ pub fn outputs_changed(a: &mut App) {
     let wins: Vec<u32> = a.wins.iter().map(|w| w.id).collect();
     a.s.wallpaper.shown.retain(|k, _| wins.contains(k));
     a.s.wallpaper.ready.retain(|k, _| wins.contains(k));
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn columns() {
+        let mut p = Pixmap::new(160, 100).unwrap();
+        // White on the left half
+        p.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c.fill(if i % 160 < 80 { 255 } else { 0 }));
+        let b = brightness(&p);
+        assert!(b[0][0] > 0.99 && b[1][7] > 0.99 && b[0][8] < 0.01 && b[1][15] < 0.01);
+    }
 }
 /// The source for this theme, on screens without one of their own
 pub fn path(a: &App) -> String {
@@ -88,6 +123,10 @@ fn load_for(a: &mut App, id: u32, w: Want, from: Option<Want>) {
         // Something else may have been picked meanwhile.
         if a.s.wallpaper.shown.get(&id) == Some(&w) {
             let fade = Tween::new(0., 1., if old.is_some() { 350 } else { 0 }, Ease::Linear);
+            if let Some(out) = a.wins.iter().find(|w| w.id == id).map(|w| w.spec.output.clone()) {
+                a.s.wallpaper.bright.insert(out, brightness(&new));
+                a.redraw("bar");
+            }
             a.s.wallpaper.ready.insert(id, Frame { new, old, fade });
             a.redraw_win(id);
         }

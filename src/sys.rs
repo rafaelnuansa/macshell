@@ -1,6 +1,6 @@
 //! Session actions and small tools: sleep, restart, night shift, keep awake, colours
 use crate::{app::{App, output, run}, ipc::Answer};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[derive(Default)]
 pub struct State {
@@ -38,7 +38,7 @@ pub fn set_awake(a: &mut App, on: bool) {
     crate::osd::switch(a, "Keep Awake", on, "coffee", "coffee");
     a.redraw_all();
 }
-/// Warmer colours, by wlsunset; `display.nightTemperature` in the settings
+/// Warmer colours, by wlsunset, at the times and temperature of the settings
 pub fn set_night(a: &mut App, on: bool) {
     if let Some(mut c) = a.s.sys.night.take() {
         let _ = c.kill();
@@ -46,8 +46,18 @@ pub fn set_night(a: &mut App, on: bool) {
     }
     if on {
         let k = a.store.num("display", "nightTemperature", 4000.) as i64;
-        // Sunrise and sunset a minute apart: always at the low temperature
-        a.s.sys.night = std::process::Command::new("wlsunset").args(["-T", &(k + 1).to_string(), "-t", &k.to_string(), "-S", "00:00", "-s", "00:01"]).spawn().ok();
+        let time = |key: &str, or: f64| {
+            let m = a.store.num("display", key, or) as i64;
+            format!("{:02}:{:02}", m / 60, m % 60)
+        };
+        let place = a.store.get("weather", "place");
+        let (day, when) = match (a.store.str("display", "nightSchedule", "always"), &place["latitude"], &place["longitude"]) {
+            ("custom", ..) => (6500, ["-S".into(), time("nightTo", 420.), "-s".into(), time("nightFrom", 1320.)]),
+            ("sun", Value::Number(lat), Value::Number(lon)) => (6500, ["-l".into(), lat.to_string(), "-L".into(), lon.to_string()]),
+            // Sunrise and sunset a minute apart: always at the low temperature
+            _ => (k + 1, ["-S", "00:00", "-s", "00:01"].map(String::from)),
+        };
+        a.s.sys.night = std::process::Command::new("wlsunset").args(["-T", &day.to_string(), "-t", &k.to_string()]).args(when).spawn().ok();
     }
     if a.store.bool("display", "nightShift", false) != on {
         a.set("display", "nightShift", on.into());

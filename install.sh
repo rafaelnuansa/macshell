@@ -17,6 +17,10 @@ for f in desktop effects keys; do
     # Yours once it is there: a changed file is left alone.
     [ -e ~/.config/niri/macshell/$f.kdl ] || install -m 644 niri/$f.kdl ~/.config/niri/macshell/
 done
+# Settings and Notes used to float; that rule goes from files installed before.
+sed -zi 's/window-rule {\n    match app-id="^macshell\$"\n    open-floating true\n}\n//' ~/.config/niri/macshell/desktop.kdl
+# Mod+P opened the settings; now it chooses the display mode.
+sed -i 's/^\( *Mod+P .*title="\)Displays\(" { spawn "[^"]*"\) "settings" "open" "display"/\1Display Mode\2 "display" "project"/' ~/.config/niri/macshell/keys.kdl
 install -m 644 niri/macshell.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 echo "installed; start or update it with: systemctl --user restart macshell"

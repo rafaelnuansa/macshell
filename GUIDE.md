@@ -22,6 +22,8 @@ Goals, in order: works, looks and feels like macOS, light on RAM and CPU, short 
 - Settings: `app.store.bool/num/str(section, key, default)`, `app.set(section, key, value)`.
   Keep the section and key names of the QML version, so the user's settings carry over.
 - Keep the IPC commands (target, function, arguments) of the QML version exactly.
+- Everything in the bar is a plugin: `plugins::all` lists them, `plugins::place` moves them. Their
+  options go in `settings/shell.rs`, `options`. The Settings window takes the style of the theme (`ui.th.kit`).
 - Layer names: the QML version's namespaces, e.g. Spec name "notifications" = "macshell:notifications".
 - Icons: `ui.glyph(rect, "wifi", size, color)`, Material Symbols names, also `glyph_filled`. The
   font only holds glyphs named in the code: after using a new name run `assets/build-icons.sh`.

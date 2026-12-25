@@ -40,6 +40,9 @@ mod scratch;
 mod settings;
 mod shot;
 mod spotlight;
+mod skins;
+mod extras;
+mod stats;
 mod switcher;
 mod tray;
 mod weather;
@@ -81,6 +84,8 @@ pub struct State {
     pub settings: settings::State,
     pub shot: shot::State,
     pub spotlight: spotlight::State,
+    pub stats: stats::State,
+    pub extras: extras::State,
     pub switcher: switcher::State,
     pub tray: tray::State,
     pub wallpaper: wallpaper::State,
@@ -89,6 +94,7 @@ pub struct State {
 }
 
 fn start(a: &mut App) {
+    skins::apply_font(a);
     if a.greeter {
         return greeter::start(a);
     }
@@ -109,9 +115,11 @@ fn start(a: &mut App) {
     notify::start(a);
     tray::start(a);
     plugins::start(a);
+    stats::start(a);
     clip::start(a);
     weather::start(a);
     ai::start(a);
+    extras::update(a);
     lock::start(a);
     polkit::start(a);
     greeter::publish(a);
@@ -128,9 +136,17 @@ pub fn setting_changed(a: &mut App, section: &str) {
         }
         "bar" | "clock" => {
             bar::changed(a);
+            stats::update(a);
+            extras::update(a);
             greeter::publish(a);
         }
-        "lock" => lock::settings_changed(a),
+        "battery" => greeter::publish(a),
+        "stats" => stats::update(a),
+        "ai" => ai::changed(a),
+        "lock" => {
+            lock::settings_changed(a);
+            greeter::publish(a);
+        }
         "notifications" => notify::settings_changed(a),
         "dock" => dock::update(a),
         _ => {}
@@ -142,6 +158,7 @@ pub fn outputs_changed(a: &mut App) {
     if a.greeter {
         return greeter::outputs_changed(a);
     }
+    display::sync(a);
     wallpaper::outputs_changed(a);
     bar::outputs_changed(a);
     dock::update(a);

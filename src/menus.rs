@@ -32,11 +32,11 @@ fn kind(id: &str) -> Kind {
 
 /// The active window of this output's visible workspace. Unlike the keyboard focus it stays
 /// put while a menu has the keyboard.
-fn target(a: &App, out: &str) -> Option<niri::Window> {
+pub fn target(a: &App, out: &str) -> Option<niri::Window> {
     let id = a.s.niri.spaces.iter().find(|w| w.output == out && w.active)?.window?;
     a.s.niri.windows.iter().find(|w| w.id == id).cloned()
 }
-fn app_name(a: &mut App, w: &niri::Window) -> String {
+pub fn app_name(a: &mut App, w: &niri::Window) -> String {
     match w.app_id.as_str() {
         "macshell" => w.title.clone(),
         id => a.s.apps.lookup(id).map_or(id.to_string(), |e| e.name.clone()),
@@ -139,7 +139,7 @@ fn build(a: &mut App, out: &str, title: &str) -> Vec<Item> {
     let join = |parts: Vec<Vec<Item>>| parts.concat();
     let ff = kd == Kind::Firefox;
     match (title, kd) {
-        ("", Kind::Desktop) => vec![cmd("System Settings…", &["settings", "toggle"], ""), cmd("Change Wallpaper…", &["settings", "open", "wallpaper"], ""), line(), overview()],
+        ("", Kind::Desktop) => vec![cmd("Settings…", &["settings", "toggle"], ""), cmd("Change Wallpaper…", &["settings", "open", "wallpaper"], ""), line(), overview()],
         ("", _) => {
             let mut v = vec![];
             if let Some(e) = a.s.apps.lookup(&id) {
@@ -215,10 +215,11 @@ pub fn open_logo(a: &mut App, out: &str) {
     let user = std::env::var("USER").unwrap_or_default();
     let items = vec![
         ask("About This PC", "about"), line(),
-        cmd("System Settings…", &["settings", "toggle"], ""), cmd("Software Update…", &["apps", "update"], ""), item("Install Apps…", |a| a.niri_spawn(&["cachyos-pi"])), line(),
+        cmd("Settings…", &["settings", "toggle"], ""), cmd("Software Update…", &["apps", "update"], ""), item("Install Apps…", |a| a.niri_spawn(&["cachyos-pi"])), line(),
         cmd("Activity Monitor", &["apps", "monitor"], ""), ask("Force Quit…", "forcequit"), line(),
         item("Sleep", |a| sys::power(a, "suspend")), ask("Restart…", "restart"), ask("Shut Down…", "shutdown"), line(),
         cmd("Lock Screen", &["lock", "lock"], "Mod+Alt+L"), ask(&format!("Log Out {user}…"), "logout"),
     ];
-    menu::open(a, "logo", out, At::Below(8.), items);
+    let x = a.s.bar.logo.get(out).copied().unwrap_or(8.);
+    menu::open(a, "logo", out, At::Below(x), items);
 }

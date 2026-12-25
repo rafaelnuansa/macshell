@@ -22,6 +22,21 @@ impl Node {
     }
 }
 
+impl std::fmt::Display for Node {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let value = |v: &String| if v.parse::<f64>().is_ok() || v == "true" || v == "false" { v.clone() } else { quote(v) };
+        write!(f, "{}", self.name)?;
+        self.args.iter().try_for_each(|v| write!(f, " {}", value(v)))?;
+        self.props.iter().try_for_each(|(k, v)| write!(f, " {k}={}", value(v)))?;
+        if !self.kids.is_empty() {
+            writeln!(f, " {{")?;
+            self.kids.iter().try_for_each(|k| write!(f, "{k}"))?;
+            write!(f, "}}")?;
+        }
+        writeln!(f)
+    }
+}
+
 #[derive(PartialEq, Debug)]
 enum Tok {
     Word(String),
@@ -179,5 +194,6 @@ mod tests {
         assert_eq!((n[0].arg(), n[0].prop("b")), ("1", Some("x y")));
         assert_eq!(n[0].kid("d").unwrap().arg(), "^q\"r$");
         assert_eq!(super::last(&n, &["binds", "Mod+T", "spawn"]).unwrap().args, ["sh", "-c"]);
+        assert_eq!(super::parse(&n[0].to_string())[0], n[0]);
     }
 }

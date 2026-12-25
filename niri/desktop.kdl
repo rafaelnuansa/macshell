@@ -101,7 +101,3 @@ layer-rule {
     match namespace="^macshell:notifications$"
     block-out-from "screencast"
 }
-window-rule {
-    match app-id="^macshell$"
-    open-floating true
-}

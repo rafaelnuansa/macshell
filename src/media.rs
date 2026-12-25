@@ -46,6 +46,7 @@ pub fn start(a: &mut App) {
         if a.popup() == "controlCenter" {
             want_art(a);
         }
+        a.redraw("bar");
         a.redraw("controlCenter");
         a.redraw("lock");
     });

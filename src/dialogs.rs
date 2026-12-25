@@ -161,9 +161,9 @@ pub fn sheet(ui: &mut Ui, b: R) {
     let light = ui.th.light;
     ui.input_only(vec![b]);
     ui.c.shadow(b, 18., 24., 8., if light { 0.25 } else { 0.45 });
-    ui.c.rect(b, 18., Col::hex(if light { 0xf6f6f8 } else { 0x242427 }));
-    let e = ui.th.edge;
-    ui.c.border(b, 18., 1., e);
+    ui.c.rect(b, 18., ui.th.raised);
+    let (e, line) = (ui.th.edge, ui.th.line);
+    ui.c.border(b, 18., line, e);
 }
 const LIST: f32 = 200.;
 fn view(a: &mut App, ui: &mut Ui) {
@@ -231,7 +231,7 @@ fn view(a: &mut App, ui: &mut Ui) {
             if !ui.icon(ib, &icon, 1.) {
                 ui.icon(ib, "application-x-executable", 1.);
             }
-            let ink = if on { Col::WHITE } else { ui.th.ink };
+            let ink = if on { ui.th.on } else { ui.th.ink };
             ui.text(r(b.x + 40., b.y, b.w - 48., b.h), name, font(13.).color(ink), Al::Left);
             let id = id.clone();
             ui.press(b, move |a, _| a.s.dialogs.chosen = id.clone());
