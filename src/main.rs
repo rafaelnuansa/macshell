@@ -24,7 +24,9 @@ mod clip;
 mod control;
 mod dbus;
 mod dialogs;
+mod display;
 mod greeter;
+mod kdl;
 mod lock;
 mod login;
 mod media;
@@ -64,6 +66,7 @@ pub struct State {
     pub control: control::State,
     pub dbus: dbus::State,
     pub dialogs: dialogs::State,
+    pub display: display::State,
     pub greeter: greeter::State,
     pub lock: lock::State,
     pub login: login::State,
@@ -80,6 +83,7 @@ pub struct State {
     pub spotlight: spotlight::State,
     pub switcher: switcher::State,
     pub tray: tray::State,
+    pub wallpaper: wallpaper::State,
     pub weather: weather::State,
     pub winrules: winrules::State,
 }
@@ -92,6 +96,7 @@ fn start(a: &mut App) {
     niri::start(a);
     ipc::start(a);
     dbus::start(a);
+    wallpaper::start(a);
     bar::start(a);
     sys::start(a);
     audio::start(a);
@@ -111,6 +116,25 @@ fn start(a: &mut App) {
     polkit::start(a);
     greeter::publish(a);
     shot::start(a);
+    settings::start(a);
+}
+
+/// Something in this section of the settings changed.
+pub fn setting_changed(a: &mut App, section: &str) {
+    match section {
+        "look" => {
+            wallpaper::changed(a);
+            greeter::publish(a);
+        }
+        "bar" | "clock" => {
+            bar::changed(a);
+            greeter::publish(a);
+        }
+        "lock" => lock::settings_changed(a),
+        "notifications" => notify::settings_changed(a),
+        "dock" => dock::update(a),
+        _ => {}
+    }
 }
 
 /// Screens came or went; also runs once at the start.

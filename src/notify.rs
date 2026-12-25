@@ -167,15 +167,17 @@ impl Server {
             picture = raw(p);
         }
         let actions: Vec<(String, String)> = actions.chunks_exact(2).map(|c| (c[0].clone(), cut(&c[1], 60))).collect();
-        let wait = if expire_timeout > 0 { (expire_timeout as u64).clamp(3000, 20000) } else { 5000 };
+        let wait = if expire_timeout > 0 { (expire_timeout as u64).clamp(3000, 20000) } else { 0 };
         let (title, body) = (cut(&summary, 300), cut(&body, 3000));
         self.tx.send(move |a| {
             if a.s.notify.muted.is_some_and(|t| t > Instant::now()) && app_name.eq_ignore_ascii_case("niri") {
                 return;
             }
+            let wait = if wait > 0 { wait } else { (a.store.num("notifications", "seconds", 5.) * 1000.) as u64 };
+            let muted = a.s.apps.lookup(if entry.is_empty() { &app_name } else { &entry }).is_some_and(|e| a.store.get("notifications", "muted").as_array().is_some_and(|l| l.iter().any(|m| *m == *e.id)));
             let d = Data { id, app_name, entry, icon_name, title, body, urgency, actions, resident, wait, picture: picture.map(Rc::new), ..Data::default() };
             // With the center open they appear there.
-            let popup = !focus(a) && a.popup() != "notifications" || d.critical();
+            let popup = !muted && (!focus(a) && a.popup() != "notifications" || d.critical());
             show(a, d, popup, !transient);
         });
         id
@@ -273,16 +275,6 @@ pub fn set_focus(a: &mut App, on: bool) {
 /// niri announces window captures; the screenshot thumbnail already does.
 pub fn mute_niri(a: &mut App) {
     a.s.notify.muted = Some(Instant::now() + Duration::from_secs(5));
-}
-/// A message of the shell itself. `icon`: icon name or "material:name"
-pub fn toast(a: &mut App, app: &str, title: &str, body: &str, icon: &str) {
-    // The same message again takes the place of the last one.
-    let old = a.s.notify.notes.iter().find(|n| !n.kept && n.data.id == 0 && n.data.title == title).map(|n| n.data.uid);
-    let uid = old.unwrap_or(0);
-    show(a, Data { uid, app_name: app.into(), icon_name: icon.into(), title: cut(title, 300), body: escape(&cut(body, 3000)), urgency: 1, wait: 3000, ..Data::default() }, true, false);
-}
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;")
 }
 fn resolve(a: &mut App, d: &mut Data) {
     let name = if d.entry.is_empty() { &d.app_name } else { &d.entry };
@@ -405,6 +397,17 @@ fn invoke(a: &mut App, uid: u64, key: &str) {
         finish(a, uid, DISMISSED, true);
     }
 }
+fn anchor(a: &App) -> Anchor {
+    Anchor::TOP | match a.store.str("notifications", "position", "right") {
+        "left" => Anchor::LEFT,
+        "center" => Anchor::empty(),
+        _ => Anchor::RIGHT,
+    }
+}
+pub fn settings_changed(a: &mut App) {
+    let (at, win) = (anchor(a), a.s.notify.win);
+    a.place(win, |s| s.anchor = at);
+}
 /// Opens or updates the banners, and saves the history soon.
 fn changed(a: &mut App) {
     let layer = match a.s.notify.notes.iter().filter(|n| n.popup).map(|n| n.data.critical()).max() {
@@ -417,7 +420,7 @@ fn changed(a: &mut App) {
         if !a.is_open(win) {
             a.s.notify.cards.clear();
             a.s.notify.hover = None;
-            a.s.notify.win = a.open(Spec { layer, anchor: Anchor::TOP | Anchor::RIGHT, zone: 0, size: (W as u32, 1), ..Spec::layer("notifications", "", view) });
+            a.s.notify.win = a.open(Spec { layer, anchor: anchor(a), zone: 0, size: (W as u32, 1), ..Spec::layer("notifications", "", view) });
         } else if a.wins.iter().any(|w| w.id == win && w.spec.layer != layer) {
             a.place(win, |s| s.layer = layer);
         }
@@ -733,7 +736,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     }
     a.s.notify.cards = cards;
     ui.input_only(boxes);
-    let max = a.out(&ui.out).h as f32 - crate::bar::HEIGHT;
+    let max = a.out(&ui.out).h as f32 - crate::bar::height();
     let h = (bottom + 8.).min(max);
     // Shrinks only when all is still, or every frame would need a new buffer.
     ui.resize(W, if ui.again { h.max(ui.h) } else { h });

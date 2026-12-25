@@ -55,9 +55,10 @@ pub fn set_night(a: &mut App, on: bool) {
 }
 pub fn set_light(a: &mut App, light: bool) {
     a.set("look", "light", light.into());
+    let icons = a.store.str("look", "icons", if light { crate::icons::LIGHT } else { crate::icons::DARK }).to_string();
     // GTK, Electron and browsers follow these through the settings portal.
     run(&["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", if light { "prefer-light" } else { "prefer-dark" }]);
-    run(&["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", if light { crate::icons::LIGHT } else { crate::icons::DARK }]);
+    run(&["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", &icons]);
 }
 pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
     match args {

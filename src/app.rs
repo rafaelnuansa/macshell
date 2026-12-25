@@ -35,6 +35,7 @@ use smithay_client_toolkit::{
     },
     shm::{Shm, ShmHandler, raw::RawPool},
 };
+pub use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 use std::time::{Duration, Instant};
 
 pub type Job = Box<dyn FnOnce(&mut App) + Send>;
@@ -313,7 +314,7 @@ impl App {
             w.dirty = true;
         }
     }
-    /// Not the wallpaper: it would be decoded again, and black until then.
+    /// All but the wallpaper, which reads its picture again for each frame
     pub fn redraw_all(&mut self) {
         self.wins.iter_mut().filter(|w| w.spec.solid.is_none() && w.spec.name != "wallpaper").for_each(|w| w.dirty = true);
     }
@@ -343,6 +344,16 @@ impl App {
             w.move_(&seat, serial);
         }
         if let Some(w) = self.win(id) {
+            (w.down, w.grabbed) = (None, None);
+        }
+    }
+    /// Resizes a normal window along with the pointer; call it from a press.
+    pub fn resize_window(&mut self, id: u32, edge: ResizeEdge) {
+        let (serial, seat) = (self.wl.serial, self.wl.seat.clone());
+        if let (Some(w), Some(seat)) = (self.win(id), seat) {
+            if let Role::Window(x) = &w.role {
+                x.resize(&seat, serial, edge);
+            }
             (w.down, w.grabbed) = (None, None);
         }
     }
@@ -445,14 +456,7 @@ impl App {
         if section == "look" {
             self.theme = theme(&self.store);
         }
-        if (section, key) == ("look", "wallpaper") {
-            self.redraw("wallpaper");
-        }
-        match section {
-            "lock" => crate::lock::settings_changed(self),
-            "look" | "clock" => crate::greeter::publish(self),
-            _ => {}
-        }
+        crate::setting_changed(self, section);
         self.redraw_all();
         if self.saving.is_none() {
             self.saving = Some(self.after(300, |a| {
@@ -749,7 +753,10 @@ fn rounded(c: &CompositorState, boxes: &[(R, f32)]) -> Option<Region> {
 }
 
 pub fn theme(s: &Store) -> Theme {
-    Theme::new(s.bool("look", "light", false), s.bool("look", "reduceMotion", false), s.str("look", "accent", "blue"))
+    let mut t = Theme::new(s.bool("look", "light", false), s.bool("look", "reduceMotion", false), s.str("look", "accent", "blue"));
+    // 25 is the look it is designed for, 0 is opaque
+    t.glass.3 = (1. - (1. - t.glass.3) * s.num("look", "transparency", 25.) as f32 / 25.).clamp(0.05, 1.);
+    t
 }
 
 /// Connects and runs until `app.exit`. `start` runs once, when the outputs are known.

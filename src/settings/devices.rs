@@ -1,0 +1,342 @@
+//! Pages about hardware: Wi-Fi, Bluetooth, network, sound, battery, displays
+use super::Page;
+use crate::{app::{App, output}, audio, battery::{self, Look, Sample}, bright, display, gfx::*, net, sys, ui::*};
+use serde_json::{Value, json};
+use std::rc::Rc;
+
+pub fn wifi(p: &mut Page) {
+    let s = &p.a.s.net;
+    let (on, ssid, error, joining, scanning, list) = (s.wifi_on, s.ssid.clone(), s.error.clone(), s.joining.clone(), s.scanning, s.networks.clone());
+    p.group("");
+    p.switch_by("Wi-Fi", on, net::set_wifi).icon("wifi", Col::hex(0x0a84ff));
+    if !error.is_empty() {
+        p.foot(error);
+    }
+    if !on {
+        return;
+    }
+    if !ssid.is_empty() {
+        let (known, n) = (list.iter().any(|w| w.ssid == ssid && w.known), ssid.clone());
+        let mut l: Vec<(&str, bool, super::Do<()>)> = vec![("Disconnect", false, Rc::new(|a, _| net::leave(a)))];
+        if known {
+            l.insert(0, ("Forget…", false, Rc::new(move |a, _| net::forget(a, &n))));
+        }
+        p.group("");
+        p.buttons(ssid.clone(), l).note("Connected").icon("wifi", Col::hex(0x30d158));
+    }
+    p.group("Networks");
+    for w in list.iter().filter(|w| w.ssid != ssid) {
+        let (id, bars) = (w.ssid.clone(), match w.signal { 67.. => "Strong", 34.. => "Medium", _ => "Weak" });
+        let about = format!("{bars} signal{}{}", if w.secure { ", secured" } else { "" }, if w.known { ", saved" } else { "" });
+        if joining == w.ssid {
+            p.text(&w.ssid, "Connecting…").note(about);
+        } else if w.secure && !w.known {
+            p.field(&w.ssid, "", "Password", move |a, t| net::join(a, &id, Some(&t))).secret().note(about);
+        } else {
+            let f = id.clone();
+            let mut l: Vec<(&str, bool, super::Do<()>)> = vec![("Connect", false, Rc::new(move |a, _| net::join(a, &id, None)))];
+            if w.known {
+                l.insert(0, ("Forget", false, Rc::new(move |a, _| net::forget(a, &f))));
+            }
+            p.buttons(&w.ssid, l).note(about);
+        }
+    }
+    p.button(if scanning { "Looking for networks…" } else { "Other networks" }, "Scan", net::scan);
+}
+
+pub fn bluetooth(p: &mut Page) {
+    let s = &p.a.s.net;
+    let (present, on, looking, list) = (s.bt_present, s.bt_on, s.discovering, s.devices.clone());
+    p.group("");
+    if !present {
+        p.text("Bluetooth", "No adapter found");
+        return;
+    }
+    p.switch_by("Bluetooth", on, net::set_bt).icon("bluetooth", Col::hex(0x0a84ff));
+    if !on {
+        return;
+    }
+    for (paired, title) in [(true, "My Devices"), (false, "Nearby Devices")] {
+        p.group(title);
+        for d in list.iter().filter(|d| d.paired == paired) {
+            let (id, f, con) = (d.address.clone(), d.address.clone(), d.connected);
+            let mut l: Vec<(&str, bool, super::Do<()>)> = vec![(if con { "Disconnect" } else if paired { "Connect" } else { "Pair" }, false, Rc::new(move |a, _| net::bt_connect(a, &id, !con)))];
+            if paired {
+                l.insert(0, ("Forget", false, Rc::new(move |a, _| net::bt_forget(a, &f))));
+            }
+            let icon = match d.icon.as_str() { i if i.contains("head") => "headphones", i if i.contains("audio") => "speaker", i if i.contains("mouse") => "mouse", i if i.contains("keyboard") => "keyboard", i if i.contains("gam") => "sports_esports", _ => "bluetooth" };
+            let state = if con { "Connected" } else { "Not connected" };
+            let note = d.battery.map_or(state.to_string(), |b| format!("{state}, {b}% battery"));
+            p.buttons(if d.name.is_empty() { &d.address } else { &d.name }, l).note(if paired { note } else { String::new() }).icon(icon, Col::hex(0x8e8e93));
+        }
+        if !paired && looking {
+            p.foot("Looking for devices. Make sure yours is in pairing mode.");
+        }
+    }
+}
+
+/// Connections as `ip` tells them, while the page is open
+pub fn load_network(a: &mut App, on: bool) {
+    if !on {
+        return;
+    }
+    a.bg(|| {
+        let ask = |l: &[&str]| serde_json::from_str::<Value>(&output(l).0).unwrap_or_default();
+        let (links, routes) = (ask(&["ip", "-j", "addr"]), ask(&["ip", "-j", "route"]));
+        let dns: Vec<String> = ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"].iter().find_map(|f| std::fs::read_to_string(f).ok()).unwrap_or_default().lines().filter_map(|l| l.strip_prefix("nameserver ").map(|s| s.trim().to_string())).collect();
+        let mut v = vec![];
+        for l in links.as_array().into_iter().flatten().filter(|l| l["link_type"] != "loopback") {
+            let dev = l["ifname"].as_str().unwrap_or("").to_string();
+            let sys = format!("/sys/class/net/{dev}");
+            let kind = if std::path::Path::new(&format!("{sys}/wireless")).exists() { "Wi-Fi" } else if std::path::Path::new(&format!("{sys}/device")).exists() { "Ethernet" } else { "Virtual" };
+            let up = l["operstate"] == "UP" || (kind == "Virtual" && l["operstate"] == "UNKNOWN");
+            if kind == "Virtual" && !up {
+                continue;
+            }
+            let addr = |f: &str| l["addr_info"].as_array().into_iter().flatten().filter(|a| a["family"] == f && a["scope"] == "global").filter_map(|a| a["local"].as_str()).next().unwrap_or("").to_string();
+            let router = routes.as_array().into_iter().flatten().find(|r| r["dst"] == "default" && r["dev"] == dev.as_str()).and_then(|r| r["gateway"].as_str()).unwrap_or("").to_string();
+            let rows = [("IP address", addr("inet")), ("IPv6 address", addr("inet6")), ("Router", router.clone()), ("DNS servers", if router.is_empty() { String::new() } else { dns.join(", ") }), ("Hardware address", l["address"].as_str().unwrap_or("").into())];
+            v.push((format!("{kind} ({dev})"), up, rows.into_iter().filter(|r| !r.1.is_empty()).map(|r| (r.0.to_string(), r.1)).collect()));
+        }
+        v.sort_by_key(|n: &(String, bool, Vec<(String, String)>)| (!n.1, n.0.starts_with("Virtual")));
+        v
+    }, |a, v| {
+        a.s.settings.data.net = v;
+        a.redraw("settings");
+    });
+}
+pub fn network(p: &mut Page) {
+    for (name, up, rows) in p.a.s.settings.data.net.clone() {
+        p.group("");
+        let wired = name.starts_with("Ethernet");
+        p.text(&name, if up { "Connected" } else { "Not connected" }).icon(if wired { "lan" } else if name.starts_with("Wi-Fi") { "wifi" } else { "language" }, Col::hex(if up { 0x30d158 } else { 0x8e8e93 }));
+        if up {
+            for (k, v) in rows {
+                p.text(k, v);
+            }
+        }
+    }
+    p.group("");
+    p.link("Wi-Fi networks", "", |a| super::go(a, "wifi"));
+    if crate::apps::on_path("nm-connection-editor") {
+        p.button("Proxies, VPN and fixed addresses", "Advanced…", |a| a.niri_spawn(&["nm-connection-editor"]));
+    }
+}
+
+pub fn sound(p: &mut Page) {
+    let s = &p.a.s.audio;
+    let (vol, muted, mic, mic_muted, outs, ins) = (s.volume, s.muted, s.mic, s.mic_muted, s.outputs.clone(), s.inputs.clone());
+    let names = |l: &[audio::Device]| l.iter().map(|d| d.label.clone()).collect::<Vec<_>>();
+    p.group("Output");
+    p.slide_by("Output volume", vol * 100., (0., 100., 1.), "%", |a, v| audio::set_volume(a, v / 100., false));
+    p.switch_by("Mute", muted, |a, on| audio::set_mute(a, on, false));
+    if !outs.is_empty() {
+        let l = outs.clone();
+        p.choice_by("Output device", names(&outs), outs.iter().position(|d| d.current), move |a, i| audio::choose_output(a, &l[i].name)).words("speaker headphones");
+    }
+    p.group("Input");
+    p.slide_by("Input volume", mic * 100., (0., 100., 1.), "%", |a, v| audio::set_mic(a, v / 100.)).words("microphone");
+    p.switch_by("Mute microphone", mic_muted, |a, on| audio::set_mic_mute(a, on, false));
+    if !ins.is_empty() {
+        let l = ins.clone();
+        p.choice_by("Input device", names(&ins), ins.iter().position(|d| d.current), move |a, i| audio::choose_input(a, &l[i].name)).words("microphone");
+    }
+}
+
+const SAMPLES: [Sample; 6] = [
+    Sample { level: 100, charging: false, plugged: false, saver: false },
+    Sample { level: 80, charging: false, plugged: false, saver: false },
+    Sample { level: 57, charging: true, plugged: true, saver: false },
+    Sample { level: 35, charging: false, plugged: false, saver: false },
+    Sample { level: 48, charging: false, plugged: false, saver: true },
+    Sample { level: 14, charging: false, plugged: false, saver: false },
+];
+/// A piece of menu bar to show things on
+fn strip(ui: &mut Ui, b: R, radius: f32) {
+    let c = if ui.th.light { Col::hex(0xdfe3ea) } else { Col::hex(0x24282f) };
+    ui.c.rect(b, radius, c);
+    let e = ui.th.ink.a(0.1);
+    ui.c.border(b, radius, 1., e);
+}
+pub fn battery(p: &mut Page) {
+    let s = p.a.s.battery.clone();
+    let look = Look::of(p.a);
+    p.group("");
+    let e = battery::estimate(&s);
+    p.text("Charge", format!("{}%", s.level)).note(if e.is_empty() { if s.plugged { "Power adapter".into() } else { "On battery".into() } } else { e }).icon("battery_full", Col::hex(0x30d158));
+    if let Some(h) = s.health {
+        p.text("Battery health", format!("{h}% of its capacity when new")).note(s.cycles.map_or(String::new(), |c| format!("{c} charge cycles")));
+    }
+    if !s.profiles.is_empty() {
+        let l: Vec<(&str, &str)> = battery::MODES.iter().filter(|m| s.profiles.iter().any(|p| p == m.0)).copied().collect();
+        let ids: Vec<&'static str> = l.iter().map(|m| m.0).collect();
+        p.choice_by("Power mode", l.iter().map(|m| m.1.to_string()).collect(), l.iter().position(|m| m.0 == s.profile), move |a, i| battery::set_profile(a, ids[i])).words("performance saver");
+    }
+    if let Some(limit) = s.limit {
+        let (on, n) = (p.a.store.bool("battery", "limitOn", false), battery::wanted(p.a));
+        p.group("Charging");
+        p.switch_by("Limit charging", on, move |a, on| battery::set_limit(a, on, n)).words("threshold maximum").note("Stopping before 100% keeps the battery healthy for longer");
+        p.slide_by("Stop at", n as f32, (50., 100., 5.), "%", |a, v| battery::set_limit(a, true, v as u8)).late().off(!on);
+        if on {
+            p.switch_by("Charge to full once", s.once, battery::charge_full).note("Until it is full or unplugged");
+            if !s.once && limit != n {
+                p.foot(format!("The computer rounds this to {limit}%."));
+            }
+        }
+    }
+    p.group("In the Menu Bar");
+    let l = look.clone();
+    p.custom("Preview", |_, _| 62., move |_, ui, b| {
+        let s = b.inset(10.);
+        strip(ui, s, 8.);
+        let ws: Vec<f32> = SAMPLES.iter().map(|x| battery::width(ui, &l, x)).collect();
+        let gap = ((s.w - ws.iter().sum::<f32>()) / (ws.len() + 1) as f32).max(4.);
+        let mut x = s.x + gap;
+        for (k, w) in SAMPLES.iter().zip(ws) {
+            battery::draw(ui, &l, k, x, s.cy());
+            x += w + gap;
+        }
+    });
+    let at = battery::STYLES.iter().position(|s| s.id == look.style);
+    p.tiles("Battery style", battery::STYLES.iter().map(|s| s.name.to_string()).collect(), at, (96., 44.), |a, ui, b, i| {
+        strip(ui, b, 9.);
+        let st = &battery::STYLES[i];
+        let l = Look { style: st.id.into(), percent: st.percent.into(), color: st.color.into(), scale: 1. };
+        let s = Sample { level: 80, ..Sample::of(&a.s.battery) };
+        let s = Sample { charging: false, plugged: false, saver: false, ..s };
+        let w = battery::width(ui, &l, &s);
+        battery::draw(ui, &l, &s, b.cx() - w / 2., b.cy());
+    }, |a, i| battery::choose(a, &battery::STYLES[i])).words("icon pill ring");
+    let holds = at.is_some_and(|i| battery::STYLES[i].holds);
+    let mut place = vec![("inside", "Inside"), ("beside", "Beside"), ("hidden", "Hidden")];
+    if !holds {
+        place.remove(0);
+    }
+    if look.style != "text" {
+        let shown = if !holds && look.percent == "inside" { "beside" } else { &look.percent };
+        let (now, ids) = (place.iter().position(|o| o.0 == shown), place.iter().map(|o| o.0).collect::<Vec<_>>());
+        p.choice_by("Percentage", place.iter().map(|o| o.1.to_string()).collect(), now, move |a, i| a.set("battery", "percent", ids[i].into()));
+    }
+    p.choice("Battery colour", "battery.color", &look.color, &battery::COLORS).words("color");
+    p.choice("Battery size", "battery.size", "medium", &[("small", "Small"), ("medium", "Medium"), ("large", "Large")]);
+    p.foot("At 20% and below it turns red, whatever the colour.");
+}
+
+pub fn displays(p: &mut Page) {
+    if display::on_trial(p.a) {
+        let n = p.a.s.display.seconds;
+        p.group("");
+        p.buttons("Keep these display settings?", vec![("Revert", false, Rc::new(|a, _| display::revert(a))), ("Keep", true, Rc::new(|a, _| display::keep(a)))]).note(format!("Going back in {n} seconds"));
+    }
+    let list = p.a.s.display.list.clone();
+    let active: Vec<Value> = list.iter().filter(|o| display::on(o)).cloned().collect();
+    if active.len() > 1 {
+        p.group("Arrangement");
+        p.custom("Arrange displays", |_, _| 190., arrangement);
+        p.foot("Drag a display to where it stands.");
+    }
+    p.group("");
+    if p.a.s.bright.present {
+        p.slide_by("Brightness", p.a.s.bright.level * 100., (1., 100., 1.), "%", |a, v| bright::set(a, v / 100., false));
+    }
+    p.switch_by("Night Shift", p.a.s.sys.night.is_some(), sys::set_night).note("Warmer colours, easier on the eyes at night").words("blue light warm");
+    p.slide("Colour temperature", "display.nightTemperature", 4000., (2500., 6000., 100.), " K").late().words("color warm").note("Lower is warmer").then(|a| {
+        if a.s.sys.night.is_some() {
+            sys::set_night(a, true);
+        }
+    });
+    for o in list.iter() {
+        one_display(p, o, list.len(), &active);
+    }
+}
+fn one_display(p: &mut Page, o: &Value, count: usize, active: &[Value]) {
+    let (name, on) = (display::name(o).to_string(), display::on(o));
+    p.group(&display::label(o));
+    if count > 1 {
+        let (n, all) = (name.clone(), o.clone());
+        p.switch_by("Use this display", on, move |a, on| if on { display::turn_on(a, &all) } else { display::change(a, &n, json!({ "off": true })) }).note(&name);
+    }
+    if !on {
+        return;
+    }
+    let modes: Vec<Value> = o["modes"].as_array().cloned().unwrap_or_default();
+    let size = |m: &Value| format!("{} × {}", m["width"], m["height"]);
+    let now = display::mode(o).clone();
+    let mut sizes: Vec<Value> = vec![];
+    for m in &modes {
+        if !sizes.iter().any(|s| size(s) == size(m)) {
+            sizes.push(m.clone());
+        }
+    }
+    let set = |n: &str, key: &'static str, l: Vec<Value>| {
+        let n = n.to_string();
+        move |a: &mut App, i: usize| display::change(a, &n, json!({ key: l[i] }))
+    };
+    let ids = |l: &[Value]| l.iter().map(|m| json!(display::mode_name(m))).collect::<Vec<_>>();
+    p.choice_by("Resolution", sizes.iter().map(size).collect(), sizes.iter().position(|m| size(m) == size(&now)), set(&name, "mode", ids(&sizes))).note(if count > 1 { "" } else { &name });
+    let mut rates: Vec<Value> = modes.into_iter().filter(|m| size(m) == size(&now)).collect();
+    rates.dedup_by_key(|m| m["refresh_rate"].clone());
+    if rates.len() > 1 {
+        let hz = |m: &Value| format!("{} Hz", (m["refresh_rate"].as_f64().unwrap_or(0.) / 10.).round() / 100.);
+        p.choice_by("Refresh rate", rates.iter().map(hz).collect(), rates.iter().position(|m| m["refresh_rate"] == now["refresh_rate"]), set(&name, "mode", ids(&rates)));
+    }
+    let scales = [1., 1.1, 1.25, 1.5, 1.75, 2.];
+    let scale = o["logical"]["scale"].as_f64().unwrap_or(1.);
+    p.choice_by("Scale", scales.iter().map(|s| format!("{}%", (s * 100f64).round())).collect(), scales.iter().position(|s| (s - scale).abs() < 0.01), set(&name, "scale", scales.iter().map(|s| json!(s)).collect()));
+    let turns = ["normal", "90", "180", "270"];
+    p.choice_by("Rotation", ["Standard", "90°", "180°", "270°"].map(String::from).to_vec(), turns.iter().position(|t| *t == display::turn(o)), set(&name, "transform", turns.iter().map(|t| json!(t)).collect()));
+    if o["vrr_supported"] == true {
+        let n = name.clone();
+        p.switch_by("Variable refresh rate", o["vrr_enabled"] == true, move |a, on| display::change(a, &n, json!({ "vrr": on })));
+    }
+    if active.len() == 2 && !display::built_in(o) {
+        let other = active.iter().find(|x| display::name(x) != name).map(display::place).unwrap_or_default();
+        let me = display::place(o);
+        let sides = ["left", "right", "above", "below"];
+        let at = if me.0 + me.2 <= other.0 { 0 } else if me.0 >= other.0 + other.2 { 1 } else if me.1 < other.1 { 2 } else { 3 };
+        let n = name.clone();
+        p.choice_by("Position", ["Left", "Right", "Above", "Below"].map(String::from).to_vec(), Some(at), move |a, i| display::put(a, &n, sides[i]));
+        let (n, m) = (name.clone(), display::mirrored(p.a, &name));
+        p.switch_by("Mirror the other display", m, move |a, on| display::mirror(a, &n, on));
+    }
+}
+/// The screens as they stand; dragging one puts it on the nearest side of the other
+fn arrangement(a: &mut App, ui: &mut Ui, b: R) {
+    let l: Vec<Value> = a.s.display.list.iter().filter(|o| display::on(o)).cloned().collect();
+    let ps: Vec<(i64, i64, i64, i64)> = l.iter().map(display::place).collect();
+    let (x0, y0) = (ps.iter().map(|p| p.0).min().unwrap_or(0) as f32, ps.iter().map(|p| p.1).min().unwrap_or(0) as f32);
+    let (x1, y1) = (ps.iter().map(|p| p.0 + p.2).max().unwrap_or(1) as f32, ps.iter().map(|p| p.1 + p.3).max().unwrap_or(1) as f32);
+    let k = ((b.w - 60.) / (x1 - x0)).min((b.h - 40.) / (y1 - y0));
+    let (ox, oy) = (b.cx() - (x1 - x0) * k / 2., b.cy() - (y1 - y0) * k / 2.);
+    let held = a.s.settings.data.moving.clone();
+    for (o, p) in l.iter().zip(&ps) {
+        let name = display::name(o).to_string();
+        let home = r(ox + (p.0 as f32 - x0) * k, oy + (p.1 as f32 - y0) * k, p.2 as f32 * k, p.3 as f32 * k).inset(1.5);
+        let mut m = home;
+        if let Some((_, dx, dy, ..)) = held.as_ref().filter(|h| h.0 == name) {
+            (m.x, m.y) = (m.x + dx, m.y + dy);
+        }
+        let c = ui.th.primary;
+        ui.c.rect(m, 6., c.a(if held.as_ref().is_some_and(|h| h.0 == name) { 0.75 } else { 0.5 }));
+        ui.c.border(m, 6., 1.5, c);
+        ui.text(m, &display::label(o), font(12.).medium().color(Col::WHITE), Al::Center);
+        let other = l.iter().zip(&ps).find(|x| display::name(x.0) != name).map(|x| r(ox + (x.1.0 as f32 - x0) * k, oy + (x.1.1 as f32 - y0) * k, x.1.2 as f32 * k, x.1.3 as f32 * k));
+        ui.on(home, move |a, e| {
+            let moving = &mut a.s.settings.data.moving;
+            match e.what {
+                What::Press(1) => *moving = Some((name.clone(), 0., 0., e.x, e.y)),
+                What::Drag => if let Some(m) = moving { (m.1, m.2) = (e.x - m.3, e.y - m.4) },
+                What::Release(1, _) => if let (Some(m), Some(o)) = (moving.take(), other) {
+                    if m.1.abs() + m.2.abs() > 12. {
+                        // Which side of the other one it was dropped on
+                        let (dx, dy) = ((home.cx() + m.1 - o.cx()) / (home.w + o.w), (home.cy() + m.2 - o.cy()) / (home.h + o.h));
+                        let side = if dx.abs() > dy.abs() { if dx < 0. { "left" } else { "right" } } else if dy < 0. { "above" } else { "below" };
+                        display::put(a, &name, side);
+                    }
+                },
+                _ => return,
+            }
+            a.redraw("settings");
+        });
+    }
+}

@@ -12,6 +12,9 @@ pub struct Item {
     pub line: bool, // a separator
     /// Runs without closing the menu, e.g. to open a submenu
     pub stay: bool,
+    /// Of the label, where it isn't the usual one
+    pub color: Option<Col>,
+    pub size: f32,
     pub run: Option<Rc<dyn Fn(&mut App)>>,
 }
 pub fn item(label: impl Into<String>, f: impl Fn(&mut App) + 'static) -> Item {
@@ -27,6 +30,9 @@ pub fn line() -> Item {
 impl Item {
     pub fn hint(self, h: impl Into<String>) -> Item {
         Item { hint: h.into(), ..self }
+    }
+    fn font(&self) -> Font {
+        font(if self.size > 0. { self.size } else { 13. })
     }
     pub fn check(self, on: bool) -> Item {
         Item { checked: on, ..self }
@@ -118,7 +124,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     let mut widest = 0f32;
     for i in items.iter().filter(|i| !i.line) {
         let hint = if i.hint.is_empty() { 0. } else { ui.width(&i.hint, font(12.)) + 36. };
-        widest = widest.max(left + ui.width(&i.label, font(13.)) + hint + 14.);
+        widest = widest.max(left + ui.width(&i.label, i.font()) + hint + 14.);
     }
     let w = (widest + 12.).clamp(210., 380.);
     let h = items.iter().map(|i| if i.line { 11. } else { 26. }).sum::<f32>() + 12.;
@@ -126,7 +132,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     let o = a.out(&ui.out);
     if let Some(at) = a.s.menu.at {
         let (x, top, bottom) = match at {
-            At::Below(x) => (x, crate::bar::HEIGHT + 4. - PAD, 0.),
+            At::Below(x) => (x, crate::bar::height() + 4. - PAD, 0.),
             At::Above(c, b) => (c - w / 2., 0., b - PAD),
         };
         let x = x.min(o.w as f32 - w - 4.).max(4.) - PAD;
@@ -154,7 +160,7 @@ fn view(a: &mut App, ui: &mut Ui) {
         });
         ui.click(row, move |a| choose(a, n));
         let sel = a.s.menu.current == Some(n) && !i.disabled;
-        let ink = if sel { Col::WHITE } else if i.disabled { ui.th.ink.a(0.4) } else { ui.th.ink };
+        let ink = if sel { Col::WHITE } else if i.disabled { ui.th.ink.a(0.4) } else { i.color.unwrap_or(ui.th.ink) };
         if sel {
             ui.c.rect(row, 7., ui.th.primary);
         }
@@ -163,7 +169,7 @@ fn view(a: &mut App, ui: &mut Ui) {
         }
         let hint = if i.hint.is_empty() { 0. } else { ui.width(&i.hint, font(12.)) };
         let room = row.w - left - 10. - if hint > 0. { hint + 16. } else { 0. };
-        ui.text(r(row.x + left, row.y, room, 26.), &i.label, font(13.).color(ink), Al::Left);
+        ui.text(r(row.x + left, row.y, room, 26.), &i.label, i.font().color(ink), Al::Left);
         if hint > 0. {
             ui.text(r(row.right() - 10. - hint - 2., row.y, hint + 2., 26.), &i.hint, font(12.).color(if sel { ink } else { ui.th.ink.a(0.5) }), Al::Right);
         }

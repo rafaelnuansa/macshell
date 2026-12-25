@@ -364,7 +364,7 @@ impl Input {
             while i < n && chars[i] != ' ' { i += 1 }
             i
         };
-        let mut go = |s: &mut Input, to: usize| {
+        let go = |s: &mut Input, to: usize| {
             if k.shift { s.from.get_or_insert(s.at); } else { s.from = None }
             s.at = to;
             if s.from == Some(to) { s.from = None }
