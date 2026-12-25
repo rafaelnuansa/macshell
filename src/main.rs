@@ -141,6 +141,8 @@ pub fn window_closing(a: &mut App, name: &str) {
 }
 
 fn main() {
+    // Hands big buffers (pictures) back when freed; glibc would come to keep some per thread.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 10) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     match a.as_slice() {
