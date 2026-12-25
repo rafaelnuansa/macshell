@@ -17,6 +17,7 @@ pub fn icon_size(a: &App) -> f32 {
 pub struct State {
     pub clock: String,
     timer: Option<RegistrationToken>,
+    minute: i64,
     /// Where the titles of the app's menus are, per output
     pub titles: std::collections::HashMap<String, Vec<f32>>,
 }
@@ -61,7 +62,8 @@ fn tick(a: &mut App) {
         a.s.bar.clock = now;
         a.redraw("bar");
     }
-    if !seconds || time("%S", None) == "00" {
+    let minute = crate::wallpaper::unix_now() / 60;
+    if minute != std::mem::replace(&mut a.s.bar.minute, minute) {
         a.redraw("lock");
         crate::settings::minute(a);
     }

@@ -104,7 +104,9 @@ pub fn niri_changed(a: &mut App, before: &[niri::Window]) {
         let l = a.s.niri.windows.clone();
         a.s.dock.keys = l.iter().map(|w| (w.id, key_of(a, w))).collect();
         let n: Vec<String> = a.s.dock.launching.iter().filter(|(k, v)| windows(a, k).len() > v.0).map(|k| k.0.clone()).collect();
-        n.iter().for_each(|k| drop(a.s.dock.launching.remove(k)));
+        for k in n {
+            a.s.dock.launching.remove(&k);
+        }
     }
     update(a);
 }

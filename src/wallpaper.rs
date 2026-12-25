@@ -183,6 +183,8 @@ pub fn next(a: &mut App) {
     a.set("look", "rotatedAt", unix_now().into());
     let now = PathBuf::from(path(a));
     let dir = match a.store.str("look", "rotateFolder", "") {
+        // A solid colour has no folder.
+        "" if !now.is_absolute() => a.store.str("look", "wallpaperFolder", &format!("{}/Pictures/Wallpapers", crate::sys::home())).into(),
         "" => now.parent().map(PathBuf::from).unwrap_or_default(),
         d => d.into(),
     };

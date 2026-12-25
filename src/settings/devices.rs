@@ -83,7 +83,7 @@ pub fn load_network(a: &mut App, on: bool) {
     a.bg(|| {
         let ask = |l: &[&str]| serde_json::from_str::<Value>(&output(l).0).unwrap_or_default();
         let (links, routes) = (ask(&["ip", "-j", "addr"]), ask(&["ip", "-j", "route"]));
-        let dns: Vec<String> = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default().lines().filter_map(|l| l.strip_prefix("nameserver ").map(|s| s.trim().to_string())).collect();
+        let dns: Vec<String> = ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"].iter().find_map(|f| std::fs::read_to_string(f).ok()).unwrap_or_default().lines().filter_map(|l| l.strip_prefix("nameserver ").map(|s| s.trim().to_string())).collect();
         let mut v = vec![];
         for l in links.as_array().into_iter().flatten().filter(|l| l["link_type"] != "loopback") {
             let dev = l["ifname"].as_str().unwrap_or("").to_string();

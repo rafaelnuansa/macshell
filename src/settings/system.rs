@@ -247,8 +247,10 @@ pub fn load_apps(a: &mut App, on: bool) {
             let t = std::fs::read_to_string(path).ok()?;
             Some((id, name, format!(";{}", t.lines().find_map(|l| l.strip_prefix("MimeType="))?), hidden))
         }).collect();
-        FILES.iter().map(|(_, _, mimes)| {
-            let now = output(&["xdg-mime", "query", "default", mimes[0]]).0.trim().trim_end_matches(".desktop").to_string();
+        // xdg-mime is a slow script, so all at the same time
+        let asked: Vec<_> = FILES.iter().map(|f| std::thread::spawn(|| output(&["xdg-mime", "query", "default", f.2[0]]).0.trim().trim_end_matches(".desktop").to_string())).collect();
+        FILES.iter().zip(asked).map(|((_, _, mimes), now)| {
+            let now = now.join().unwrap_or_default();
             let apps = l.iter().filter(|x| (!x.3 || x.0 == now) && x.2.contains(&format!(";{};", mimes[0]))).map(|x| (x.0.clone(), x.1.clone())).collect();
             (mimes[0], (apps, now))
         }).collect::<HashMap<_, _>>()
@@ -259,13 +261,16 @@ pub fn load_apps(a: &mut App, on: bool) {
 }
 pub fn apps(p: &mut Page) {
     p.group("");
+    let empty = if p.a.s.settings.data.apps.is_empty() { "…" } else { "No app found" };
     for (name, icon, mimes) in FILES {
         let (l, now) = p.a.s.settings.data.apps.get(mimes[0]).cloned().unwrap_or_default();
         if l.is_empty() {
-            p.text(name, "No app found").icon(icon, Col::hex(0x8e8e93));
+            p.text(name, empty).icon(icon, Col::hex(0x8e8e93));
             continue;
         }
-        p.choice_by(name, l.iter().map(|x| x.1.clone()).collect(), l.iter().position(|x| x.0 == now), move |a, i| {
+        // Two apps may have the same name.
+        let names = l.iter().map(|x| if l.iter().filter(|y| y.1 == x.1).count() > 1 { format!("{} ({})", x.1, x.0.rsplit('.').next().unwrap_or("")) } else { x.1.clone() }).collect();
+        p.choice_by(name, names, l.iter().position(|x| x.0 == now), move |a, i| {
             let id = l[i].0.clone();
             if let Some(d) = a.s.settings.data.apps.get_mut(mimes[0]) {
                 d.1 = id.clone();
@@ -301,7 +306,7 @@ pub fn load_about(a: &mut App, on: bool) {
             let gb = |n: u64| n as f64 * s.f_frsize as f64 / 1e9;
             if ok { format!("{:.0} GB free of {:.0} GB", gb(s.f_bavail), gb(s.f_blocks)) } else { String::new() }
         };
-        let gpu = output(&["lspci"]).0.lines().filter(|l| l.contains("VGA") || l.contains("3D controller")).filter_map(|l| l.splitn(3, ':').nth(2)).map(|l| l.trim().split(" (rev").next().unwrap_or("").to_string()).collect::<Vec<_>>().join("\n");
+        let gpu = output(&["lspci"]).0.lines().filter(|l| l.contains("VGA") || l.contains("3D controller")).filter_map(|l| l.split_once("controller: ")).map(|l| l.1.trim().split(" (rev").next().unwrap_or("").to_string()).collect::<Vec<_>>().join(", ");
         let niri = niri::request(&json!("Version")).and_then(|v| v["Version"].as_str().map(String::from)).unwrap_or_default();
         let l = [
             ("Name", read("/etc/hostname").trim().to_string()),

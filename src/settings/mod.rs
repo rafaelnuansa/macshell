@@ -349,6 +349,7 @@ pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
         ["open", id] => {
             let id = def(id)?.id;
             open(a);
+            a.s.settings.search.clear();
             go(a, id);
         }
         ["close"] => if let Some(w) = a.find("settings") { close(a, w) },
