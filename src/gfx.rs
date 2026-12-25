@@ -327,8 +327,14 @@ impl<'a> Canvas<'a> {
         };
         let data = self.px.data_mut();
         for y in ((sh.y - blur) as i32).max(0)..((sh.bottom() + blur) as i32 + 1).min(h) {
-            for x in ((sh.x - blur) as i32).max(0)..((sh.right() + blur) as i32 + 1).min(w) {
-                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let fy = y as f32 + 0.5;
+            let (x0, x1) = (((sh.x - blur) as i32).max(0), ((sh.right() + blur) as i32 + 1).min(w));
+            // Nothing is drawn inside the box, so skip most of it.
+            let hole = if fy < d.y + 1. || fy > d.bottom() - 1. { None } else { Some(if fy > d.y + rad && fy < d.bottom() - rad { 1. } else { rad + 1. }) };
+            let (h0, h1) = hole.map_or((x1, x1), |i| ((d.x + i) as i32, (d.right() - i) as i32));
+            let h0 = h0.clamp(x0, x1.max(x0));
+            for x in (x0..h0).chain(h1.max(h0)..x1) {
+                let fx = x as f32 + 0.5;
                 let outside = (dist(d, fx, fy) + 0.5).clamp(0., 1.);
                 if outside <= 0. {
                     continue;
