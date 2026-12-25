@@ -1,0 +1,41 @@
+// The compositor of the login screen. No binds on purpose: nothing here may start a program.
+hotkey-overlay {
+    skip-at-startup
+}
+config-notification {
+    disable-failed
+}
+environment {
+    MACSHELL_STATE "/var/cache/macshell-greeter"
+}
+input {
+    keyboard {
+        xkb {
+        }
+        numlock
+    }
+    touchpad {
+        tap
+        natural-scroll
+        dwt
+    }
+}
+gestures {
+    hot-corners {
+        off
+    }
+}
+layout {
+    background-color "#17181c"
+}
+animations {
+    off
+}
+screenshot-path null
+xwayland-satellite {
+    off
+}
+binds {
+}
+// Ends only after a login; if it crashes it comes back.
+spawn-sh-at-startup "until /usr/local/bin/macshell greeter; do sleep 1; done; niri msg action quit --skip-confirmation"
