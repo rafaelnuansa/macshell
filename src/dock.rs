@@ -4,7 +4,6 @@ use serde_json::json;
 use smithay_client_toolkit::{reexports::calloop::RegistrationToken, shell::wlr_layer::{Anchor, Layer}};
 use std::{collections::HashMap, time::Instant};
 
-const PEAK: f32 = 1.6;
 const GAP: f32 = 6.;
 const PAD: f32 = 7.;
 const FLOOR: f32 = 6.; // distance to the screen edge
@@ -42,13 +41,21 @@ fn special(key: &str) -> Option<(&'static str, &'static str)> {
         _ => None,
     }
 }
-fn pins(a: &App) -> Vec<String> {
+/// How much an icon grows under the pointer
+fn peak(a: &App) -> f32 {
+    if a.store.bool("dock", "magnify", true) && !a.theme.calm { a.store.num("dock", "zoom", 1.6) as f32 } else { 1. }
+}
+/// "covered": hides under windows, "always", or "hidden": only by the shortcut or the edge
+fn mode(a: &App) -> &str {
+    a.store.str("dock", "show", "covered")
+}
+pub fn pins(a: &App) -> Vec<String> {
     match a.store.get("dock", "pins").as_array() {
         Some(l) => l.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
         None => ["org.gnome.Nautilus", "launchpad", "firefox", "brave-browser", "Alacritty", "discord", "steam", "cachyos-pi", "settings"].map(String::from).to_vec(),
     }
 }
-fn save_pins(a: &mut App, p: Vec<String>) {
+pub fn save_pins(a: &mut App, p: Vec<String>) {
     a.set("dock", "pins", json!(p));
 }
 /// The desktop entry id of a window, so it matches the pins
@@ -66,7 +73,8 @@ fn windows(a: &App, key: &str) -> Vec<niri::Window> {
 }
 /// Everything on the dock, left to right; "|" is a divider
 fn slots(a: &App, pins: &[String]) -> Vec<String> {
-    let mut run: Vec<String> = a.s.dock.keys.values().filter(|k| !k.is_empty() && !pins.contains(k)).cloned().collect();
+    let open = a.store.bool("dock", "running", true);
+    let mut run: Vec<String> = a.s.dock.keys.values().filter(|k| open && !k.is_empty() && !pins.contains(k)).cloned().collect();
     run.sort();
     run.dedup();
     let mut v = pins.to_vec();
@@ -77,7 +85,7 @@ fn slots(a: &App, pins: &[String]) -> Vec<String> {
     v.extend(["|".into(), "trash".into()]);
     v
 }
-fn name_of(a: &mut App, key: &str) -> String {
+pub fn name_of(a: &mut App, key: &str) -> String {
     special(key).map(|s| s.0.to_string()).or_else(|| a.s.apps.lookup(key).map(|e| e.name.clone())).unwrap_or(key.into())
 }
 
@@ -105,20 +113,43 @@ pub fn update(a: &mut App) {
     let outs = a.outs.clone();
     a.s.dock.docks.retain(|k, _| outs.iter().any(|o| o.name == *k));
     let forced = a.s.dock.forced;
+    let mode = mode(a).to_string();
+    // Room kept free of windows
+    let zone = if mode == "always" { (a.store.num("dock", "iconSize", 50.) as f32 + 19. + FLOOR) as i32 } else { -1 };
+    edges(a, &mode);
     for o in outs {
         let busy = a.s.dock.docks.get(&o.name).is_some_and(|d| d.menu || d.drag.is_some());
-        let show = !covered(a, &o.name) || a.s.niri.overview || forced || busy;
+        let show = forced || busy || a.s.niri.overview || match mode.as_str() { "always" => true, "hidden" => false, _ => !covered(a, &o.name) };
         let open = a.s.dock.docks.get(&o.name).is_some_and(|d| a.is_open(d.win));
         if show && !open {
             a.s.dock.trash = std::fs::read_dir(format!("{}/.local/share/Trash/files", crate::sys::home())).map_or(0, |d| d.count());
-            let win = a.open(Spec { layer: if forced { Layer::Overlay } else { Layer::Top }, anchor: Anchor::BOTTOM, size: (600, 175), ..Spec::layer("Dock", &o.name, view) });
+            let win = a.open(Spec { layer: if forced { Layer::Overlay } else { Layer::Top }, anchor: Anchor::BOTTOM, size: (600, 175), zone, ..Spec::layer("Dock", &o.name, view) });
             let from = if a.theme.calm { 0. } else { 1. };
             a.s.dock.docks.insert(o.name.clone(), Dock { win, slide: Tween::new(from, 0., 260, Ease::Out), grow: Tween::still(0.), pointer: 0., pressed: None, drag: None, menu: false });
         } else if let (true, Some(d)) = (open, a.s.dock.docks.get_mut(&o.name)) {
             d.slide.go(if show { 0. } else { 1. }, 260, if show { Ease::Out } else { Ease::In });
+            let win = d.win;
+            if a.win(win).is_some_and(|w| w.spec.zone != zone) {
+                a.place(win, |s| s.zone = zone);
+            }
         }
     }
     a.redraw("Dock");
+}
+/// A line of one pixel at the bottom that brings the dock up, where that is wanted
+fn edges(a: &mut App, mode: &str) {
+    let want = mode != "always" && a.store.bool("dock", "edge", mode == "hidden");
+    let have: Vec<(u32, String)> = a.wins.iter().filter(|w| w.spec.name == "dock-edge").map(|w| (w.id, w.spec.output.clone())).collect();
+    if !want {
+        return have.iter().for_each(|w| a.close(w.0));
+    }
+    for o in a.outs.clone() {
+        if !have.iter().any(|w| w.1 == o.name) {
+            a.open(Spec { layer: Layer::Top, anchor: Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, size: (0, 1), ..Spec::layer("dock-edge", &o.name, |_, ui| {
+                ui.enter(ui.all(), |a, on| if on && !a.s.dock.forced { force(a, true) });
+            }) });
+        }
+    }
 }
 pub fn menu_closed(a: &mut App) {
     if a.s.dock.docks.values().any(|d| d.menu) {
@@ -230,7 +261,7 @@ fn rest_width(key: &str, size: f32) -> f32 {
 }
 /// Fisheye: each icon grows with its closeness to the pointer, and the row is shifted so that
 /// whatever is under the pointer stays under it.
-fn arrange(slots: &[String], size: f32, pointer: f32, amount: f32) -> Row {
+fn arrange(slots: &[String], size: f32, pointer: f32, grow: f32) -> Row {
     let rest: f32 = slots.iter().map(|k| rest_width(k, size)).sum();
     let p = pointer.clamp(0., rest);
     let (mut at, mut sum, mut anchor) = (0., 0., 0.);
@@ -238,7 +269,7 @@ fn arrange(slots: &[String], size: f32, pointer: f32, amount: f32) -> Row {
     for key in slots {
         let w = rest_width(key, size);
         let d = (at + w / 2. - p).abs();
-        let k = if key == "|" || d >= REACH { 1. } else { 1. + (PEAK - 1.) * amount * (std::f32::consts::PI * d / (2. * REACH)).cos().powi(2) };
+        let k = if key == "|" || d >= REACH { 1. } else { 1. + grow * (std::f32::consts::PI * d / (2. * REACH)).cos().powi(2) };
         if p >= at {
             anchor = sum + ((p - at) / w).min(1.) * w * k;
         }
@@ -270,7 +301,8 @@ fn hit(slots: &[String], size: f32, pointer: f32) -> Option<usize> {
 fn view(a: &mut App, ui: &mut Ui) {
     let size = a.store.num("dock", "iconSize", 50.) as f32;
     let bar_h = size + PAD * 2. + 5.;
-    let magnify = a.store.bool("dock", "magnify", true) && !ui.th.calm;
+    let peak = peak(a);
+    let magnify = peak > 1.;
     let out = ui.out.clone();
     let Some(d) = a.s.dock.docks.get(&out) else { return };
     let (slide, grow, pointer, drag, menu_open) = (d.slide, d.grow, d.pointer, d.drag.clone(), d.menu);
@@ -286,8 +318,8 @@ fn view(a: &mut App, ui: &mut Ui) {
     let amount = ui.tween(&grow);
     let pin = drag.as_ref().map_or_else(|| pins(a), |d| d.3.clone());
     let keys = slots(a, &pin);
-    let row = arrange(&keys, size, pointer, if magnify { amount } else { 0. });
-    ui.resize(row.rest + 2. * SIDE, 175.);
+    let row = arrange(&keys, size, pointer, (peak - 1.) * amount);
+    ui.resize(row.rest + 2. * SIDE, (size * peak + 75.).max(175.));
     let origin = SIDE;
     let th = ui.th;
     let g = r(origin + row.left - PAD, ui.h - FLOOR - bar_h + s * (bar_h + FLOOR + 8.), row.total + PAD * 2., bar_h);
@@ -297,7 +329,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     ui.c.border(g, 20., 1., Col::WHITE.a(if th.light { 0.6 } else { 0.2 }));
 
     // The pointer area reaches up over grown icons, and down to the screen edge.
-    let up = if ui.mouse.is_some() && magnify { (PEAK - 1.) * size } else { 0. };
+    let up = if ui.mouse.is_some() && magnify { (peak - 1.) * size } else { 0. };
     let area = r(g.x, g.y - up, g.w, ui.h - g.y + up);
     ui.input_only(if slide.to > 0. { vec![] } else { vec![area] });
     let o = out.clone();

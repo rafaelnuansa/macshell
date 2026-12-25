@@ -6,7 +6,7 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 from fontTools import subset
 src = "MaterialSymbolsRounded.ttf"
-text = "\n".join(p.read_text() for p in pathlib.Path("../src").glob("*.rs"))
+text = "\n".join(p.read_text() for p in pathlib.Path("../src").glob("**/*.rs"))
 words = set(re.findall(r'(?:"|material:)([a-z][a-z0-9_]{2,40})"', text))
 known = set(TTFont(src, lazy=True).getGlyphOrder())
 names = sorted(words & known)

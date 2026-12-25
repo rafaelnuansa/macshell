@@ -24,6 +24,8 @@ binds {
 }
 include optional=true "$D/state/rules.kdl"
 include optional=true "$D/state/displays.kdl"
+include optional=true "$D/state/windows.kdl"
+include optional=true "$D/state/input.kdl"
 spawn-at-startup "$D/in"
 X
 unset WAYLAND_DISPLAY DISPLAY NIRI_SOCKET

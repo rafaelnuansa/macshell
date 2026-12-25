@@ -1,0 +1,339 @@
+//! Lock screen, windows, shortcuts, mouse and touchpad, default apps, about
+use super::{Page, number};
+use crate::{app::{App, output}, gfx::*, ipc::shell, kdl::{self, Node}, niri, sys};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+/// What pages load while they are open
+#[derive(Default)]
+pub struct Data {
+    /// Connections: name, up, details
+    pub net: Vec<(String, bool, Vec<(String, String)>)>,
+    pub themes: Vec<String>,
+    /// niri's config
+    config: Vec<Node>,
+    /// Kind of file -> apps that open it, and the default
+    apps: HashMap<&'static str, (Vec<(String, String)>, String)>,
+    about: Vec<(String, String)>,
+    /// Screen being dragged: name, distance, where from
+    pub moving: Option<(String, f32, f32, f32, f32)>,
+}
+
+pub fn lock(p: &mut Page) {
+    p.group("When not in use");
+    p.pick("Lock after", "lock.after", 0., &[(1., "1 minute"), (2., "2 minutes"), (5., "5 minutes"), (10., "10 minutes"), (15., "15 minutes"), (30., "30 minutes"), (60., "1 hour"), (0., "Never")]).words("idle");
+    p.pick("Sleep after", "lock.sleep", 0., &[(5., "5 minutes"), (15., "15 minutes"), (30., "30 minutes"), (60., "1 hour"), (120., "2 hours"), (0., "Never")]).words("idle suspend");
+    p.foot("Keep Awake in Control Center holds both back.");
+    p.group("");
+    p.button("Lock the screen now", "Lock", |a| shell(a, &["lock", "lock"]));
+}
+
+// ---- niri's config
+pub fn load_config(a: &mut App, on: bool) {
+    if on && a.s.settings.data.config.is_empty() {
+        reload_config(a);
+    }
+}
+fn reload_config(a: &mut App) {
+    a.bg(kdl::config, |a, c| {
+        a.s.settings.data.config = c;
+        super::loaded(a);
+    });
+}
+/// A number from our own settings, or else from the config
+fn setting(p: &Page, s: &str, k: &str, path: &[&str], or: f64) -> f32 {
+    let c = || kdl::last(&p.a.s.settings.data.config, path).and_then(|n| n.arg().parse().ok()).unwrap_or(or);
+    p.a.store.get(s, k).as_f64().unwrap_or_else(c) as f32
+}
+
+pub fn windows(p: &mut Page) {
+    p.group("");
+    let gaps = setting(p, "windows", "gaps", &["layout", "gaps"], 16.);
+    p.slide_by("Gaps between windows", gaps, (0., 40., 1.), " px", |a, v| set_window(a, "gaps", number(v))).late().words("spacing margin");
+    // The rule for all windows, not one of the exceptions
+    let rule = p.a.s.settings.data.config.iter().rev().filter(|n| n.name == "window-rule" && n.kid("match").is_none()).find_map(|n| n.kid("geometry-corner-radius")?.arg().parse::<f32>().ok());
+    let radius = p.a.store.get("windows", "radius").as_f64().map(|v| v as f32).or(rule).unwrap_or(0.);
+    p.slide_by("Corner radius", radius, (0., 30., 1.), " px", |a, v| set_window(a, "radius", number(v))).late().words("rounded");
+    let center = p.a.store.get("windows", "center").as_str().map(String::from).or(kdl::last(&p.a.s.settings.data.config, &["layout", "center-focused-column"]).map(|n| n.arg().to_string())).unwrap_or("never".into());
+    let l = ["never", "on-overflow", "always"];
+    p.choice_by("Centre the active window", ["Never", "When needed", "Always"].map(String::from).to_vec(), l.iter().position(|x| *x == center), move |a, i| set_window(a, "center", json!(l[i])));
+    p.group("Rules for apps");
+    let rules = p.a.store.data["rules"].as_object().cloned().unwrap_or_default();
+    for (id, r) in &rules {
+        let what: Vec<&str> = [(r["floating"] == true, "Floating"), (r["maximized"] == true, "Fills the screen"), (r["hidden"] == true, "Hidden while sharing"), (r["opacity"].as_f64().is_some_and(|o| o < 100.), "See-through")].into_iter().filter(|w| w.0).map(|w| w.1).collect();
+        let i = id.clone();
+        p.button(r["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id), "Remove", move |a| remove_rule(a, &i)).note(what.join(", "));
+    }
+    p.foot("Press Mod+Shift+W in a window to choose how its app opens.");
+}
+/// Coordinator: only `crate::winrules::remove(a, id)` once winrules.rs has it; that also
+/// writes rules.kdl, which this doesn't.
+fn remove_rule(a: &mut App, id: &str) {
+    if let Some(o) = a.store.data["rules"].as_object_mut() {
+        o.shift_remove(id);
+    }
+    a.store.save();
+    a.redraw("settings");
+}
+fn set_window(a: &mut App, key: &str, v: Value) {
+    a.set("windows", key, v);
+    let w = &a.store.data["windows"];
+    let mut t = String::from("// Written by macshell, see Settings, Windows\nlayout {\n");
+    if let Some(g) = w["gaps"].as_f64() {
+        t += &format!("    gaps {g}\n");
+    }
+    if let Some(c) = w["center"].as_str() {
+        t += &format!("    center-focused-column {}\n", kdl::quote(c));
+    }
+    t += "}\n";
+    if let Some(r) = w["radius"].as_f64() {
+        t += &format!("window-rule {{\n    geometry-corner-radius {r}\n    clip-to-geometry true\n}}\n");
+    }
+    kdl::write(a, "windows.kdl", t, |_, _| {});
+}
+
+/// "Mod+Shift+Slash" as people write it
+fn keys(s: &str) -> String {
+    s.split('+').map(|k| match k {
+        "Slash" => "/", "Comma" => ",", "Period" => ".", "Minus" => "−", "Equal" => "=", "BracketLeft" => "[", "BracketRight" => "]", "Return" => "Enter", "Escape" => "Esc", "grave" => "`", "Semicolon" => ";", "Apostrophe" => "'",
+        "Left" => "←", "Right" => "→", "Up" => "↑", "Down" => "↓", "Page_Up" => "Page Up", "Page_Down" => "Page Down",
+        "XF86AudioRaiseVolume" => "Volume Up", "XF86AudioLowerVolume" => "Volume Down", "XF86AudioMute" => "Mute", "XF86AudioMicMute" => "Mic Mute", "XF86AudioPlay" => "Play", "XF86AudioPause" => "Pause", "XF86AudioNext" => "Next Track", "XF86AudioPrev" => "Previous Track", "XF86AudioStop" => "Stop",
+        "XF86MonBrightnessUp" => "Brightness Up", "XF86MonBrightnessDown" => "Brightness Down", "Print" => "Print Screen",
+        k => k.strip_prefix("XF86").unwrap_or(k),
+    }).collect::<Vec<_>>().join(" + ")
+}
+fn action(n: &Node) -> String {
+    match n.name.as_str() {
+        "spawn" | "spawn-sh" => {
+            let mut l = n.args.iter().map(|a| a.rsplit('/').next().unwrap_or(a));
+            format!("Run {}", l.by_ref().take(4).collect::<Vec<_>>().join(" "))
+        }
+        name => {
+            let words = name.replace('-', " ");
+            let args = n.args.join(" ");
+            let s = words[..1].to_uppercase() + &words[1..];
+            if args.is_empty() { s } else { format!("{s} {args}") }
+        }
+    }
+}
+pub fn keyboard(p: &mut Page) {
+    let mut l: Vec<(String, String, u8)> = vec![];
+    for b in p.a.s.settings.data.config.iter().filter(|n| n.name == "binds").flat_map(|n| &n.kids) {
+        let Some(act) = b.kids.first() else { continue };
+        let title = b.prop("hotkey-overlay-title").filter(|t| *t != "null").map_or_else(|| action(act), String::from);
+        let group = match act.name.as_str() {
+            "spawn" | "spawn-sh" => 0,
+            n if n.contains("workspace") => 2,
+            n if ["column", "window", "focus", "floating", "tabbed", "consume", "expel"].iter().any(|w| n.contains(w)) => 1,
+            _ => 3,
+        };
+        // Later ones replace earlier ones of the same keys.
+        l.retain(|x| x.0 != b.name);
+        l.push((b.name.clone(), title, group));
+    }
+    for (g, title) in ["Apps and Shell", "Windows", "Workspaces", "System"].iter().enumerate() {
+        p.group(title);
+        // One row for all keys that do the same
+        let mut rows: Vec<(String, String)> = vec![];
+        for (k, t, _) in l.iter().filter(|x| x.2 == g as u8) {
+            match rows.iter_mut().find(|r| r.0 == *t) {
+                Some(r) => r.1 += &format!("   {}", keys(k)),
+                None => rows.push((t.clone(), keys(k))),
+            }
+        }
+        for (t, k) in rows {
+            p.text(t, &k).words(&k);
+        }
+    }
+    if !l.is_empty() {
+        p.foot("Shortcuts are set in ~/.config/niri. Mod is the Super key.");
+    }
+}
+
+// ---- mouse and touchpad
+/// One option of a device section: our key, niri's name, and what it is
+enum Opt {
+    Flag(&'static str, &'static str),
+    /// Without a value there is no line, so niri's own default counts
+    Pick(&'static str, &'static [(&'static str, &'static str)]),
+    Speed,
+    Scroll,
+}
+const PAD: &[Opt] = &[
+    Opt::Speed, Opt::Scroll, Opt::Flag("natural-scroll", "Natural scrolling"), Opt::Flag("tap", "Tap to click"), Opt::Flag("dwt", "Ignore while typing"), Opt::Flag("drag-lock", "Drag lock"),
+    Opt::Pick("click-method", &[("button-areas", "Bottom corners"), ("clickfinger", "Two fingers")]), Opt::Pick("scroll-method", &[("two-finger", "Two fingers"), ("edge", "Edge"), ("no-scroll", "Off")]),
+    Opt::Flag("disabled-on-external-mouse", "Off while a mouse is connected"),
+];
+const MOUSE: &[Opt] = &[Opt::Speed, Opt::Scroll, Opt::Flag("natural-scroll", "Natural scrolling"), Opt::Flag("left-handed", "Left-handed"), Opt::Pick("accel-profile", &[("adaptive", "On"), ("flat", "Off")])];
+const DEVICES: [(&str, &str, &[Opt]); 2] = [("touchpad", "Touchpad", PAD), ("mouse", "Mouse", MOUSE)];
+
+/// The section as it counts now: the last one in the config, as niri does not merge them
+fn section(a: &App, dev: &str) -> Node {
+    kdl::last(&a.s.settings.data.config, &["input", dev]).cloned().unwrap_or(Node { name: dev.into(), ..Node::default() })
+}
+/// Changes one line of a device section; None removes it
+fn set_input(a: &mut App, dev: &str, name: &str, v: Option<String>) {
+    let mut n = section(a, dev);
+    n.kids.retain(|k| k.name != name);
+    if let Some(v) = v {
+        n.kids.push(Node { name: name.into(), args: if v.is_empty() { vec![] } else { vec![v] }, ..Node::default() });
+    }
+    // Whole sections, or what the user's own config says there would be lost
+    let mut t = String::from("// Written by macshell, see Settings, Mouse & Touchpad\ninput {\n");
+    for (d, ..) in DEVICES {
+        let s = if d == dev { n.clone() } else { section(a, d) };
+        if s.kids.is_empty() {
+            continue;
+        }
+        t += &format!("    {d} {{\n");
+        for k in &s.kids {
+            let mut l = format!("        {}", k.name);
+            for v in &k.args {
+                l += &if v.parse::<f64>().is_ok() || v == "true" || v == "false" { format!(" {v}") } else { format!(" {}", kdl::quote(v)) };
+            }
+            for (p, v) in &k.props {
+                l += &format!(" {p}={v}");
+            }
+            t += &(l + "\n");
+        }
+        t += "    }\n";
+    }
+    t += "}\n";
+    // Shown at once, and kept if niri takes it
+    let c = &mut a.s.settings.data.config;
+    c.push(Node { name: "input".into(), kids: vec![n], ..Node::default() });
+    kdl::write(a, "input.kdl", t, |a, _| if a.find("settings").is_some() { reload_config(a) });
+    a.redraw("settings");
+}
+pub fn input(p: &mut Page) {
+    for (dev, title, opts) in DEVICES {
+        let s = section(p.a, dev);
+        p.group(title);
+        let num = |k: &str, or: f32| s.kid(k).and_then(|n| n.arg().parse().ok()).unwrap_or(or);
+        for o in opts {
+            match *o {
+                Opt::Speed => p.slide_by(&format!("{title} tracking speed"), num("accel-speed", 0.), (-1., 1., 0.1), "", move |a, v| set_input(a, dev, "accel-speed", Some(format!("{v:.1}")))).late().words("pointer acceleration"),
+                Opt::Scroll => p.slide_by(&format!("{title} scrolling speed"), num("scroll-factor", 1.), (0.2, 3., 0.1), "×", move |a, v| set_input(a, dev, "scroll-factor", Some(format!("{v:.1}")))).late(),
+                Opt::Flag(k, name) => p.switch_by(name, s.kid(k).is_some_and(|n| n.arg() != "false"), move |a, on| set_input(a, dev, k, on.then(String::new))).words(title),
+                Opt::Pick(k, l) => {
+                    let name = match k { "click-method" => "Right click with", "scroll-method" => "Scroll with", _ => "Pointer acceleration" };
+                    let at = s.kid(k).and_then(|n| l.iter().position(|x| x.0 == n.arg())).unwrap_or(0);
+                    p.choice_by(name, l.iter().map(|x| x.1.to_string()).collect(), Some(at), move |a, i| set_input(a, dev, k, Some(l[i].0.into()))).words(title)
+                }
+            };
+        }
+    }
+    p.foot("Written to a file of its own that niri includes; niri checks it first.");
+}
+
+// ---- default apps
+const FILES: [(&str, &str, &[&str]); 8] = [
+    ("Web browser", "language", &["x-scheme-handler/https", "x-scheme-handler/http", "text/html", "application/xhtml+xml"]),
+    ("Email", "mail", &["x-scheme-handler/mailto"]),
+    ("Files", "folder", &["inode/directory"]),
+    ("Text", "description", &["text/plain"]),
+    ("Pictures", "image", &["image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp", "image/tiff"]),
+    ("Video", "movie", &["video/mp4", "video/x-matroska", "video/webm", "video/quicktime", "video/x-msvideo"]),
+    ("Music", "music_note", &["audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav", "audio/mp4"]),
+    ("PDF", "picture_as_pdf", &["application/pdf"]),
+];
+pub fn load_apps(a: &mut App, on: bool) {
+    if !on {
+        return;
+    }
+    let l: Vec<(String, String, std::path::PathBuf, bool)> = a.s.apps.list.iter().map(|e| (e.id.clone(), e.name.clone(), e.path.clone(), e.hidden)).collect();
+    a.bg(move || {
+        let l: Vec<(String, String, String, bool)> = l.into_iter().filter_map(|(id, name, path, hidden)| {
+            let t = std::fs::read_to_string(path).ok()?;
+            Some((id, name, format!(";{}", t.lines().find_map(|l| l.strip_prefix("MimeType="))?), hidden))
+        }).collect();
+        FILES.iter().map(|(_, _, mimes)| {
+            let now = output(&["xdg-mime", "query", "default", mimes[0]]).0.trim().trim_end_matches(".desktop").to_string();
+            let apps = l.iter().filter(|x| (!x.3 || x.0 == now) && x.2.contains(&format!(";{};", mimes[0]))).map(|x| (x.0.clone(), x.1.clone())).collect();
+            (mimes[0], (apps, now))
+        }).collect::<HashMap<_, _>>()
+    }, |a, m| {
+        a.s.settings.data.apps = m;
+        a.redraw("settings");
+    });
+}
+pub fn apps(p: &mut Page) {
+    p.group("");
+    for (name, icon, mimes) in FILES {
+        let (l, now) = p.a.s.settings.data.apps.get(mimes[0]).cloned().unwrap_or_default();
+        if l.is_empty() {
+            p.text(name, "No app found").icon(icon, Col::hex(0x8e8e93));
+            continue;
+        }
+        p.choice_by(name, l.iter().map(|x| x.1.clone()).collect(), l.iter().position(|x| x.0 == now), move |a, i| {
+            let id = l[i].0.clone();
+            if let Some(d) = a.s.settings.data.apps.get_mut(mimes[0]) {
+                d.1 = id.clone();
+            }
+            a.bg(move || {
+                let app = format!("{id}.desktop");
+                let mut c = vec!["xdg-mime", "default", &app];
+                c.extend(mimes);
+                output(&c)
+            }, |a, (e, ok)| {
+                if !ok {
+                    eprintln!("xdg-mime: {e}");
+                }
+                load_apps(a, true);
+            });
+        }).icon(icon, Col::hex(0x5e5ce6));
+    }
+    p.foot("The app that opens links and files of each kind.");
+}
+
+// ---- about
+pub fn load_about(a: &mut App, on: bool) {
+    if !on {
+        return;
+    }
+    a.bg(|| {
+        let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+        let after = |t: &str, k: &str| t.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_once([':', '='])).map(|x| x.1.trim().trim_matches('"').to_string()).unwrap_or_default();
+        let kb = after(&read("/proc/meminfo"), "MemTotal").split(' ').next().and_then(|n| n.parse::<f64>().ok()).unwrap_or(0.);
+        let disk = unsafe {
+            let mut s: libc::statvfs = std::mem::zeroed();
+            let ok = libc::statvfs(c"/".as_ptr(), &mut s) == 0;
+            let gb = |n: u64| n as f64 * s.f_frsize as f64 / 1e9;
+            if ok { format!("{:.0} GB free of {:.0} GB", gb(s.f_bavail), gb(s.f_blocks)) } else { String::new() }
+        };
+        let gpu = output(&["lspci"]).0.lines().filter(|l| l.contains("VGA") || l.contains("3D controller")).filter_map(|l| l.splitn(3, ':').nth(2)).map(|l| l.trim().split(" (rev").next().unwrap_or("").to_string()).collect::<Vec<_>>().join("\n");
+        let niri = niri::request(&json!("Version")).and_then(|v| v["Version"].as_str().map(String::from)).unwrap_or_default();
+        let l = [
+            ("Name", read("/etc/hostname").trim().to_string()),
+            ("Model", [read("/sys/class/dmi/id/sys_vendor"), read("/sys/class/dmi/id/product_name")].map(|s| s.trim().to_string()).join(" ")),
+            ("Processor", after(&read("/proc/cpuinfo"), "model name")),
+            ("Graphics", gpu),
+            ("Memory", format!("{:.0} GB", kb / 1048576.)),
+            ("Disk", disk),
+            ("System", after(&read("/etc/os-release"), "PRETTY_NAME")),
+            ("Kernel", read("/proc/sys/kernel/osrelease").trim().to_string()),
+            ("niri", niri),
+            ("macshell", env!("CARGO_PKG_VERSION").to_string()),
+        ];
+        l.into_iter().filter(|x| !x.1.trim().is_empty()).map(|x| (x.0.to_string(), x.1)).collect::<Vec<_>>()
+    }, |a, l| {
+        a.s.settings.data.about = l;
+        a.redraw("settings");
+    });
+}
+pub fn about(p: &mut Page) {
+    p.group("");
+    p.custom("About this computer", |_, _| 128., |a, ui, b| {
+        let name = super::user_name();
+        super::draw_avatar(a, ui, r(b.cx() - 32., b.y + 16., 64., 64.), &name);
+        ui.text(r(b.x, b.y + 88., b.w, 24.), &name, font(16.).semi(), Al::Center);
+    });
+    p.button("Your picture", "Choose…", |a| super::pictures::ask(a, false, |a, f| a.set("look", "avatar", f.into()))).words("avatar photo user");
+    p.group("");
+    for (k, v) in p.a.s.settings.data.about.clone() {
+        p.text(k, v);
+    }
+    p.group("");
+    p.button("Software Update", "Check…", |a| sys::ipc(a, &["apps", "update"]).map_or((), drop)).words("upgrade packages");
+    p.button("Activity Monitor", "Open", |a| sys::ipc(a, &["apps", "monitor"]).map_or((), drop));
+}

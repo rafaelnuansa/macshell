@@ -1,6 +1,6 @@
 //! Menus per kind of app. Apps on niri don't publish their real menus, so entries press the
 //! app's own shortcut.
-use crate::{app::{App, run}, bar, ipc::shell, menu::{self, At, Item, item, line}, niri, sys};
+use crate::{app::{App, run}, ipc::shell, menu::{self, At, Item, item, line}, niri, sys};
 use serde_json::json;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -221,5 +221,4 @@ pub fn open_logo(a: &mut App, out: &str) {
         cmd("Lock Screen", &["lock", "lock"], "Mod+Alt+L"), ask(&format!("Log Out {user}…"), "logout"),
     ];
     menu::open(a, "logo", out, At::Below(8.), items);
-    let _ = bar::HEIGHT;
 }

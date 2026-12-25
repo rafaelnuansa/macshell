@@ -8,7 +8,7 @@ pub struct State {
     pub night: Option<std::process::Child>,
 }
 pub fn start(a: &mut App) {
-    if a.store.bool("night", "on", false) {
+    if a.store.bool("display", "nightShift", false) {
         set_night(a, true);
     }
 }
@@ -37,26 +37,27 @@ pub fn set_awake(a: &mut App, on: bool) {
     a.inhibit_idle(on);
     a.redraw_all();
 }
-/// Warmer colours, by wlsunset; `night.kelvin` in the settings
+/// Warmer colours, by wlsunset; `display.nightTemperature` in the settings
 pub fn set_night(a: &mut App, on: bool) {
     if let Some(mut c) = a.s.sys.night.take() {
         let _ = c.kill();
         let _ = c.wait();
     }
     if on {
-        let k = a.store.num("night", "kelvin", 4000.) as i64;
+        let k = a.store.num("display", "nightTemperature", 4000.) as i64;
         // Sunrise and sunset a minute apart: always at the low temperature
         a.s.sys.night = std::process::Command::new("wlsunset").args(["-T", &(k + 1).to_string(), "-t", &k.to_string(), "-S", "00:00", "-s", "00:01"]).spawn().ok();
     }
-    if a.store.bool("night", "on", false) != on {
-        a.set("night", "on", on.into());
+    if a.store.bool("display", "nightShift", false) != on {
+        a.set("display", "nightShift", on.into());
     }
 }
 pub fn set_light(a: &mut App, light: bool) {
     a.set("look", "light", light.into());
+    let icons = a.store.str("look", "icons", if light { crate::icons::LIGHT } else { crate::icons::DARK }).to_string();
     // GTK, Electron and browsers follow these through the settings portal.
     run(&["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", if light { "prefer-light" } else { "prefer-dark" }]);
-    run(&["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", if light { crate::icons::LIGHT } else { crate::icons::DARK }]);
+    run(&["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", &icons]);
 }
 pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
     match args {

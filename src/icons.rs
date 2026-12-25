@@ -6,12 +6,14 @@ use std::{collections::HashMap, fs, path::{Path, PathBuf}, rc::Rc};
 pub struct Icons {
     cache: HashMap<(String, u32, bool), Option<Img>>,
     // Per theme (dark, light): icon name -> best file. Read once; themes have thousands of files.
+    /// Chosen in the settings, for both looks
+    pub theme: Option<String>,
     index: [Option<HashMap<String, (PathBuf, u32)>>; 2],
 }
 pub const DARK: &str = "MacTahoe-SF-dark";
 pub const LIGHT: &str = "MacTahoe-light";
 
-fn dirs() -> Vec<PathBuf> {
+pub fn dirs() -> Vec<PathBuf> {
     let home = std::env::var("HOME").unwrap_or("/".into());
     vec![format!("{home}/.local/share/icons").into(), format!("{home}/.icons").into(), "/usr/share/icons".into(), "/var/lib/flatpak/exports/share/icons".into(), format!("{home}/.local/share/flatpak/exports/share/icons").into()]
 }
@@ -39,7 +41,7 @@ impl Icons {
     }
     /// After new apps were installed
     pub fn forget(&mut self) {
-        *self = Icons::default();
+        *self = Icons { theme: self.theme.take(), ..Icons::default() };
     }
     pub fn find(&mut self, name: &str, light: bool) -> Option<PathBuf> {
         let name = name.strip_prefix("file://").unwrap_or(name);
@@ -47,7 +49,8 @@ impl Icons {
             let p = PathBuf::from(name);
             return p.exists().then_some(p);
         }
-        let ix = self.index[light as usize].get_or_insert_with(|| index(if light { LIGHT } else { DARK }));
+        let own = self.theme.as_deref();
+        let ix = self.index[light as usize].get_or_insert_with(|| index(own.unwrap_or(if light { LIGHT } else { DARK })));
         // Some apps ask for a file name
         let stem = name.trim_end_matches(".png").trim_end_matches(".svg");
         if let Some(p) = ix.get(stem) {
