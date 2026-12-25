@@ -1,0 +1,3 @@
+#!/bin/bash
+# x DIR CMD...: runs a command inside
+D=$1; shift; export $(xargs -d '\n' < "$D/env"); export MACSHELL_STATE=$D/state; unset DISPLAY; exec "$@"

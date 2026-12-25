@@ -1,0 +1,3 @@
+#!/bin/bash
+# m DIR TARGET FN...: talks to the shell inside
+D=$1; shift; exec "$(dirname "$(readlink -f "$0")")/x" "$D" "$(dirname "$(readlink -f "$0")")/../target/debug/macshell" "$@"

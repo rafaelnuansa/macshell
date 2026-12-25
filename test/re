@@ -1,0 +1,4 @@
+#!/bin/bash
+# re DIR: (re)starts the shell inside, from this checkout; log in DIR/log
+D=$1; here=$(dirname "$(readlink -f "$0")"); [ -e "$D/shell" ] && kill "$(cat "$D/shell")" 2>/dev/null; sleep 0.3
+setsid "$here/x" "$D" "${BIN:-$here/../target/debug/macshell}" run > "$D/log" 2>&1 < /dev/null & echo $! > "$D/shell"

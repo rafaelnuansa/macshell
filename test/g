@@ -1,0 +1,3 @@
+#!/bin/bash
+# g DIR NAME [grim args]: screenshot to DIR/NAME.png
+D=$1; n=$2; shift 2; exec "$(dirname "$(readlink -f "$0")")/x" "$D" grim "$@" "$D/$n.png"

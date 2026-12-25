@@ -1,0 +1,153 @@
+//! macshell: a light macOS-like shell for niri.
+mod app;
+mod apps;
+mod bar;
+mod dock;
+mod gfx;
+mod icons;
+mod ipc;
+mod menu;
+mod menus;
+mod niri;
+mod spaces;
+mod store;
+mod sys;
+mod ui;
+mod wallpaper;
+// Parts
+mod ai;
+mod audio;
+mod battery;
+mod bright;
+mod center;
+mod clip;
+mod control;
+mod dbus;
+mod dialogs;
+mod greeter;
+mod lock;
+mod media;
+mod net;
+mod notes;
+mod notify;
+mod osd;
+mod plugins;
+mod polkit;
+mod scratch;
+mod settings;
+mod shot;
+mod spotlight;
+mod switcher;
+mod tray;
+mod weather;
+mod winrules;
+
+use app::App;
+
+/// Everything the parts remember
+#[derive(Default)]
+pub struct State {
+    pub niri: niri::State,
+    pub apps: apps::Apps,
+    pub bar: bar::State,
+    pub menu: menu::State,
+    pub dock: dock::State,
+    pub spaces: spaces::State,
+    pub sys: sys::State,
+    pub ai: ai::State,
+    pub audio: audio::State,
+    pub battery: battery::State,
+    pub bright: bright::State,
+    pub center: center::State,
+    pub clip: clip::State,
+    pub control: control::State,
+    pub dbus: dbus::State,
+    pub dialogs: dialogs::State,
+    pub greeter: greeter::State,
+    pub lock: lock::State,
+    pub media: media::State,
+    pub net: net::State,
+    pub notes: notes::State,
+    pub notify: notify::State,
+    pub osd: osd::State,
+    pub plugins: plugins::State,
+    pub polkit: polkit::State,
+    pub scratch: scratch::State,
+    pub settings: settings::State,
+    pub shot: shot::State,
+    pub spotlight: spotlight::State,
+    pub switcher: switcher::State,
+    pub tray: tray::State,
+    pub weather: weather::State,
+    pub winrules: winrules::State,
+}
+
+fn start(a: &mut App) {
+    if a.greeter {
+        return greeter::start(a);
+    }
+    a.s.apps.refresh();
+    niri::start(a);
+    ipc::start(a);
+    dbus::start(a);
+    bar::start(a);
+    sys::start(a);
+    audio::start(a);
+    bright::start(a);
+    battery::start(a);
+    net::start(a);
+    media::start(a);
+    notify::start(a);
+    tray::start(a);
+    plugins::start(a);
+    clip::start(a);
+    weather::start(a);
+    ai::start(a);
+    lock::start(a);
+    polkit::start(a);
+    shot::start(a);
+}
+
+/// Screens came or went; also runs once at the start.
+pub fn outputs_changed(a: &mut App) {
+    if a.greeter {
+        return greeter::outputs_changed(a);
+    }
+    wallpaper::outputs_changed(a);
+    bar::outputs_changed(a);
+    dock::update(a);
+    lock::outputs_changed(a);
+    a.redraw_all();
+}
+
+/// Windows, workspaces or the overview changed. `before`: the windows until now
+pub fn niri_changed(a: &mut App, before: &[niri::Window]) {
+    a.redraw("bar");
+    a.redraw("spaces");
+    dock::niri_changed(a, before);
+    switcher::niri_changed(a);
+    scratch::niri_changed(a);
+}
+
+/// The compositor closed one of our normal windows.
+pub fn window_closing(a: &mut App, name: &str) {
+    match name {
+        "notes" => notes::closing(a),
+        "settings" => settings::closing(a),
+        _ => {}
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match a.as_slice() {
+        ["run"] => app::main_loop(false, start),
+        ["greeter"] => app::main_loop(true, start),
+        ["use", which] => std::process::exit(sys::switch_desktop(which)),
+        [] | ["help"] | ["use"] => {
+            println!("macshell run               starts the shell here\nmacshell greeter           the login screen, for greetd\nmacshell use mac|dms       switches the desktop, also at login\nmacshell TARGET FN ...     talks to the running one, e.g. macshell spotlight toggle");
+        }
+        cmd => std::process::exit(ipc::call(cmd)),
+    }
+}

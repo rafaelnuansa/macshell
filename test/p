@@ -1,0 +1,4 @@
+#!/bin/bash
+# p DIR ACTIONS...: a virtual mouse. m X Y move, c click, r right click, mid, d down, u up,
+# s MS sleep, w N wheel. Coordinates as in a screenshot.
+D=$1; shift; h=$(dirname "$(readlink -f "$0")"); exec "$h/x" "$D" "$h/ptr" 1272 688 "$@"

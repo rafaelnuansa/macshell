@@ -1,0 +1,3 @@
+#!/bin/bash
+# down DIR: stops it
+[ -e "$1/pid" ] && kill -- -"$(cat "$1/pid")" 2>/dev/null; rm -f "$1/pid"; sleep 0.3

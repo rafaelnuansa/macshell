@@ -1,0 +1,33 @@
+#!/bin/bash
+# up DIR: a virtual desktop (cage > niri > macshell) with its own D-Bus and state in DIR.
+# Never touches the real session, but audio, brightness, Wi-Fi and Bluetooth are the real ones.
+D=$1; here=$(dirname "$(readlink -f "$0")"); mkdir -p "$D/state"; "$here/down" "$D" 2>/dev/null
+[ -e "$D/state/settings.json" ] || cp ~/.local/state/macshell/settings.json "$D/state/"
+rm -f "$D/env"
+cat > "$D/in" <<X
+#!/bin/sh
+env | grep -E '^(WAYLAND_DISPLAY|NIRI_SOCKET|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)=' > $D/env
+exec $here/re $D
+X
+chmod +x "$D/in"
+cat > "$D/niri.kdl" <<X
+hotkey-overlay { skip-at-startup; }
+prefer-no-csd
+layout { gaps 12; background-color "transparent"; focus-ring { off; }; }
+window-rule { geometry-corner-radius 12; clip-to-geometry true; }
+layer-rule { match namespace="^macshell:wallpaper\$"; place-within-backdrop true; }
+layer-rule { match namespace="^macshell:bar\$"; background-effect { xray true; }; }
+window-rule { match app-id="^macshell\$"; open-floating true; }
+binds {
+    Alt+Tab { spawn "$here/m" "$D" "switcher" "next"; }
+    Alt+Shift+Tab { spawn "$here/m" "$D" "switcher" "previous"; }
+}
+include optional=true "$D/state/rules.kdl"
+include optional=true "$D/state/displays.kdl"
+spawn-at-startup "$D/in"
+X
+unset WAYLAND_DISPLAY DISPLAY NIRI_SOCKET
+export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128 __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+setsid dbus-run-session cage -- niri -c "$D/niri.kdl" > "$D/niri.log" 2>&1 < /dev/null &
+echo $! > "$D/pid"
+for i in $(seq 40); do sleep 0.25; [ -e "$D/env" ] && break; done; sleep 2

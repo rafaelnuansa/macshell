@@ -1,0 +1,437 @@
+//! The dock. Its window exists only while it shows; a covered dock costs nothing.
+use crate::{app::{App, Spec}, gfx::*, menu::{self, At, Item, item, line}, niri, ui::*};
+use serde_json::json;
+use smithay_client_toolkit::{reexports::calloop::RegistrationToken, shell::wlr_layer::{Anchor, Layer}};
+use std::{collections::HashMap, time::Instant};
+
+const PEAK: f32 = 1.6;
+const GAP: f32 = 6.;
+const PAD: f32 = 7.;
+const FLOOR: f32 = 6.; // distance to the screen edge
+const REACH: f32 = 150.; // how far the magnification spreads
+const SIDE: f32 = 110.; // room for the grown icons at the ends
+
+#[derive(Default)]
+pub struct State {
+    /// Shown over windows by the shortcut. Always temporary: ends on use, or shortly after
+    /// the pointer leaves.
+    forced: bool,
+    timer: Option<RegistrationToken>,
+    /// Per output: the window and how far it is slid away
+    docks: HashMap<String, Dock>,
+    /// Windows it had when started, and since when, for the bounce
+    launching: HashMap<String, (usize, Instant)>,
+    keys: HashMap<u64, String>, // window -> dock key
+    trash: usize,
+}
+struct Dock {
+    win: u32,
+    slide: Tween,
+    grow: Tween,
+    pointer: f32, // on the row at rest
+    pressed: Option<(String, f32)>,
+    drag: Option<(String, f32, f32, Vec<String>)>, // key, x, y, order of the pins
+    menu: bool,
+}
+
+fn special(key: &str) -> Option<(&'static str, &'static str)> {
+    match key {
+        "launchpad" => Some(("Launchpad", "view-app-grid")),
+        "settings" => Some(("System Settings", "preferences-system")),
+        "trash" => Some(("Trash", "user-trash")),
+        _ => None,
+    }
+}
+fn pins(a: &App) -> Vec<String> {
+    match a.store.get("dock", "pins").as_array() {
+        Some(l) => l.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+        None => ["org.gnome.Nautilus", "launchpad", "firefox", "brave-browser", "Alacritty", "discord", "steam", "cachyos-pi", "settings"].map(String::from).to_vec(),
+    }
+}
+fn save_pins(a: &mut App, p: Vec<String>) {
+    a.set("dock", "pins", json!(p));
+}
+/// The desktop entry id of a window, so it matches the pins
+fn key_of(a: &mut App, w: &niri::Window) -> String {
+    match w.app_id.as_str() {
+        "macshell" => return if w.title.contains("Settings") { "settings".into() } else { String::new() },
+        "" | "org.gnome.NautilusPreviewer" => return String::new(),
+        _ => {}
+    }
+    let k = a.s.apps.lookup(&w.app_id).map_or(w.app_id.clone(), |e| e.id.clone());
+    pins(a).into_iter().find(|p| p.eq_ignore_ascii_case(&k) || p.eq_ignore_ascii_case(&w.app_id)).unwrap_or(k)
+}
+fn windows(a: &App, key: &str) -> Vec<niri::Window> {
+    a.s.niri.windows.iter().filter(|w| a.s.dock.keys.get(&w.id).is_some_and(|k| k == key)).cloned().collect()
+}
+/// Everything on the dock, left to right; "|" is a divider
+fn slots(a: &App, pins: &[String]) -> Vec<String> {
+    let mut run: Vec<String> = a.s.dock.keys.values().filter(|k| !k.is_empty() && !pins.contains(k)).cloned().collect();
+    run.sort();
+    run.dedup();
+    let mut v = pins.to_vec();
+    if !run.is_empty() {
+        v.push("|".into());
+        v.extend(run);
+    }
+    v.extend(["|".into(), "trash".into()]);
+    v
+}
+fn name_of(a: &mut App, key: &str) -> String {
+    special(key).map(|s| s.0.to_string()).or_else(|| a.s.apps.lookup(key).map(|e| e.name.clone())).unwrap_or(key.into())
+}
+
+/// Whether a window of the visible workspace reaches into the dock's strip. niri doesn't say
+/// where tiled windows are, but they always fill the height.
+fn covered(a: &App, out: &str) -> bool {
+    let size = a.store.num("dock", "iconSize", 50.);
+    let h = a.out(out).h as f64 - (size + 19. + FLOOR as f64);
+    let Some(ws) = a.s.niri.spaces.iter().find(|w| w.output == out && w.active) else { return false };
+    a.s.niri.windows.iter().filter(|w| w.workspace == Some(ws.id)).any(|w| w.pos.map_or(!w.floating, |p| p.1 + w.size.1 > h))
+}
+pub fn niri_changed(a: &mut App, before: &[niri::Window]) {
+    let ids = |l: &[niri::Window]| l.iter().map(|w| (w.id, w.app_id.clone(), w.app_id == "macshell" && w.title.contains("Settings"))).collect::<Vec<_>>();
+    if ids(before) != ids(&a.s.niri.windows) || a.s.dock.keys.is_empty() {
+        a.s.apps.refresh();
+        let l = a.s.niri.windows.clone();
+        a.s.dock.keys = l.iter().map(|w| (w.id, key_of(a, w))).collect();
+        let n: Vec<String> = a.s.dock.launching.iter().filter(|(k, v)| windows(a, k).len() > v.0).map(|k| k.0.clone()).collect();
+        n.iter().for_each(|k| drop(a.s.dock.launching.remove(k)));
+    }
+    update(a);
+}
+/// Shows and hides the docks
+pub fn update(a: &mut App) {
+    let outs = a.outs.clone();
+    a.s.dock.docks.retain(|k, _| outs.iter().any(|o| o.name == *k));
+    let forced = a.s.dock.forced;
+    for o in outs {
+        let busy = a.s.dock.docks.get(&o.name).is_some_and(|d| d.menu || d.drag.is_some());
+        let show = !covered(a, &o.name) || a.s.niri.overview || forced || busy;
+        let open = a.s.dock.docks.get(&o.name).is_some_and(|d| a.is_open(d.win));
+        if show && !open {
+            a.s.dock.trash = std::fs::read_dir(format!("{}/.local/share/Trash/files", crate::sys::home())).map_or(0, |d| d.count());
+            let win = a.open(Spec { layer: if forced { Layer::Overlay } else { Layer::Top }, anchor: Anchor::BOTTOM, size: (600, 175), ..Spec::layer("Dock", &o.name, view) });
+            let from = if a.theme.calm { 0. } else { 1. };
+            a.s.dock.docks.insert(o.name.clone(), Dock { win, slide: Tween::new(from, 0., 260, Ease::Out), grow: Tween::still(0.), pointer: 0., pressed: None, drag: None, menu: false });
+        } else if let (true, Some(d)) = (open, a.s.dock.docks.get_mut(&o.name)) {
+            d.slide.go(if show { 0. } else { 1. }, 260, if show { Ease::Out } else { Ease::In });
+        }
+    }
+    a.redraw("Dock");
+}
+pub fn menu_closed(a: &mut App) {
+    if a.s.dock.docks.values().any(|d| d.menu) {
+        a.s.dock.docks.values_mut().for_each(|d| d.menu = false);
+        release(a);
+        update(a);
+    }
+}
+/// A forced dock goes away soon after the pointer is off it.
+fn release(a: &mut App) {
+    let mut t = a.s.dock.timer.take();
+    a.cancel(&mut t);
+    if a.s.dock.forced {
+        a.s.dock.timer = Some(a.after(2500, |a| {
+            a.s.dock.timer = None;
+            let in_use = a.s.dock.docks.values().any(|d| d.grow.to > 0. || d.menu || d.drag.is_some());
+            if in_use { release(a) } else { force(a, false) }
+        }));
+    }
+}
+fn force(a: &mut App, on: bool) {
+    a.s.dock.forced = on;
+    // The layer has to change, so a hidden or lower dock is opened again.
+    if on {
+        for d in a.s.dock.docks.values().map(|d| d.win).collect::<Vec<_>>() {
+            a.place(d, |s| s.layer = Layer::Overlay);
+        }
+        release(a);
+    }
+    update(a);
+}
+pub fn ipc(a: &mut App, args: &[&str]) -> crate::ipc::Answer {
+    let on = !a.s.dock.forced;
+    (args == ["toggle"]).then(|| { force(a, on); String::new() })
+}
+
+fn launch(a: &mut App, key: &str) {
+    let Some(e) = a.s.apps.by_id(key).or_else(|| a.s.apps.lookup(key)) else { return };
+    let n = windows(a, key).len();
+    a.s.dock.launching.insert(key.into(), (n, Instant::now()));
+    a.launch(&e, None);
+}
+fn activate(a: &mut App, key: &str) {
+    force(a, false);
+    let w = windows(a, key);
+    match key {
+        "trash" => a.niri_spawn(&["nautilus", "trash:///"]),
+        "launchpad" => crate::ipc::shell(a, &["spotlight", "toggle"]),
+        _ if !w.is_empty() => {
+            // Again on the focused app: its next window
+            let n = w.iter().position(|w| w.focused).map_or(0, |i| (i + 1) % w.len());
+            a.focus_window(w[n].id);
+        }
+        "settings" => crate::ipc::shell(a, &["settings", "toggle"]),
+        _ => launch(a, key),
+    }
+}
+fn menu_for(a: &mut App, key: &str) -> Vec<Item> {
+    let k = key.to_string();
+    let open = item("Open", move |a| activate(a, &k));
+    if key == "trash" {
+        let mut v = vec![open];
+        if a.s.dock.trash > 0 {
+            v.extend([line(), item("Empty Trash…", |a| crate::dialogs::show(a, "trash"))]);
+        }
+        return v;
+    }
+    let (wins, name) = (windows(a, key), name_of(a, key));
+    let mut v: Vec<Item> = wins.iter().take(10).map(|w| {
+        let id = w.id;
+        item(if w.title.is_empty() { &name } else { &w.title }, move |a| a.focus_window(id)).check(w.focused)
+    }).collect();
+    let mut add = |l: Vec<Item>| {
+        if !v.is_empty() && !l.is_empty() {
+            v.push(line());
+        }
+        v.extend(l);
+    };
+    if let (None, Some(e)) = (special(key), a.s.apps.lookup(key)) {
+        add(e.actions.iter().take(8).enumerate().map(|(i, x)| {
+            let e = e.clone();
+            item(&x.name, move |a| a.launch(&e, Some(i)))
+        }).collect());
+    }
+    let (p, k) = (pins(a), key.to_string());
+    let pinned = p.contains(&k);
+    let p = std::cell::RefCell::new(p);
+    add(vec![item(if pinned { "Remove from Dock" } else { "Keep in Dock" }, move |a| {
+        if pinned { p.borrow_mut().retain(|x| *x != k) } else { p.borrow_mut().push(k.clone()) }
+        let p = p.borrow().clone();
+        save_pins(a, p);
+    })]);
+    add(if wins.is_empty() { vec![open] } else {
+        vec![item("Show All Windows", |a| a.niri("ToggleOverview", json!(null))), item("Quit", move |a| wins.iter().for_each(|w| a.close_window(w.id)))]
+    });
+    v
+}
+
+struct Row {
+    x: Vec<f32>,
+    w: Vec<f32>,
+    k: Vec<f32>,
+    left: f32,
+    total: f32,
+    rest: f32,
+}
+fn rest_width(key: &str, size: f32) -> f32 {
+    if key == "|" { 15. } else { size + GAP }
+}
+/// Fisheye: each icon grows with its closeness to the pointer, and the row is shifted so that
+/// whatever is under the pointer stays under it.
+fn arrange(slots: &[String], size: f32, pointer: f32, amount: f32) -> Row {
+    let rest: f32 = slots.iter().map(|k| rest_width(k, size)).sum();
+    let p = pointer.clamp(0., rest);
+    let (mut at, mut sum, mut anchor) = (0., 0., 0.);
+    let mut o = Row { x: vec![], w: vec![], k: vec![], left: 0., total: 0., rest };
+    for key in slots {
+        let w = rest_width(key, size);
+        let d = (at + w / 2. - p).abs();
+        let k = if key == "|" || d >= REACH { 1. } else { 1. + (PEAK - 1.) * amount * (std::f32::consts::PI * d / (2. * REACH)).cos().powi(2) };
+        if p >= at {
+            anchor = sum + ((p - at) / w).min(1.) * w * k;
+        }
+        o.w.push(w * k);
+        o.k.push(k);
+        at += w;
+        sum += w * k;
+    }
+    o.left = p - anchor;
+    o.total = sum;
+    let mut x = o.left;
+    for w in &o.w {
+        o.x.push(x);
+        x += w;
+    }
+    o
+}
+fn hit(slots: &[String], size: f32, pointer: f32) -> Option<usize> {
+    let mut at = 0.;
+    for (i, k) in slots.iter().enumerate() {
+        at += rest_width(k, size);
+        if pointer < at {
+            return (pointer >= 0. && k != "|").then_some(i);
+        }
+    }
+    None
+}
+
+fn view(a: &mut App, ui: &mut Ui) {
+    let size = a.store.num("dock", "iconSize", 50.) as f32;
+    let bar_h = size + PAD * 2. + 5.;
+    let magnify = a.store.bool("dock", "magnify", true) && !ui.th.calm;
+    let out = ui.out.clone();
+    let Some(d) = a.s.dock.docks.get(&out) else { return };
+    let (slide, grow, pointer, drag, menu_open) = (d.slide, d.grow, d.pointer, d.drag.clone(), d.menu);
+    let s = ui.tween(&slide);
+    if s >= 1. {
+        let id = ui.win;
+        a.after(0, move |a| {
+            a.close(id);
+            a.s.dock.docks.retain(|_, d| d.win != id);
+        });
+        return ui.input_only(vec![]);
+    }
+    let amount = ui.tween(&grow);
+    let pin = drag.as_ref().map_or_else(|| pins(a), |d| d.3.clone());
+    let keys = slots(a, &pin);
+    let row = arrange(&keys, size, pointer, if magnify { amount } else { 0. });
+    ui.resize(row.rest + 2. * SIDE, 175.);
+    let origin = SIDE;
+    let th = ui.th;
+    let g = r(origin + row.left - PAD, ui.h - FLOOR - bar_h + s * (bar_h + FLOOR + 8.), row.total + PAD * 2., bar_h);
+    ui.c.shadow(g, 20., 14., 3., 0.22 * (1. - s));
+    ui.blur(g, 20.);
+    ui.c.rect(g, 20., if th.light { Col::WHITE.a(0.42) } else { Col(0.13, 0.13, 0.15, 0.45) });
+    ui.c.border(g, 20., 1., Col::WHITE.a(if th.light { 0.6 } else { 0.2 }));
+
+    // The pointer area reaches up over grown icons, and down to the screen edge.
+    let up = if ui.mouse.is_some() && magnify { (PEAK - 1.) * size } else { 0. };
+    let area = r(g.x, g.y - up, g.w, ui.h - g.y + up);
+    ui.input_only(if slide.to > 0. { vec![] } else { vec![area] });
+    let o = out.clone();
+    ui.enter(area, move |a, on| {
+        if let Some(d) = a.s.dock.docks.get_mut(&o) {
+            d.grow.go(if on && !d.menu { 1. } else { 0. }, 140, Ease::Out);
+        }
+        if !on { release(a) }
+        a.redraw("Dock");
+    });
+    let o = out.clone();
+    ui.on(area, move |a, e| pointer_event(a, &o, e, origin, size));
+
+    let hovered = if ui.mouse.is_some_and(|m| area.has(m)) && drag.is_none() && !menu_open { hit(&keys, size, pointer) } else { None };
+    let focus = a.focused_window().and_then(|w| a.s.dock.keys.get(&w.id).cloned());
+    let out_of = drag.as_ref().is_some_and(|d| d.2 < -70.);
+    let mut label = None;
+    for (i, key) in keys.iter().enumerate() {
+        let (x, w) = (origin + row.x[i], row.w[i]);
+        if key == "|" {
+            ui.c.rect(r(x + w / 2. - 0.5, g.y + (bar_h - size) / 2. + 2., 1., size - 4.), 0., th.ink.a(0.28));
+            continue;
+        }
+        let z = size * row.k[i];
+        let mut b = r(x + (w - z) / 2., g.y + PAD + size - z, z, z);
+        let dragged = drag.as_ref().filter(|d| d.0 == *key);
+        if let Some(d) = dragged {
+            (b.x, b.y) = (origin + d.1 - z / 2., (g.y + d.2 - z / 2.).min(g.y + PAD).max(0.));
+        } else if let Some((_, since)) = a.s.dock.launching.get(key) {
+            let t = since.elapsed().as_secs_f32();
+            if t < 9. && !th.calm {
+                let p = (t / 0.56).fract() * 2. - 1.;
+                b.y -= 26. * (1. - p * p);
+                ui.again();
+            }
+        }
+        let icon = if key == "trash" && a.s.dock.trash > 0 { "user-trash-full".into() } else { special(key).map_or_else(|| a.s.apps.icon(key), |s| s.1.into()) };
+        let op = if dragged.is_some() && out_of { 0.5 } else { 1. };
+        // Exact at rest; grown icons are shrunk from one large copy.
+        let px = if amount == 0. && drag.is_none() { (z * ui.c.s).round() } else { (size * 2. * ui.c.s).round() } as u32;
+        let img = ui.g.icons.get(&icon, px, th.light).or_else(|| ui.g.icons.get("application-x-executable", px, th.light));
+        if let Some(img) = img {
+            ui.c.image(&img, b, 0., op);
+        }
+        if ui.down.is_some() && hovered == Some(i) {
+            ui.c.rect(b.inset(z * 0.06), z * 0.2, Col::BLACK.a(0.3));
+        }
+        if dragged.is_none() && a.s.dock.keys.values().any(|k| k == key) {
+            ui.c.rect(r(x + w / 2. - 2., g.y + bar_h - 8., 4., 4.), 2., th.ink.a(if focus.as_ref() == Some(key) { 1. } else { 0.6 }));
+        }
+        if hovered == Some(i) && (amount > 0.6 || !magnify) {
+            label = Some((name_of(a, key), x + w / 2., g.y + PAD + size - z - 40.));
+        } else if dragged.is_some() && out_of {
+            label = Some(("Remove".into(), b.cx(), b.y - 32.));
+        }
+    }
+    if let Some((t, cx, y)) = label {
+        let w = ui.width(&t, font(13.).medium()) + 24.;
+        let b = r((cx - w / 2.).clamp(2., ui.w - w - 2.), y.max(2.), w, 27.);
+        let c = Col::hex(if th.light { 0xf2f2f4 } else { 0x333337 });
+        ui.c.shadow(b, 9., 8., 2., 0.3);
+        let mut p = tiny_skia::PathBuilder::new();
+        p.move_to(cx - 7., b.bottom() - 0.5);
+        p.line_to(cx + 7., b.bottom() - 0.5);
+        p.line_to(cx, b.bottom() + 6.);
+        p.close();
+        ui.c.path(&p.finish().unwrap(), c);
+        ui.c.rect(b, 9., c);
+        ui.text(b, &t, font(13.).medium(), Al::Center);
+    }
+}
+
+fn pointer_event(a: &mut App, out: &str, e: Ev, origin: f32, size: f32) {
+    let pin = pins(a);
+    let keys = slots(a, &pin);
+    let h = a.wins.iter().find(|w| w.id == e.win).map_or(175., |w| w.h as f32);
+    let Some(d) = a.s.dock.docks.get_mut(out) else { return };
+    let x = e.x - origin; // the arrangement keeps the point under the pointer in place
+    let at = |p: f32| hit(&keys, size, p).map(|i| keys[i].clone());
+    match e.what {
+        What::Move => d.pointer = x,
+        What::Press(n) => {
+            d.pointer = x;
+            d.pressed = at(x).map(|k| (k, e.x));
+            if let (3, Some(i)) = (n, hit(&keys, size, x)) {
+                let row = arrange(&keys, size, x, 0.);
+                let cx = origin + row.x[i] + row.w[i] / 2.;
+                (d.menu, d.pressed) = (true, None);
+                d.grow.go(0., 140, Ease::Out);
+                let items = menu_for(a, &keys[i]);
+                let w = a.wins.iter().find(|w| w.id == e.win).map_or(0., |w| w.w as f32);
+                let left = (a.out(out).w as f32 - w) / 2.;
+                menu::open(a, "dock", out, At::Above(left + cx, size + 19. + FLOOR + 8.), items);
+                if let Some(d) = a.s.dock.docks.get_mut(out) {
+                    d.menu = true;
+                }
+            }
+        }
+        What::Drag => {
+            let y = e.y - (h - FLOOR - (size + 19.));
+            if let (None, Some((k, from))) = (&d.drag, &d.pressed) {
+                if pin.contains(k) && (e.x - from).abs() > 10. {
+                    d.drag = Some((k.clone(), x, y, pin.clone()));
+                    d.grow = Tween::still(0.);
+                }
+            }
+            if let Some((k, dx, dy, order)) = &mut d.drag {
+                (*dx, *dy) = (x, y);
+                let to = ((x / (size + GAP)).floor().max(0.) as usize).min(order.len() - 1);
+                order.retain(|o| o != k);
+                order.insert(to, k.clone());
+            } else {
+                return;
+            }
+        }
+        What::Release(n, _) => {
+            if let Some((k, _, y, mut order)) = d.drag.take() {
+                d.pressed = None;
+                if y < -70. {
+                    order.retain(|o| *o != k);
+                }
+                save_pins(a, order);
+            } else if let Some((k, _)) = d.pressed.take() {
+                if at(x) == Some(k.clone()) {
+                    match n {
+                        1 => activate(a, &k),
+                        2 if special(&k).is_none() => launch(a, &k),
+                        2 => activate(a, &k),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => return,
+    }
+    a.redraw("Dock");
+}
