@@ -59,7 +59,6 @@ pub struct State {
     pub notes: Vec<Note>,
     next: u64,
     saving: Option<RegistrationToken>,
-    muted: Option<Instant>,
     win: u32,
     cards: Vec<Card>,
     /// The group under the pointer, whose countdown waits
@@ -170,7 +169,7 @@ impl Server {
         let wait = if expire_timeout > 0 { (expire_timeout as u64).clamp(3000, 20000) } else { 0 };
         let (title, body) = (cut(&summary, 300), cut(&body, 3000));
         self.tx.send(move |a| {
-            if a.s.notify.muted.is_some_and(|t| t > Instant::now()) && app_name.eq_ignore_ascii_case("niri") {
+            if a.s.shot.mute_niri.is_some_and(|t| t > Instant::now()) && app_name.eq_ignore_ascii_case("niri") {
                 return;
             }
             let wait = if wait > 0 { wait } else { (a.store.num("notifications", "seconds", 5.) * 1000.) as u64 };
@@ -271,10 +270,6 @@ pub fn focus(a: &App) -> bool {
 }
 pub fn set_focus(a: &mut App, on: bool) {
     a.set("notifications", "focus", on.into());
-}
-/// niri announces window captures; the screenshot thumbnail already does.
-pub fn mute_niri(a: &mut App) {
-    a.s.notify.muted = Some(Instant::now() + Duration::from_secs(5));
 }
 fn resolve(a: &mut App, d: &mut Data) {
     let name = if d.entry.is_empty() { &d.app_name } else { &d.entry };
