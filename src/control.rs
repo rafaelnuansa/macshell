@@ -15,6 +15,8 @@ pub struct State {
     asking: Option<(String, bool)>,
     password: Option<Input>,
     scroll: f32,
+    /// App whose devices are listed
+    unfold: Option<(u64, bool)>,
     tints: HashMap<&'static str, Tween>,
     drag: Option<Drag>,
     scans: Option<RegistrationToken>,
@@ -94,7 +96,7 @@ fn click(a: &mut App, out: &str, page: &str, from: &'static str) {
 fn go(a: &mut App, page: &str) {
     let s = &mut a.s.control;
     let old = std::mem::replace(&mut s.page, page.into());
-    s.scroll = 0.;
+    (s.scroll, s.unfold) = (0., None);
     forget_password(a);
     let mut t = a.s.control.scans.take();
     a.cancel(&mut t);
@@ -184,7 +186,7 @@ fn status(a: &mut App, ui: &mut Ui, right: f32, id: &'static str, page: &'static
     let (left, w) = (right - 27., 27.);
     let out = ui.out.clone();
     a.s.control.at.insert((id, out.clone()), right);
-    let active = a.popup() == NAME && a.s.control.solo && a.s.control.page == page;
+    let active = is_alone(a, page);
     bar::button(ui, left, w, active, move |a, _| click(a, &out, page, id));
     ui.glyph(r(left + 5., 0., 17., bar::height()), icon, 17., ui.th.ink);
     left
@@ -224,6 +226,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     let h = 24. + match (&asking, page.as_str()) {
         (Some(q), _) => ask_height(ui, q),
         (_, "") => main_height(a),
+        (_, "sound") => 38. + sound_height(a).min(sound_most(a, ui)) + 42.,
         _ => 30. + 8. + list_height(rows.len()) + 42.,
     };
     ui.resize(W + 2. * PAD, h + 2. * PAD);
@@ -233,6 +236,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     match (asking, page.as_str()) {
         (Some(q), _) => ask_view(a, ui, x, y, &q),
         (_, "") => main(a, ui, x, y),
+        (_, "sound") => sound(a, ui, x, y),
         _ => list(a, ui, x, y, &page, rows),
     }
 }
@@ -508,10 +512,6 @@ fn rows(a: &App, page: &str) -> Vec<Row> {
             };
             Row { title: d.name.clone(), status, icon: net::bt_icon(&d.icon), on: d.connected, lock: false, act: Rc::new(move |a| net::bt_connect(a, &address, on)) }
         }).collect(),
-        "sound" => a.s.audio.outputs.iter().map(|d| {
-            let name = d.name.clone();
-            Row { title: d.label.clone(), status: String::new(), icon: audio::device_icon(d), on: d.current, lock: false, act: Rc::new(move |a| audio::choose_output(a, &name)) }
-        }).collect(),
         _ => vec![],
     }
 }
@@ -523,17 +523,9 @@ fn list(a: &mut App, ui: &mut Ui, x: f32, mut y: f32, page: &str, rows: Vec<Row>
     let dim = th.ink.a(0.55);
     let (title, more, target, on) = match page {
         "wifi" => ("Wi-Fi", "Wi-Fi Settings…", "wifi", a.s.net.wifi_on),
-        "bluetooth" => ("Bluetooth", "Bluetooth Settings…", "bluetooth", a.s.net.bt_on),
-        _ => ("Sound Output", "Sound Settings…", "sound", true),
+        _ => ("Bluetooth", "Bluetooth Settings…", "bluetooth", a.s.net.bt_on),
     };
-    if a.s.control.solo {
-        ui.text(r(x + 6., y, 180., 30.), title, font(15.).bold(), Al::Left);
-    } else {
-        let back = r(x, y, 150., 30.);
-        let over = ui.click(back, |a| go(a, ""));
-        ui.glyph(r(x, y, 20., 30.), "chevron_left", 20., th.ink.a(if over { 1. } else { 0.8 }));
-        ui.text(r(x + 26., y, 160., 30.), title, font(15.).bold(), Al::Left);
-    }
+    heading(a, ui, x, y, title);
     match page {
         "wifi" => ui.switch(x + IN - 42., y + 4., on, move |a| net::set_wifi(a, !on)),
         "bluetooth" => ui.switch(x + IN - 42., y + 4., on, move |a| net::set_bt(a, !on)),
@@ -545,7 +537,6 @@ fn list(a: &mut App, ui: &mut Ui, x: f32, mut y: f32, page: &str, rows: Vec<Row>
     ui.card(b, 16.);
     if rows.is_empty() {
         let t = match page {
-            "sound" => "No output devices".into(),
             _ if !on => format!("{title} is off"),
             "wifi" => "Looking for networks…".into(),
             _ => "Looking for devices…".into(),
@@ -583,16 +574,155 @@ fn list(a: &mut App, ui: &mut Ui, x: f32, mut y: f32, page: &str, rows: Vec<Row>
         a.redraw(NAME);
     });
     y = b.bottom() + 8.;
-    if !more.is_empty() {
-        let k = r(x, y, IN, 34.);
-        ui.card(k, 12.);
-        let over = ui.click(k, move |a| {
-            a.close_popup();
-            crate::ipc::shell(a, &["settings", "open", target]);
-        });
-        ui.c.rect(k, 12., th.ink.a(if over { 0.08 } else { 0. }));
-        ui.text(r(x + 13., y, IN - 26., 34.), more, font(12.), Al::Left);
+    settings_row(ui, x, y, more, target);
+}
+/// Title of a page, with the way back
+fn heading(a: &App, ui: &mut Ui, x: f32, y: f32, title: &str) {
+    let th = ui.th;
+    if a.s.control.solo {
+        ui.text(r(x + 6., y, 180., 30.), title, font(15.).bold(), Al::Left);
+    } else {
+        let back = r(x, y, 150., 30.);
+        let over = ui.click(back, |a| go(a, ""));
+        ui.glyph(r(x, y, 20., 30.), "chevron_left", 20., th.ink.a(if over { 1. } else { 0.8 }));
+        ui.text(r(x + 26., y, 160., 30.), title, font(15.).bold(), Al::Left);
     }
+}
+fn settings_row(ui: &mut Ui, x: f32, y: f32, label: &str, page: &'static str) {
+    let k = r(x, y, IN, 34.);
+    ui.card(k, 12.);
+    let over = ui.click(k, move |a| {
+        a.close_popup();
+        crate::ipc::shell(a, &["settings", "open", page]);
+    });
+    ui.c.rect(k, 12., ui.th.ink.a(if over { 0.08 } else { 0. }));
+    ui.text(r(x + 13., y, IN - 26., 34.), label, font(12.), Al::Left);
+}
+
+// ---- sound: devices, and each app with its own volume and device
+const DEV: f32 = 34.;
+const LEVEL: f32 = 34.;
+const APP: f32 = 62.;
+const HEAD: f32 = 26.;
+fn sound_height(a: &App) -> f32 {
+    let s = &a.s.audio;
+    let part = |n: usize| HEAD + LEVEL + DEV * n as f32 + 8.;
+    let open = s.apps.iter().find(|x| Some((x.id, x.input)) == a.s.control.unfold).map_or(0, |x| audio::devices_of(a, x).0.len());
+    12. + part(s.outputs.len()) + part(s.inputs.len()) + HEAD + if s.apps.is_empty() { 30. } else { APP * s.apps.len() as f32 } + DEV * open as f32
+}
+fn sound_most(a: &App, ui: &Ui) -> f32 {
+    (a.out(&ui.out).h as f32 - bar::height() - 160.).clamp(200., 560.)
+}
+/// Mute button and slider
+fn level(ui: &mut Ui, b: R, icon: &str, v: f32, muted: bool, set: impl Fn(&mut App, f32) + 'static, mute: impl Fn(&mut App) + 'static) {
+    ui.icon_button(r(b.x, b.cy() - 13., 26., 26.), icon, 17., true, mute);
+    let t = r(b.x + 34., b.cy() - 9., b.w - 34. - 40., 18.);
+    let v = if muted { 0. } else { v.clamp(0., 1.) };
+    let knob = ui.slider_look(t, v);
+    ui.slide_area(t, v, knob, move |a, k, _| set(a, k));
+    // The wheel scrolls the page.
+    ui.hits.pop();
+    let c = ui.th.dim();
+    ui.text(r(b.right() - 36., b.y, 36., b.h), &format!("{:.0}%", v * 100.), font(11.).color(c), Al::Right);
+}
+fn device(ui: &mut Ui, k: R, d: &audio::Device, input: bool, on: bool, f: impl Fn(&mut App) + 'static) {
+    let th = ui.th;
+    if ui.click(k, f) {
+        ui.c.rect(k, 9., th.ink.a(0.09));
+    }
+    let c = r(k.x + 4., k.cy() - 12., 24., 24.);
+    ui.c.rect(c, 12., if on { th.primary } else { th.ink.a(0.13) });
+    ui.glyph(c, match audio::device_icon(d) { "speaker" if input => "mic", i => i }, 14., if on { th.on } else { th.ink });
+    ui.text(r(k.x + 36., k.y, k.w - 42., k.h), &d.label, font(12.5), Al::Left);
+}
+fn sound(a: &mut App, ui: &mut Ui, x: f32, y: f32) {
+    heading(a, ui, x, y, "Sound");
+    let full = sound_height(a);
+    let b = r(x, y + 38., IN, full.min(sound_most(a, ui)));
+    ui.card(b, 16.);
+    a.s.control.scroll = a.s.control.scroll.clamp(0., full - b.h);
+    ui.list(b, |a, dy| {
+        a.s.control.scroll += dy;
+        a.redraw(NAME);
+    });
+    ui.set_clip(Some((b.inset(1.), 15.)));
+    let (l, w) = (b.x + 10., b.w - 20.);
+    let mut y = b.y + 6. - a.s.control.scroll;
+    let head = |ui: &mut Ui, y: f32, t: &str| {
+        let c = ui.th.dim();
+        ui.text(r(l + 4., y, w, HEAD), t, font(11.5).semi().color(c), Al::Left)
+    };
+    let s = &a.s.audio;
+    let (outs, ins, apps) = (s.outputs.clone(), s.inputs.clone(), s.apps.clone());
+    head(ui, y, "Output");
+    level(ui, r(l, y + HEAD, w, LEVEL), audio::icon(a), s.volume, s.muted, set_volume, |a| audio::set_mute(a, !a.s.audio.muted, false));
+    y += HEAD + LEVEL;
+    for d in &outs {
+        let n = d.name.clone();
+        device(ui, r(l, y, w, DEV), d, false, d.current, move |a| audio::choose_output(a, &n));
+        y += DEV;
+    }
+    y += 8.;
+    head(ui, y, "Input");
+    level(ui, r(l, y + HEAD, w, LEVEL), if s.mic_muted { "mic_off" } else { "mic" }, s.mic, s.mic_muted, audio::set_mic, |a| audio::set_mic_mute(a, !a.s.audio.mic_muted, false));
+    y += HEAD + LEVEL;
+    for d in &ins {
+        let n = d.name.clone();
+        device(ui, r(l, y, w, DEV), d, true, d.current, move |a| audio::choose_input(a, &n));
+        y += DEV;
+    }
+    y += 8.;
+    head(ui, y, "Apps");
+    y += HEAD;
+    if apps.is_empty() {
+        let c = ui.th.dim();
+        ui.text(r(l + 4., y, w, 22.), "No app plays or records right now", font(12.).color(c), Al::Left);
+    }
+    for s in apps {
+        let id = (s.id, s.input);
+        let open = a.s.control.unfold == Some(id);
+        let (devices, at) = audio::devices_of(a, &s);
+        let top = r(l, y, w, 30.);
+        if ui.click(top, move |a| {
+            a.s.control.unfold = (!open).then_some(id);
+            a.redraw(NAME);
+        }) {
+            ui.c.rect(top, 9., ui.th.ink.a(0.09));
+        }
+        stream_icon(ui, r(l + 3., y + 4., 22., 22.), &s);
+        let where_ = at.map_or("", |i| &devices[i].label);
+        let (f, small) = (font(12.5).semi(), font(11.).color(ui.th.dim()));
+        let nw = ui.width(&s.name, f).min(w * 0.42);
+        ui.text(r(l + 34., y, nw + 1., 30.), &s.name, f, Al::Left);
+        ui.text(r(l + 42. + nw, y, w - nw - 66., 30.), where_, small, Al::Right);
+        ui.glyph(r(l + w - 20., y, 16., 30.), if open { "expand_less" } else { "expand_more" }, 16., ui.th.dim());
+        let icon = match (s.input, s.muted) { (true, true) => "mic_off", (true, _) => "mic", (_, true) => "volume_off", _ => "volume_up" };
+        let on = !s.muted;
+        level(ui, r(l, y + 28., w, 30.), icon, s.volume, s.muted, move |a, v| audio::app_volume(a, id, v), move |a| audio::app_mute(a, id, on));
+        y += APP;
+        for (i, d) in devices.iter().enumerate().filter(|_| open) {
+            let n = d.name.clone();
+            device(ui, r(l + 14., y, w - 14., DEV), d, s.input, at == Some(i), move |a| audio::app_device(a, id, &n));
+            y += DEV;
+        }
+    }
+    ui.set_clip(None);
+    settings_row(ui, x, b.bottom() + 8., "Sound Settings…", "sound");
+}
+pub fn stream_icon(ui: &mut Ui, b: R, s: &audio::Stream) {
+    if !s.icons.iter().any(|i| ui.icon(b, i, 1.)) {
+        let c = ui.th.ink;
+        ui.glyph(b, if s.input { "mic" } else { "music_note" }, b.w * 0.8, c);
+    }
+}
+/// The audio icon in the bar was clicked: the sound page alone
+pub fn sound_click(a: &mut App, out: &str, right: f32) {
+    a.s.control.at.insert(("sys:volume", out.into()), right);
+    click(a, out, "sound", "sys:volume");
+}
+/// Its page hangs under an icon of its own.
+pub fn is_alone(a: &App, page: &str) -> bool {
+    a.popup() == NAME && a.s.control.solo && a.s.control.page == page
 }
 
 // ---- password

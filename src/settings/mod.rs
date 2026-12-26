@@ -420,7 +420,7 @@ fn fake(a: &mut App) {
     n.networks = vec![wifi("Home", 80, true, true), wifi("Cafe", 60, false, false), wifi("Office", 45, true, true), wifi("Neighbour", 20, true, false)];
     let bt = |name: &str, icon: &str, battery, paired, connected| Bt { address: name.into(), name: name.into(), icon: icon.into(), battery, paired, connected };
     n.devices = vec![bt("Headphones", "audio-headset", Some(70), true, true), bt("Mouse", "input-mouse", None, true, false), bt("TV", "video-display", None, false, false)];
-    let dev = |l: &str, current| Device { name: l.into(), label: l.into(), current };
+    let dev = |l: &str, current| Device { name: l.into(), label: l.into(), current, ..Device::default() };
     let s = &mut a.s.audio;
     (s.volume, s.mic) = (0.6, 0.4);
     s.outputs = vec![dev("Built-in Speakers", true), dev("Headphones", false)];

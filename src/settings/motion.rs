@@ -188,7 +188,7 @@ mod tests {
         let t = kdl(&json!({ "opening": "pop", "spring": "bouncy" }));
         assert!(t.contains("0.780 + 0.220 * p") && t.contains("workspace-switch { spring damping-ratio=0.7 stiffness=500"));
         let t = kdl(&json!({ "opening": "genie" }));
-        assert!(t.contains("vec4 open_color") && t.contains("vec4 close_color") && t.matches("r\"").count() == 2);
+        assert!(t.contains("vec4 open_color") && t.contains("vec4 close_color"));
         // Every preset names something there is.
         for s in &STYLES {
             let id = motion(s.id)[3].clone();

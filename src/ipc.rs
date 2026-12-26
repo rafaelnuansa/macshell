@@ -69,6 +69,7 @@ pub fn dispatch(a: &mut App, args: &[&str]) -> Result<String, String> {
     let r = match args[0] {
         "spotlight" => crate::spotlight::ipc(a, rest),
         "controlCenter" => crate::control::ipc(a, rest),
+        "keyboard" => crate::keys::ipc(a, rest),
         "logoMenu" => crate::dialogs::ipc(a, rest),
         "start" if rest == ["toggle"] => {
             crate::start::toggle(a, "");

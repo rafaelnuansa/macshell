@@ -148,6 +148,12 @@ fn event(a: &mut App, v: &Value) {
                 }
             }
         }
+        "KeyboardLayoutsChanged" => {
+            let l = &e["keyboard_layouts"];
+            let names = l["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect();
+            return crate::keys::layouts(a, Some(names), l["current_idx"].as_u64().unwrap_or(0) as usize);
+        }
+        "KeyboardLayoutSwitched" => return crate::keys::layouts(a, None, e["idx"].as_u64().unwrap_or(0) as usize),
         "ConfigLoaded" => return if e["failed"] != true { crate::display::sync(a) },
         "OverviewOpenedOrClosed" => s.overview = e["is_open"] == true,
         _ => return,

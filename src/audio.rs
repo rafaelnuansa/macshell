@@ -8,6 +8,22 @@ pub struct Device {
     pub name: String, // for the server
     pub label: String,
     pub current: bool,
+    pub index: u64,
+}
+/// An app that plays or records
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Stream {
+    pub id: u64,
+    /// It records
+    pub input: bool,
+    pub name: String,
+    /// What it plays, when it says so
+    pub title: String,
+    /// Names its icon may have
+    pub icons: Vec<String>,
+    pub volume: f32,
+    pub muted: bool,
+    device: u64,
 }
 #[derive(Default)]
 pub struct State {
@@ -17,11 +33,14 @@ pub struct State {
     pub mic_muted: bool,
     pub outputs: Vec<Device>,
     pub inputs: Vec<Device>,
+    pub apps: Vec<Stream>,
+    app: Latest,
     defaults: (String, String),
     wish: Option<mpsc::Sender<u32>>,
     out: Latest,
     input: Latest,
     late: bool,
+    app_late: bool,
 }
 
 /// One write at a time; of those that wait only the latest counts.
@@ -60,6 +79,7 @@ fn push(a: &mut App, of: fn(&mut App) -> &mut Latest) {
 const OUT: u32 = 1;
 const IN: u32 = 2;
 const DEFAULTS: u32 = 4;
+const APPS: u32 = 8;
 
 /// Devices with volume and mute
 type List = Vec<(Device, f32, bool)>;
@@ -68,6 +88,7 @@ struct News {
     defaults: Option<(String, String)>,
     outs: Option<List>,
     ins: Option<List>,
+    apps: Option<Vec<Stream>>,
 }
 
 fn json(args: &[&str]) -> Option<Value> {
@@ -77,13 +98,36 @@ fn json(args: &[&str]) -> Option<Value> {
     let (t, ok) = output(&v);
     if ok { serde_json::from_str(&t).ok() } else { None }
 }
+fn level(d: &Value) -> f32 {
+    let ch: Vec<f64> = d["volume"].as_object().into_iter().flatten().filter_map(|c| c.1["value"].as_f64()).collect();
+    (ch.iter().sum::<f64>() / ch.len().max(1) as f64 / 65536.) as f32
+}
+fn streams(v: &Value, input: bool) -> Vec<Stream> {
+    v.as_array().into_iter().flatten().filter_map(|d| {
+        let p = |k: &str| d["properties"][k].as_str().unwrap_or("").to_string();
+        let name = [p("application.name"), p("node.name"), p("media.name")].into_iter().find(|s| !s.is_empty())?;
+        let title = p("media.name");
+        // Level meters listen too, and short sounds of the desktop are gone at once.
+        if title.contains("Peak detect") || p("application.id") == "org.PulseAudio.pavucontrol" || p("media.role") == "event" {
+            return None;
+        }
+        let plain = ["playback", "audiostream", "audio stream", "record", "recordstream"].contains(&title.to_lowercase().as_str()) || title == name;
+        Some(Stream {
+            id: d["index"].as_u64()?, input,
+            title: if plain { String::new() } else { title },
+            icons: [p("application.icon_name"), p("application.process.binary"), name.to_lowercase()].into_iter().filter(|s| !s.is_empty()).collect(),
+            volume: level(d), muted: d["mute"] == true,
+            device: d[if input { "source" } else { "sink" }].as_u64().unwrap_or(u64::MAX),
+            name,
+        })
+    }).collect()
+}
 fn list(what: &str) -> Option<List> {
     let v = json(&["list", what])?;
     Some(v.as_array()?.iter().filter(|d| d["properties"]["device.class"] != "monitor").map(|d| {
-        let ch: Vec<f64> = d["volume"].as_object().into_iter().flatten().filter_map(|c| c.1["value"].as_f64()).collect();
         let s = |k: &str| d[k].as_str().unwrap_or("").to_string();
         let label = if s("description").is_empty() { s("name") } else { s("description") };
-        (Device { name: s("name"), label, current: false }, (ch.iter().sum::<f64>() / ch.len().max(1) as f64 / 65536.) as f32, d["mute"] == true)
+        (Device { name: s("name"), label, current: false, index: d["index"].as_u64().unwrap_or(0) }, level(d), d["mute"] == true)
     }).collect())
 }
 
@@ -92,6 +136,7 @@ pub fn start(a: &mut App) {
         defaults: if bits & DEFAULTS != 0 { json(&["info"]).map(|v| (v["default_sink_name"].as_str().unwrap_or("").into(), v["default_source_name"].as_str().unwrap_or("").into())) } else { None },
         outs: if bits & OUT != 0 { list("sinks") } else { None },
         ins: if bits & IN != 0 { list("sources") } else { None },
+        apps: if bits & APPS != 0 { Some([("sink-inputs", false), ("source-outputs", true)].iter().flat_map(|(w, i)| streams(&json(&["list", w]).unwrap_or_default(), *i)).collect()) } else { None },
     }, news);
     a.s.audio.wish = Some(wish.clone());
     std::thread::spawn(move || loop {
@@ -101,11 +146,12 @@ pub fn start(a: &mut App) {
         unsafe { c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }) };
         match c.spawn() {
             Ok(mut c) => {
-                let _ = wish.send(OUT | IN | DEFAULTS);
+                let _ = wish.send(OUT | IN | DEFAULTS | APPS);
                 for l in BufReader::new(c.stdout.take().unwrap()).lines().map_while(Result::ok) {
                     let bits = match l.split(" on ").nth(1).and_then(|w| w.split(' ').next()) {
                         Some("sink") => OUT,
                         Some("source") => IN,
+                        Some("sink-input" | "source-output") => APPS,
                         Some("server") => OUT | IN | DEFAULTS,
                         _ => continue,
                     };
@@ -126,7 +172,29 @@ fn wish(a: &App, bits: u32) {
         let _ = w.send(bits);
     }
 }
-fn news(a: &mut App, n: News) {
+fn news(a: &mut App, mut n: News) {
+    if let Some(mut l) = n.apps.take() {
+        let s = &mut a.s.audio;
+        if s.app.settling() {
+            // The slider is ahead of what was read.
+            for x in &mut l {
+                if let Some(o) = s.apps.iter().find(|o| (o.id, o.input) == (x.id, x.input)) {
+                    (x.volume, x.muted) = (o.volume, o.muted);
+                }
+            }
+            if !s.app_late {
+                s.app_late = true;
+                a.after(300, |a| {
+                    a.s.audio.app_late = false;
+                    wish(a, APPS);
+                });
+            }
+        }
+        if a.s.audio.apps != l {
+            a.s.audio.apps = l;
+            redraw(a);
+        }
+    }
     let s = &mut a.s.audio;
     let before = (s.volume, s.muted, s.mic, s.mic_muted);
     let old = s.defaults.clone();
@@ -232,6 +300,41 @@ fn choose(a: &mut App, cmd: &'static str, name: &str) {
     a.bg(move || output(&["pactl", cmd, &n]), |a, _| wish(a, OUT | IN | DEFAULTS));
 }
 
+/// Runs pactl on one app: `set-sink-input-volume 12 0.5`, or the same of a recording
+fn on_app(a: &mut App, s: (u64, bool), what: &str, v: String) {
+    let kind = if s.1 { "source-output" } else { "sink-input" };
+    let cmd = if what == "move" { format!("move-{kind}") } else { format!("set-{kind}-{what}") };
+    let work = move || drop(output(&["pactl", &cmd, &s.0.to_string(), &v]));
+    if what == "volume" { write(a, |a| &mut a.s.audio.app, work) } else { a.bg(work, |a, _| wish(a, APPS)) }
+}
+pub fn app_volume(a: &mut App, s: (u64, bool), v: f32) {
+    let v = v.clamp(0., 1.);
+    if let Some(x) = a.s.audio.apps.iter_mut().find(|x| (x.id, x.input) == s) {
+        x.volume = v;
+        if x.muted && v > 0. {
+            app_mute(a, s, false);
+        }
+    }
+    on_app(a, s, "volume", ((v * 65536.).round() as u32).to_string());
+    redraw(a);
+}
+pub fn app_mute(a: &mut App, s: (u64, bool), on: bool) {
+    if let Some(x) = a.s.audio.apps.iter_mut().find(|x| (x.id, x.input) == s) {
+        x.muted = on;
+    }
+    on_app(a, s, "mute", if on { "1" } else { "0" }.into());
+    redraw(a);
+}
+/// Plays it on, or records it from, another device. The sound server remembers that for the app.
+pub fn app_device(a: &mut App, s: (u64, bool), device: &str) {
+    on_app(a, s, "move", device.into());
+}
+/// Devices the app can use, and which one it does
+pub fn devices_of(a: &App, s: &Stream) -> (Vec<Device>, Option<usize>) {
+    let l = if s.input { &a.s.audio.inputs } else { &a.s.audio.outputs };
+    (l.clone(), l.iter().position(|d| d.index == s.device))
+}
+
 /// For the default output
 pub fn icon(a: &App) -> &'static str {
     let s = &a.s.audio;
@@ -274,4 +377,20 @@ pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
         _ => return None,
     }
     Some(String::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn apps() {
+        let v = serde_json::json!([
+            { "index": 7, "sink": 61, "mute": false, "volume": { "l": { "value": 32768 }, "r": { "value": 32768 } }, "properties": { "application.name": "Brave", "media.name": "Playback", "application.icon_name": "brave-browser" } },
+            { "index": 8, "sink": 61, "properties": { "application.name": "Meter", "media.name": "Peak detect" } },
+        ]);
+        let l = streams(&v, false);
+        assert_eq!((l.len(), l[0].volume, l[0].title.as_str(), l[0].device), (1, 0.5, "", 61));
+        assert_eq!(l[0].icons, ["brave-browser", "brave"]);
+        assert!(streams(&Value::Null, true).is_empty());
+    }
 }

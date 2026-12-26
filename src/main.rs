@@ -32,6 +32,7 @@ mod dialogs;
 mod display;
 mod greeter;
 mod kdl;
+mod keys;
 mod lock;
 mod login;
 mod media;
@@ -84,6 +85,7 @@ pub struct State {
     pub dialogs: dialogs::State,
     pub display: display::State,
     pub greeter: greeter::State,
+    pub keys: keys::State,
     pub lock: lock::State,
     pub login: login::State,
     pub media: media::State,

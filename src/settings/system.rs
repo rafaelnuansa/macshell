@@ -327,6 +327,7 @@ fn action(n: &Node) -> String {
 pub fn load_keyboard(a: &mut App, on: bool) {
     load_config(a, on);
     if on {
+        crate::keys::read(a, true);
         let t = std::fs::read_to_string("/usr/share/X11/xkb/rules/evdev.lst").unwrap_or_default();
         let l = t.lines().skip_while(|l| *l != "! layout").skip(1).take_while(|l| !l.starts_with('!'));
         a.s.settings.data.layouts = l.filter_map(|l| l.trim().split_once(' ')).map(|(id, name)| (id.into(), name.trim().into())).collect();
@@ -341,6 +342,15 @@ pub fn keyboard(p: &mut Page) {
     let (now, l) = (xkb.kid("layout").map_or("", |n| n.arg()).to_string(), p.a.s.settings.data.layouts.clone());
     let at = if now.is_empty() { Some(0) } else { l.iter().position(|x| x.0 == now).map(|i| i + 1) };
     let names = std::iter::once("System default".into()).chain(l.iter().map(|x| x.1.clone())).collect();
+    let more: Vec<String> = now.split(',').filter(|x| !x.is_empty()).map(String::from).collect();
+    // Several share one list of variants, so those are left out then.
+    let write = { let xkb = xkb.clone(); move |a: &mut App, l: &[String]| {
+        let mut x = xkb.clone();
+        x.kids.retain(|k| k.name != "layout" && k.name != "variant");
+        x.kids.push(Node { name: "layout".into(), args: vec![l.join(",")], ..Node::default() });
+        set_node(a, "keyboard", "xkb", Some(x));
+    } };
+    let all = l.clone();
     p.choice_by("Layout", names, at, move |a, i| {
         let mut x = xkb.clone();
         // A variant belongs to its layout.
@@ -349,9 +359,43 @@ pub fn keyboard(p: &mut Page) {
         x.kids.push(Node { name: "layout".into(), args: vec![if i > 0 { l[i - 1].0.clone() } else { String::new() }], ..Node::default() });
         set_node(a, "keyboard", "xkb", Some(x));
     }).words("language input source").note(if now.contains(',') { format!("Now several: {now}") } else { String::new() });
+    let left: Vec<(String, String)> = all.iter().filter(|x| !more.contains(&x.0)).cloned().collect();
+    let (w, have) = (write.clone(), if more.is_empty() { vec!["us".to_string()] } else { more.clone() });
+    p.choice_by("Add another layout", left.iter().map(|x| x.1.clone()).collect(), None, move |a, i| {
+        let mut l = have.clone();
+        l.push(left[i].0.clone());
+        w(a, &l);
+    }).off(more.len() > 3).words("language second input source").note("The bar switches between them");
+    if more.len() > 1 {
+        for id in &more {
+            let (w, rest) = (write.clone(), more.iter().filter(|m| *m != id).cloned().collect::<Vec<_>>());
+            p.button(all.iter().find(|x| x.0 == *id).map_or(id.clone(), |x| x.1.clone()), "Remove", move |a| w(a, &rest)).under();
+        }
+    }
     p.slide_by("Key repeat rate", num("repeat-rate", 25.), (5., 80., 5.), " per second", |a, v| set_input(a, "keyboard", "repeat-rate", Some(format!("{v:.0}")))).undo(num("repeat-rate", 25.) != 25., |a| set_input(a, "keyboard", "repeat-rate", None)).late();
     p.slide_by("Delay until repeat", num("repeat-delay", 600.), (150., 1000., 50.), " ms", |a, v| set_input(a, "keyboard", "repeat-delay", Some(format!("{v:.0}")))).undo(num("repeat-delay", 600.) != 600., |a| set_input(a, "keyboard", "repeat-delay", None)).late();
     p.switch_by("Num Lock at the start", s.kid("numlock").is_some_and(|n| n.arg() != "false"), |a, on| set_input(a, "keyboard", "numlock", Some(on.to_string())));
+    p.group("Input method");
+    match p.a.s.keys.fcitx.clone() {
+        Some(f) => {
+            for (id, _) in &f.items {
+                let (n, id) = (crate::keys::name(p.a, id), id.clone());
+                p.button(n, "Remove", move |a| crate::keys::put(a, &id, false)).off(f.items.len() < 2);
+            }
+            let l: Vec<(String, String)> = p.a.s.keys.methods.iter().filter(|m| !f.items.iter().any(|i| i.0 == m.0)).map(|m| (m.0.clone(), m.1.clone())).collect();
+            p.choice_by("Add an input method", l.iter().map(|m| m.1.clone()).collect(), None, move |a, i| crate::keys::put(a, &l[i].0, true)).words("fcitx fcitx5 ibus pinyin mozc japanese chinese korean language");
+            p.button("More settings of fcitx5", "Open…", crate::keys::configure).words("input method configure shortcut");
+            p.foot("Chinese, Japanese or Korean need a package of their own, such as fcitx5-chinese-addons, fcitx5-mozc or fcitx5-hangul.");
+        }
+        None => drop(p.text("fcitx5", "Not running").note("For languages with more signs than keys")),
+    }
+    p.group("On-screen keyboard");
+    let on = crate::keys::shown(p.a);
+    p.switch_by("Show it", on, |a, _| crate::keys::toggle_screen(a)).words("virtual keyboard touch osk");
+    p.switch("Windows make room for it", "keyboard.push", true).words("virtual keyboard").note("From the next time it opens");
+    p.pick("Size", "keyboard.size", 46., &[(36., "Small"), (46., "Medium"), (58., "Large")]).words("virtual keyboard");
+    let on = crate::bar::items(p.a).iter().any(|i| i == "sys:keyboard");
+    p.switch_by("Keyboard in the bar", on, |a, on| crate::bar::put(a, "sys:keyboard", on.then_some("items"))).note("Click for languages and input methods, right click for the on-screen keyboard");
     let mut l: Vec<(String, String, u8)> = vec![];
     for b in p.a.s.settings.data.config.iter().filter(|n| n.name == "binds").flat_map(|n| &n.kids) {
         let Some(act) = b.kids.first() else { continue };

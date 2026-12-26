@@ -533,6 +533,7 @@ fn page_of(id: &str) -> Option<&'static str> {
         "control" => "control",
         "clock" | "sys:weather" => "weather",
         "sys:volume" | "sys:mic" => "sound",
+        "sys:keyboard" => "keyboard",
         "sys:brightness" | "sys:night" => "display",
         "sys:wifi" => "wifi",
         "sys:bluetooth" => "bluetooth",

@@ -228,6 +228,20 @@ pub fn sound(p: &mut Page) {
         let l = ins.clone();
         p.choice_by("Input device", names(&ins), ins.iter().position(|d| d.current), move |a, i| audio::choose_input(a, &l[i].name)).words("microphone");
     }
+    p.group("Apps");
+    for s in p.a.s.audio.apps.clone() {
+        let id = (s.id, s.input);
+        let kind = if s.input { "Records" } else { "Plays" };
+        let v = if s.muted { 0. } else { (s.volume * 100.).round() };
+        p.slide_by(&s.name, v, (0., 100., 1.), "%", move |a, v| audio::app_volume(a, id, v / 100.)).note(if s.title.is_empty() { kind.into() } else { format!("{kind} {}", s.title) }).words("app volume mixer");
+        p.switch_by("Mute", s.muted, move |a, on| audio::app_mute(a, id, on)).under();
+        let (l, at) = audio::devices_of(p.a, &s);
+        p.choice_by(if s.input { "Records from" } else { "Plays on" }, names(&l), at, move |a, i| audio::app_device(a, id, &l[i].name)).under().words("app output input device");
+    }
+    p.foot(if p.a.s.audio.apps.is_empty() { "Apps show here while they play or record, each with its own volume and device." } else { "The sound server remembers volume and device for each app." });
+    p.group("Bar");
+    let on = crate::bar::items(p.a).iter().any(|i| i == "sys:volume");
+    p.switch_by("Icon in the bar", on, |a, on| crate::bar::put(a, "sys:volume", on.then_some("items"))).words("audio volume plugin").note("Click it for devices and apps, scroll for the volume, right click to mute");
 }
 
 const SAMPLES: [Sample; 6] = [

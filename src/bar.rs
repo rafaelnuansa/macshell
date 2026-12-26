@@ -107,6 +107,7 @@ pub fn time(format: &str, at: Option<i64>) -> String {
     }
 }
 pub fn start(a: &mut App) {
+    add_new(a);
     // Wi-Fi and Bluetooth were part of the Control Center item; a saved bar gets them once.
     if !a.store.bool("bar", "split", false) {
         let have = items(a);
@@ -644,8 +645,27 @@ pub const ZONES: [&str; 3] = ["left", "center", "items"];
 pub fn zone(a: &App, zone: &str) -> Vec<String> {
     match a.store.get("bar", zone).as_array() {
         Some(l) => l.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
-        None => ITEMS.iter().enumerate().filter(|(i, _)| match zone { "left" => *i < 2, "center" => false, _ => *i >= 2 }).map(|(_, i)| i.0.to_string()).collect(),
+        None => ITEMS.iter().enumerate().filter(|(i, _)| match zone { "left" => *i < 2, "center" => false, _ => *i >= 2 }).flat_map(|(_, i)| if i.0 == "wifi" { [&NEW[..], &["wifi"]].concat() } else { vec![i.0] }).map(String::from).collect(),
     }
+}
+/// In the bar from the start, but younger than some people's settings
+const NEW: [&str; 2] = ["sys:keyboard", "sys:volume"];
+/// Puts those into a bar that was arranged before there were any. Once: who removes them means it.
+fn add_new(a: &mut App) {
+    if a.store.bool("bar", "newer", false) {
+        return;
+    }
+    if a.store.get("bar", "items").is_array() {
+        for id in NEW {
+            let mut l = zone(a, "items");
+            if !items(a).iter().any(|i| i == id) {
+                let at = l.iter().position(|i| i == "wifi" || i == "control" || i == "clock").unwrap_or(l.len());
+                l.insert(at, id.into());
+                a.set("bar", "items", serde_json::json!(l));
+            }
+        }
+    }
+    a.set("bar", "newer", true.into());
 }
 /// All ids in the bar
 pub fn items(a: &App) -> Vec<String> {

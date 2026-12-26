@@ -5,14 +5,15 @@ use smithay_client_toolkit::reexports::calloop::RegistrationToken;
 use std::time::{Duration, Instant};
 
 /// Id, name, glyph, what it does
-pub const ALL: [(&str, &str, &str, &str); 23] = [
+pub const ALL: [(&str, &str, &str, &str); 24] = [
     ("user", "User Name", "badge", "Who is signed in; click to lock, log out or change your picture"),
     ("anime", "Anime Friend", "star", "A small character that blinks, listens to music with you and talks when clicked"),
     ("cat", "Bongo Cat", "pets", "Drums along while you type"),
     ("media", "Now Playing", "music_note", "Title of the music; click for cover, controls and lyrics, right click to pause, scroll for the next"),
     ("title", "Window Title", "title", "The active window, in the style you choose; click to centre it"),
     ("weather", "Weather", "partly_cloudy_day", "Temperature outside"),
-    ("volume", "Volume", "volume_up", "Scroll to change, click to mute"),
+    ("volume", "Sound", "volume_up", "Devices and the volume of every app; scroll to change, right click to mute"),
+    ("keyboard", "Keyboard", "keyboard", "Language and input method, and the on-screen keyboard"),
     ("mic", "Microphone", "mic", "Click to mute"),
     ("brightness", "Brightness", "light_mode", "Scroll to change"),
     ("wifi", "Wi-Fi", "wifi", "Name of the network"),
@@ -44,7 +45,7 @@ pub fn is_on(a: &App, id: &str) -> bool {
 }
 /// Those with text that can be hidden
 pub fn has_text(id: &str) -> bool {
-    matches!(id, "media" | "weather" | "volume" | "brightness" | "wifi" | "bluetooth" | "updates" | "uptime")
+    matches!(id, "media" | "weather" | "volume" | "keyboard" | "brightness" | "wifi" | "bluetooth" | "updates" | "uptime")
 }
 /// Does what is due and comes back while one that changes by itself is on
 pub fn update(a: &mut App) {
@@ -55,6 +56,7 @@ pub fn update(a: &mut App) {
         run(&["notify-send", "-a", "Timer", "-i", "alarm-symbolic", "Time is up"]);
     }
     crate::cat::update(a);
+    crate::keys::update(a);
     crate::chibi::update(a);
     if is_on(a, "weather") {
         weather::shown(a);
@@ -99,6 +101,7 @@ fn look(a: &mut App, id: &str) -> Option<(&'static str, String, bool)> {
             (weather::icon(n.code, n.day), weather::degrees(a, n.temp))
         }
         "volume" => (audio::icon(a), format!("{:.0}%", a.s.audio.volume * 100.)),
+        "keyboard" => (if crate::keys::shown(a) { "keyboard_hide" } else { glyph }, crate::keys::short(a)),
         "mic" => (if a.s.audio.mic_muted { "mic_off" } else { "mic" }, String::new()),
         "brightness" if !a.s.bright.present => return None,
         "brightness" => (glyph, format!("{:.0}%", a.s.bright.level * 100.)),
@@ -234,7 +237,11 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32, id: &str) -> f32 {
     let w = 14. + iw + tw + if tw > 0. && iw > 0. { 5. } else { 0. };
     let (x, out) = (right - w, ui.out.clone());
     let owner = format!("sys:{id}");
-    bar::button(ui, x, w, menu::is_open(a, &owner) || (id == "media" && a.popup() == crate::playing::NAME), move |a, n| act(a, id, n, &out, x));
+    bar::button(ui, x, w, menu::is_open(a, &owner) || (id == "media" && a.popup() == crate::playing::NAME) || (id == "volume" && crate::control::is_alone(a, "sound")), move |a, n| if (id, n) == ("volume", 1) {
+        crate::control::sound_click(a, &out, right)
+    } else {
+        act(a, id, n, &out, x)
+    });
     if matches!(id, "volume" | "brightness" | "media") {
         ui.scroll(r(x, 0., w, bar::height()), move |a, dy| match id {
             "volume" => audio::step(a, -dy / 48. * 0.02),
@@ -268,7 +275,8 @@ fn act(a: &mut App, id: &'static str, n: u8, out: &str, x: f32) {
         ("media", _) => media::play_pause(a),
         ("title", _) => a.niri("CenterColumn", serde_json::json!(null)),
         ("weather", _) => shell(a, &["notifications", "toggle"]),
-        ("volume", 3) => shell(a, &["controlCenter", "open", "sound"]),
+        ("keyboard", 3) => crate::keys::toggle_screen(a),
+        ("keyboard", _) => crate::keys::open(a, &owner, out, x),
         ("volume", _) => {
             let m = !a.s.audio.muted;
             audio::set_mute(a, m, true);

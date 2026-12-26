@@ -24,7 +24,7 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers},
         pointer::{CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer},
     },
     session_lock::{SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface, SessionLockSurfaceConfigure},
@@ -37,6 +37,7 @@ use smithay_client_toolkit::{
 };
 pub use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 use std::time::{Duration, Instant};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1};
 
 pub type Job = Box<dyn FnOnce(&mut App) + Send>;
 #[derive(Clone)]
@@ -167,6 +168,7 @@ pub struct Wl {
     viewporter: Option<WpViewporter>,
     fractions: Option<WpFractionalScaleManagerV1>,
     idle: Option<ZwpIdleInhibitManagerV1>,
+    typing: Option<ZwpVirtualKeyboardManagerV1>,
     inhibitor: Option<ZwpIdleInhibitorV1>,
     pointer: Option<ThemedPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -483,6 +485,10 @@ impl App {
         self.gfx.as_mut().expect("not from inside a view: use ui.g there")
     }
     /// Keeps the screen on
+    /// A keyboard that types what we say
+    pub fn virtual_keyboard(&self) -> Option<ZwpVirtualKeyboardV1> {
+        Some(self.wl.typing.as_ref()?.create_virtual_keyboard(self.wl.seat.as_ref()?, &self.wl.qh, Quiet))
+    }
     pub fn inhibit_idle(&mut self, on: bool) {
         if let Some(i) = self.wl.inhibitor.take() {
             i.destroy();
@@ -863,6 +869,7 @@ pub fn main_loop(greeter: bool, start: fn(&mut App)) {
             viewporter: globals.bind(&qh, 1..=1, Quiet).ok(),
             fractions: globals.bind(&qh, 1..=1, Quiet).ok(),
             idle: globals.bind(&qh, 1..=1, Quiet).ok(),
+            typing: globals.bind(&qh, 1..=1, Quiet).ok(),
             inhibitor: None,
             pointer: None,
             keyboard: None,
@@ -1068,6 +1075,9 @@ impl KeyboardHandler for App {
         self.key(e, true);
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn update_keymap(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, m: Keymap<'_>) {
+        crate::keys::keymap(self, m.as_string());
+    }
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
         self.wl.mods = m;
         if let Some((id, f)) = self.wins.iter().find(|w| w.focused).and_then(|w| Some((w.id, w.spec.mods?))) {
