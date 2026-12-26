@@ -674,7 +674,7 @@ fn options(p: &mut Page, id: &str) {
             p.switch("Bold", "user.bold", false).under();
         }
         "sys:anime" => {
-            let who: Vec<_> = doll::BUSTS.iter().chain(&doll::CHIBIS).map(|w| (w.id, w.name)).collect();
+            let who: Vec<_> = doll::BUSTS.iter().chain(&doll::CHIBIS).chain(&doll::FAMOUS).map(|w| (w.id, w.name)).collect();
             p.choice("Who", "anime.who", "yuki", &who).under();
             p.switch("Sleeps at night", "anime.sleep", true).under().note("From 23:00 to 6:00, unless music plays");
         }
@@ -798,12 +798,11 @@ pub fn desktop(p: &mut Page) {
             ("Remove", false, Rc::new(move |a, _| desk::remove(a, id))),
         ]).icon(k.2).note(k.1);
         if chibi::KINDS.contains(&w.kind.as_str()) {
-            let l = desk::cast(&w.kind);
+            let (l, own) = (desk::cast(&w.kind), w.arg.starts_with('/'));
             p.choice_by("Who", l.iter().map(|c| c.name.to_string()).collect(), l.iter().position(|c| c.id == w.arg), move |a, i| desk::change(a, id, |w| w.arg = l[i].id.into())).under().words("anime chibi character");
+            p.button("Own picture", if own { "Another…" } else { "Choose…" }, move |a| super::ask(a, false, move |a, path| desk::change(a, id, |w| w.arg = path))).under().note("Best a PNG without background").words("anime png");
             p.choice_by("Show", desk::WHEN.iter().map(|x| x.1.to_string()).collect(), desk::WHEN.iter().position(|x| x.0 == w.when), move |a, i| desk::change(a, id, |w| w.when = desk::WHEN[i].0.into())).under().words("always hide app window visible");
         }
     }
-    p.group("Characters");
-    p.choice("Talk by themselves", "anime.chatter", "some", &[("off", "Never"), ("some", "Now and then"), ("often", "Often")]).words("anime chibi speak").note("Click one to pat it, or right-click it and choose Talk");
-    p.switch("Sleep at night", "anime.sleep", true).words("anime chibi").note("From 23:00 to 6:00, unless music plays");
+    p.link("Characters, and how they talk", "Characters", |a| super::go(a, "characters")).words("anime chibi ai");
 }

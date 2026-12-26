@@ -23,6 +23,7 @@ mod wallpaper;
 mod ai;
 mod audio;
 mod battery;
+mod brain;
 mod bright;
 mod center;
 mod chibi;

@@ -1,8 +1,8 @@
 //! Small anime characters: they blink, sleep at night, listen along to music, wave, jump and
 //! talk, by themselves and when spoken to. Also the item "sys:anime" of the bar.
-use crate::{app::{App, Spec}, bar, desktop, doll::{self, Mood, Pose}, extras, gfx::*, media, ui::*, weather};
-use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::Keysym as K};
-use std::{collections::HashMap, time::Instant};
+use crate::{app::{App, Spec}, bar, brain, desktop, doll::{self, Mood, Pose}, extras, gfx::*, media, ui::*, weather};
+use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::Keysym as K, shell::wlr_layer::Anchor};
+use std::{collections::HashMap, path::Path, time::Instant};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
@@ -25,6 +25,12 @@ pub struct State {
     held: Option<Id>,
     /// What is being typed to one
     chat: Option<(Id, Input)>,
+    /// What was said with each, oldest first: (by the user?, text)
+    talks: HashMap<Id, Vec<(bool, String)>>,
+    /// Waits for an answer
+    busy: Option<Id>,
+    /// Characters from the user's own files; None while loading, or when it is no picture
+    own: HashMap<(String, u32), Option<Img>>,
     /// The minute it last thought of saying something
     minute: String,
     drawn: HashMap<(&'static str, Mood, Pose, bool, bool, u32), Img>,
@@ -53,7 +59,6 @@ fn look(a: &App, key: Id) -> (Mood, Pose) {
 }
 /// Fits it into `b`, standing on its lower edge. `whole`: from head to foot, or else the bust
 pub fn draw(a: &mut App, ui: &mut Ui, b: R, id: &str, key: Id, whole: bool) {
-    let (who, (mood, pose)) = (doll::find(id), look(a, key));
     let music = media::active(a).is_some_and(|p| p.playing);
     let tall = if whole { 1.42 } else { 1.12 };
     let w = b.w.min(b.h / tall);
@@ -70,9 +75,13 @@ pub fn draw(a: &mut App, ui: &mut Ui, b: R, id: &str, key: Id, whole: bool) {
             ui.again();
         }
     }
+    if id.starts_with('/') {
+        return picture(a, ui, r(b.x, b.y + y - (b.bottom() - w * tall), b.w, b.h), id, px);
+    }
+    let (who, (mood, pose)) = (doll::find(id), look(a, key));
     let l = &mut a.s.chibi.drawn;
     // A few sizes and moods are all there is; other screens or sizes start again.
-    if l.len() > 40 {
+    if l.len() > 120 {
         l.clear();
     }
     let img = l.entry((who.id, mood, pose, music, whole, px)).or_insert_with(|| {
@@ -81,9 +90,36 @@ pub fn draw(a: &mut App, ui: &mut Ui, b: R, id: &str, key: Id, whole: bool) {
     }).clone();
     ui.c.image(&img, r(b.cx() - w / 2., y, w, w * tall), 0., 1.);
 }
+/// A character from a file, best a PNG without background
+fn picture(a: &mut App, ui: &mut Ui, b: R, path: &str, px: u32) {
+    let key = (path.to_string(), px);
+    if !a.s.chibi.own.contains_key(&key) {
+        if a.s.chibi.own.len() > 12 {
+            a.s.chibi.own.clear();
+        }
+        a.s.chibi.own.insert(key.clone(), None);
+        a.bg(move || (load(Path::new(&key.0), px, px * 3 / 2, false), key), |a, (p, key)| {
+            a.s.chibi.own.insert(key, p.map(Img::new));
+            redraw(a);
+        });
+        return;
+    }
+    let Some(i) = &a.s.chibi.own[&key] else { return ui.glyph(b, "image", 34., Col::WHITE.a(0.6)) };
+    let (w, h) = (i.width() as f32, i.height() as f32);
+    let k = (b.w / w).min(b.h / h);
+    ui.c.image(i, r(b.cx() - w * k / 2., b.bottom() - h * k, w * k, h * k), 0., 1.);
+}
+pub fn name_of(who: &str) -> String {
+    if who.starts_with('/') {
+        return Path::new(who).file_stem().map_or(String::new(), |s| s.to_string_lossy().replace(['_', '-'], " "));
+    }
+    doll::find(who).name.into()
+}
 /// What it says, in a bubble that ends at `y`
 pub fn bubble(a: &App, ui: &mut Ui, b: R, y: f32, key: Id) {
-    let Some(t) = says(a, key).map(String::from) else { return };
+    // Longer ones are read in the window of the talk.
+    let long = |t: &&str| t.len() < 70 || a.s.chibi.chat.as_ref().is_none_or(|c| c.0 != key);
+    let Some(t) = says(a, key).filter(long).map(String::from) else { return };
     let f = font(12.).medium();
     let most = ui.w - 8. - 20.;
     let (tw, th) = ui.measure(&t, f, most, 3);
@@ -107,7 +143,7 @@ fn say(a: &mut App, key: Id, text: String, act: Option<Act>) {
     let mut t = a.s.chibi.quiet.take();
     a.cancel(&mut t);
     // Longer ones need more time to read.
-    let wait = 2400 + 60 * text.chars().count() as u64;
+    let wait = (2400 + 60 * text.chars().count() as u64).min(12_000);
     let c = &mut a.s.chibi;
     c.says = Some((key, text));
     c.act = act.map(|x| (key, x, Instant::now()));
@@ -224,25 +260,21 @@ fn topic(q: &str) -> &'static str {
     let l: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).collect();
     WORDS.iter().find(|w| w.1.iter().any(|x| l.contains(x))).map_or("", |w| w.0)
 }
-/// "open firefox": the part after the verb
-fn wanted(q: &str) -> Option<String> {
-    let q = q.trim().to_lowercase();
-    let rest = ["open ", "start ", "launch ", "run ", "buka ", "jalankan "].iter().find_map(|v| q.strip_prefix(v))?;
-    Some(rest.trim().to_string()).filter(|r| !r.is_empty())
-}
-fn answer(a: &mut App, q: &str) -> Option<String> {
-    if let Some(name) = wanted(q) {
-        let l = &a.s.apps.list;
-        let shown = || l.iter().filter(|e| !e.hidden);
-        let e = shown().find(|e| e.name.to_lowercase() == name).or_else(|| shown().find(|e| e.name.to_lowercase().contains(&name))).cloned();
-        return Some(match e {
-            Some(e) => {
-                a.launch(&e, None);
-                format!("Here comes {}!", e.name)
-            }
-            None => format!("I can't find an app called {name}."),
-        });
+/// Starts the app with that name, or one that has it in its name
+pub fn open_app(a: &mut App, name: &str) -> String {
+    let l = &a.s.apps.list;
+    let shown = || l.iter().filter(|e| !e.hidden);
+    let e = shown().find(|e| e.name.to_lowercase() == name).or_else(|| shown().find(|e| e.name.to_lowercase().contains(name))).cloned();
+    match e {
+        Some(e) => {
+            a.launch(&e, None);
+            format!("Here comes {}!", e.name)
+        }
+        None => format!("I can't find an app called {name}."),
     }
+}
+/// What it knows without a language model
+fn answer(a: &mut App, q: &str) -> Option<String> {
     let b = &a.s.battery;
     Some(match topic(q) {
         "time" => format!("It's {}.", bar::time("%H:%M", None)),
@@ -271,51 +303,114 @@ fn answer(a: &mut App, q: &str) -> Option<String> {
         _ => return None,
     })
 }
-/// Opens a line to type in, next to it
+const WIDE: f32 = 320.;
+const HIGH: f32 = 330.; // of what was said
+/// Opens the talk, beside it
 pub fn talk(a: &mut App, key: Id) {
     let Some((out, b)) = desktop::place_of(a, key) else { return };
     let o = a.out(&out);
-    let (w, h) = (270., 56.);
-    let x = (b.cx() - w / 2.).clamp(4., (o.w as f32 - w - 4.).max(4.));
-    // Below it, or above where there is no room
-    let y = if b.bottom() + h < o.h as f32 { b.bottom() } else { b.y - h - 24. };
-    let margin = (y.max(0.) as i32, 0, 0, x as i32);
-    a.open_popup(Spec { size: (w as u32, h as u32), margin, fade: 100, ..Spec::layer("chat", &out, view).keys(typed) }, 0., Some(|a| a.s.chibi.chat = None));
+    let (w, h) = (o.w as f32, o.h as f32);
+    let x = if b.right() + WIDE < w { b.right() } else { (b.x - WIDE).max(0.) };
+    // It grows upwards from the feet, as long as all of it has room.
+    let below = (h - b.bottom()).min(h - HIGH - 90.).max(4.);
+    let margin = (0, 0, below as i32, x as i32);
+    a.open_popup(Spec { size: (WIDE as u32, 60), anchor: Anchor::BOTTOM | Anchor::LEFT, margin, fade: 100, ..Spec::layer("chat", &out, view).keys(typed) }, 0., Some(|a| a.s.chibi.chat = None));
     a.s.chibi.chat = Some((key, Input::default()));
     say(a, key, "I'm listening!".into(), Some(Act::Wave));
+}
+fn note(a: &mut App, key: Id, mine: bool, text: &str) {
+    let l = a.s.chibi.talks.entry(key).or_default();
+    l.push((mine, text.into()));
+    if l.len() > 30 {
+        l.remove(0);
+    }
+    a.redraw("chat");
+}
+fn reply(a: &mut App, key: Id, text: String, act: Option<Act>) {
+    note(a, key, false, &text);
+    say(a, key, text, act);
 }
 fn typed(a: &mut App, _: u32, k: &crate::ui::Key) {
     match k.sym {
         K::Escape => a.close_popup(),
         K::Return | K::KP_Enter if !k.repeat => {
+            let busy = a.s.chibi.busy.is_some();
             let Some((key, i)) = &mut a.s.chibi.chat else { return };
             let (key, q) = (*key, i.text.trim().to_string());
-            i.clear();
             if q.is_empty() {
                 return a.close_popup();
             }
-            a.s.chibi.round += 1;
-            let text = if topic(&q) == "name" {
-                format!("I'm {}! Nice to meet you.", desktop::who(a, key))
-            } else {
-                let odd = a.s.chibi.round % 2 == 0;
-                answer(a, &q).unwrap_or_else(|| if odd { "Hmm, I don't know that yet." } else { "Ask me about the time, the weather, music or the battery, or say “open Files”." }.into())
-            };
-            let act = matches!(topic(&q), "love" | "thanks" | "joke").then_some(Act::Hop);
-            say(a, key, text, act);
+            if busy {
+                return;
+            }
+            i.clear();
+            tell(a, key, &q);
         }
         _ => if let Some((_, i)) = &mut a.s.chibi.chat {
             i.key(k);
         },
     }
 }
+fn tell(a: &mut App, key: Id, q: &str) {
+    note(a, key, true, q);
+    let name = desktop::who(a, key);
+    let act = matches!(topic(q), "love" | "thanks" | "joke").then_some(Act::Hop);
+    if let Some(d) = brain::asked(q) {
+        let done = if brain::indonesian(q) { "Oke, siap!" } else { "Okay, done!" };
+        let text = brain::act(a, d).unwrap_or_else(|| done.into());
+        return reply(a, key, text, Some(Act::Hop));
+    }
+    if brain::service(a).id != "off" {
+        a.s.chibi.busy = Some(key);
+        say(a, key, "Hmm, let me think…".into(), None);
+        if topic(q) == "weather" {
+            weather::shown(a);
+        }
+        let talk = a.s.chibi.talks[&key].clone();
+        return brain::ask(a, &name, &talk, move |a, text| {
+            a.s.chibi.busy = None;
+            reply(a, key, text, act);
+        });
+    }
+    a.s.chibi.round += 1;
+    let odd = a.s.chibi.round % 2 == 0;
+    let text = if topic(q) == "name" { format!("I'm {name}! Nice to meet you.") } else {
+        answer(a, q).unwrap_or_else(|| if odd { "Hmm, I don't know that yet. With a language model I could, see Settings, Characters." } else { "Ask me about the time, the weather, music or the battery, or say “open Files”." }.into())
+    };
+    reply(a, key, text, act);
+}
 fn view(a: &mut App, ui: &mut Ui) {
-    let Some((_, i)) = &a.s.chibi.chat else { return };
-    let b = ui.all().inset(8.);
+    let Some((key, i)) = &a.s.chibi.chat else { return };
     let th = ui.th;
-    ui.c.shadow(b, 14., 8., 2., 0.3);
-    ui.c.rect(b, 14., th.raised.a(1.));
-    ui.input(b.inset(4.), i, "Say something…", true, |_| {});
+    let f = font(13.);
+    let most = WIDE - 96.;
+    // From the last one back, as many as fit
+    let mut l: Vec<(bool, &str, f32, f32)> = vec![];
+    let mut high = 0.;
+    let dots = (a.s.chibi.busy == Some(*key)).then_some((false, "…"));
+    for (mine, t) in dots.into_iter().chain(a.s.chibi.talks.get(key).into_iter().flatten().rev().map(|x| (x.0, x.1.as_str()))) {
+        let (w, h) = ui.measure(t, f, most, 14);
+        if high + h + 20. > HIGH && !l.is_empty() {
+            break;
+        }
+        high += h + 20.;
+        l.push((mine, t, w.min(most) + 1., h));
+    }
+    let pad = if l.is_empty() { 0. } else { 10. };
+    ui.resize(WIDE, high + pad + 40. + 8. + 24.);
+    let b = ui.all().inset(12.);
+    ui.input_only(vec![b]);
+    ui.c.shadow(b, 18., 10., 3., 0.3);
+    ui.c.rect(b, 18., th.raised.a(1.));
+    ui.c.border(b, 18., th.line, th.edge);
+    let mut y = b.y + pad;
+    for (mine, t, w, h) in l.into_iter().rev() {
+        let q = r(if mine { b.right() - w - 34. } else { b.x + 10. }, y, w + 24., h + 14.);
+        ui.c.rect(q, 14., if mine { th.primary } else { th.ink.a(0.1) });
+        ui.para(q.x + 12., q.y + 7., w, t, f.color(if mine { th.on } else { th.ink }), 14, Al::Left);
+        y += h + 20.;
+    }
+    ui.input(r(b.x + 8., b.bottom() - 40., b.w - 16., 32.), i, "Say something…", true, |_| {});
 }
 
 #[cfg(test)]
@@ -326,7 +421,5 @@ mod tests {
         for (q, t) in [("What time is it?", "time"), ("jam berapa sekarang", "time"), ("Is it going to rain", "weather"), ("Halo!", "hello"), ("which", ""), ("", "")] {
             assert_eq!(topic(q), t, "{q}");
         }
-        assert_eq!(wanted(" Open Firefox "), Some("firefox".into()));
-        assert!(wanted("open").is_none() && wanted("opener").is_none());
     }
 }

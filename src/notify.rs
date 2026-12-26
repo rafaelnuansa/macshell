@@ -694,8 +694,15 @@ pub fn preview(a: &App, ui: &mut Ui, b: R, style: Option<&'static str>, k: f32) 
 }
 /// Shows a real one, also in Focus; it does not stay in the history.
 pub fn sample(a: &mut App) {
+    banner_of(a, "Aiko", "The tea is ready. Shall we take a short break together?", false);
+}
+/// One of the shell's own; it was asked for, so Focus does not hold it back.
+pub fn own(a: &mut App, title: &str, text: &str) {
+    banner_of(a, title, text, true);
+}
+fn banner_of(a: &mut App, title: &str, text: &str, kept: bool) {
     let wait = (a.store.num("notifications", "seconds", 5.) * 1000.) as u64;
-    show(a, Data { app_name: "macshell".into(), icon_name: "material:chat".into(), title: "Aiko".into(), body: "The tea is ready. Shall we take a short break together?".into(), urgency: 1, wait, ..Data::default() }, true, false);
+    show(a, Data { app_name: "macshell".into(), icon_name: "material:chat".into(), title: cut(title, 300), body: cut(&text.replace('&', "&amp;").replace('<', "&lt;"), 3000), urgency: 1, wait, ..Data::default() }, true, kept);
 }
 
 struct Look {

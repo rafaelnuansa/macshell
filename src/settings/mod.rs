@@ -3,6 +3,7 @@
 //! follow from that. To add a page, write such a function and give it a line in `PAGES`.
 mod advanced;
 mod apptheme;
+mod characters;
 mod devices;
 mod look;
 mod motion;
@@ -44,7 +45,7 @@ impl Def {
         Def { parent: Some(parent), ..self }
     }
 }
-pub static PAGES: [Def; 37] = [
+pub static PAGES: [Def; 38] = [
     page("appearance", "Appearance", "contrast", "dark light accent colour color theme themes font corners nord dracula gruvbox catppuccin material", look::appearance).load(look::load_themes).head("Desktop"),
     page("wallpaper", "Wallpaper", "wallpaper", "background picture desktop", pictures::build).load(pictures::load),
     page("apptheme", "App Themes", "palette", "gtk icons cursor pointer font text size buttons colours apps alacritty", apptheme::page).load(apptheme::load),
@@ -60,6 +61,7 @@ pub static PAGES: [Def; 37] = [
     page("media", "Now Playing", "music_note", "music lyrics cover song player spotify", shell::media).under("plugins"),
     page("calendar", "Calendar", "calendar_month", "date week month clock events now playing", shell::calendar).under("plugins"),
     page("desktop", "Desktop", "wallpaper", "widgets right click menu folder app anime clock photo gif", shell::desktop),
+    page("characters", "Characters", "mood", "anime chibi naruto one piece luffy talk chat ai agent llm ollama gemini groq openrouter", characters::page),
     page("dock", "Dock", "dock_to_bottom", "icons size hide pins", shell::dock),
     page("windows", "Compositor", "web_asset", "niri windows rules floating gaps corners blur shadow animations overview", system::windows).load(system::load_compositor),
     page("motion", "Animations", "animation", "motion speed spring bounce popup window open close effects preset", motion::page).load(system::load_compositor),

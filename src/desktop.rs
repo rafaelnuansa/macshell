@@ -110,7 +110,7 @@ pub fn name(a: &mut App, w: &Widget) -> String {
     match w.kind.as_str() {
         "app" => a.s.apps.lookup(&w.arg).map_or(w.arg.clone(), |e| e.name.clone()),
         "folder" | "photo" if !w.arg.is_empty() => spotlight::split(&w.arg).1.into(),
-        "anime" | "chibi" => doll::find(&w.arg).name.into(),
+        "anime" | "chibi" => chibi::name_of(&w.arg),
         k => KINDS.iter().find(|x| x.0 == k).map_or("", |x| x.1).into(),
     }
 }
@@ -171,8 +171,8 @@ pub fn wish(a: &mut App, kind: &'static str, out: &str, at: Option<(f32, f32)>) 
 }
 
 /// Who a character can be
-pub fn cast(kind: &str) -> &'static [doll::Who] {
-    if kind == "chibi" { &doll::CHIBIS } else { &doll::BUSTS }
+pub fn cast(kind: &str) -> Vec<&'static doll::Who> {
+    if kind == "chibi" { doll::CHIBIS.iter().chain(&doll::FAMOUS).collect() } else { doll::BUSTS.iter().collect() }
 }
 
 // ---- what shows
@@ -201,8 +201,8 @@ pub fn in_sight(a: &App, kinds: &[&str]) -> Vec<u64> {
 pub fn place_of(a: &App, id: u64) -> Option<(String, R)> {
     find(a, id).map(|w| (w.out.clone(), r(w.x, w.y, dims(w).0, dims(w).1)))
 }
-pub fn who(a: &App, id: u64) -> &'static str {
-    find(a, id).map_or("", |w| doll::find(&w.arg).name)
+pub fn who(a: &App, id: u64) -> String {
+    find(a, id).map_or(String::new(), |w| chibi::name_of(&w.arg))
 }
 /// Draws the widgets of these kinds again
 pub fn redraw(a: &mut App, kinds: &[&str]) {
@@ -500,7 +500,9 @@ fn widget_menu(a: &mut App, id: u64, out: &str, at: (f32, f32)) {
             let kind = w.kind.clone();
             l.push(sub("Who  ›", move |a| {
                 let now = find(a, id).map_or(String::new(), |w| w.arg.clone());
-                cast(&kind).iter().map(|c| item(c.name, move |a| change(a, id, |w| w.arg = c.id.into())).check(now == c.id)).collect()
+                let mut l: Vec<Item> = cast(&kind).into_iter().map(|c| item(c.name, move |a| change(a, id, |w| w.arg = c.id.into())).check(now == c.id)).collect();
+                l.push(item("Own Picture…", move |a| settings::ask(a, false, move |a, p| change(a, id, |w| w.arg = p))).check(now.starts_with('/')));
+                l
             }));
         }
         "photo" => l.extend([line(), item("Another Picture…", move |a| settings::ask(a, false, move |a, p| change(a, id, |w| w.arg = p)))]),
