@@ -4,6 +4,7 @@
 Run it from the app menu entry (through install-gui.sh), or directly.
 `installer.py --askpass PROMPT` is the password dialog that sudo calls (see askpass.sh).
 """
+import json
 import os
 import subprocess
 import sys
@@ -19,7 +20,8 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)
 LOGO = os.path.join(ROOT, "assets", "macshell-logo.svg")
 HELLO = os.path.join(HERE, "hello.svg")
-BACKGROUND = os.path.join(HERE, "background.svg")
+STATE_DIR = os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state"))
+CACHE_DIR = os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache"))
 LOG = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "macshell-install.log")
 APP_ID = "io.github.rafaelnuansa.macshell.Installer"
 VERSION = "0.1.0"
@@ -29,7 +31,7 @@ CSS = """
 .hero-sub { opacity: 0.7; }
 .credit { font-size: 9pt; opacity: 0.55; letter-spacing: 0.04em; }
 .log { font-family: monospace; font-size: 9pt; }
-window.setup { background-color: #2a1638; }
+window.setup { background-color: #17171c; }
 .dot { min-width: 8px; min-height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.28); }
 .dot.active { min-width: 22px; background: rgba(255, 255, 255, 0.95); }
 .info { color: rgba(255, 255, 255, 0.7); }
@@ -48,6 +50,31 @@ def logo(size):
     img.set_pixel_size(size)
     img.set_halign(Gtk.Align.CENTER)
     return img
+
+
+def blurred_wallpaper():
+    """The desktop wallpaper from macshell's settings, blurred; None when there is none or PIL is missing."""
+    try:
+        with open(os.path.join(STATE_DIR, "macshell", "settings.json")) as f:
+            src = json.load(f)["look"]["wallpaper"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not src or not os.path.exists(src):
+        return None
+    try:
+        from PIL import Image, ImageFilter
+    except ImportError:
+        return None
+    out = os.path.join(CACHE_DIR, "macshell", "installer-background.jpg")
+    if not os.path.exists(out) or os.path.getmtime(out) < os.path.getmtime(src):
+        try:
+            img = Image.open(src).convert("RGB")
+            img.thumbnail((1920, 1080))
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            img.filter(ImageFilter.GaussianBlur(28)).save(out, quality=90)
+        except OSError:
+            return None
+    return out
 
 
 def label(text, css=None, wrap=True, xalign=0.5):
@@ -104,8 +131,10 @@ class Installer(Adw.ApplicationWindow):
 
         self.dots.set_visible(False)  # the greetings have no dots
         # The blurred background sits under everything else.
-        background = Gtk.Picture.new_for_filename(BACKGROUND)
-        background.set_content_fit(Gtk.ContentFit.COVER)
+        background = Gtk.Picture(content_fit=Gtk.ContentFit.COVER)
+        wallpaper = blurred_wallpaper()
+        if wallpaper:
+            background.set_filename(wallpaper)
         overlay = Gtk.Overlay(child=background)
         overlay.add_overlay(self.stack)
         overlay.add_overlay(self.dots)
@@ -123,9 +152,11 @@ class Installer(Adw.ApplicationWindow):
     def hello_page(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
         # "Hello" in a joined script, drawn as an SVG (see hello.svg for the font credit).
-        self.hello = Gtk.Picture.new_for_filename(HELLO)
-        self.hello.set_content_fit(Gtk.ContentFit.CONTAIN)
-        self.hello.set_opacity(0)
+        picture = Gtk.Picture.new_for_filename(HELLO)
+        picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+        # The revealer wipes the greeting in from the left, like writing it.
+        self.hello = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_RIGHT,
+                                  transition_duration=1400, child=picture)
         box.append(self.hello)
         # A click skips the greeting.
         click = Gtk.GestureClick()
@@ -146,16 +177,15 @@ class Installer(Adw.ApplicationWindow):
         anim.play()
 
     def play_hello(self):
-        # Fades in while rising a little, holds, then fades out, like the macOS setup greeting.
-        self.tween(1100, 0, 1, lambda v: self.hello.set_opacity(v))
-        self.tween(1100, 18, 0, lambda v: self.hello.set_margin_bottom(int(v)))
-        self.hello_timer = GLib.timeout_add(2300, self.fade_out_hello)
+        # Written in from the left, held for a moment, then faded out, like the macOS setup greeting.
+        self.hello.set_reveal_child(True)
+        self.hello_timer = GLib.timeout_add(2600, self.fade_out_hello)
         return False
 
     def fade_out_hello(self):
         self.hello_timer = 0
         if not self.hello_done:
-            self.tween(800, 1, 0, lambda v: self.hello.set_opacity(v), self.finish_hello)
+            self.tween(700, 1, 0, lambda v: self.hello.set_opacity(v), self.finish_hello)
         return False
 
     def finish_hello(self):
