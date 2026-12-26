@@ -511,6 +511,33 @@ pub fn control(p: &mut Page) {
     p.button("Control Center", "Open", |a| shell(a, &["controlCenter", "toggle"]));
 }
 
+/// What shows when a key changes the volume and the like
+pub fn osd(p: &mut Page) {
+    use crate::osd;
+    p.group("");
+    p.switch("Show it", "osd.show", true).words("osd overlay volume brightness").note("When a key changes the volume, brightness or a switch");
+    let off = !p.a.store.bool("osd", "show", true);
+    for (key, name, icon) in [("osd.volume", "Volume", "volume_up"), ("osd.mic", "Microphone", "mic"), ("osd.brightness", "Brightness", "light_mode"), ("osd.switches", "Switches and devices", "toggle_on")] {
+        p.switch(name, key, true).off(off).icon(icon).under().words("osd overlay");
+    }
+    p.group("Look");
+    let l = &osd::STYLES[1..];
+    let now = p.a.store.str("osd", "style", "theme").to_string();
+    p.tiles("Style", l.iter().map(|s| s.1.to_string()).collect(), l.iter().position(|s| s.0 == now), (100., 80.), |_, ui, b, i| osd::miniature(ui, b, osd::STYLES[i + 1].0), |a, i| a.set("osd", "style", osd::STYLES[i + 1].0.into())).reset("osd.style").words("osd layout capsule vertical");
+    p.foot("Until you choose one it follows the style of the system.");
+    p.slide("Size", "osd.size", 100., (60., 160., 10.), "%").off(off).words("osd scale large small");
+    p.slide("Corners", "osd.corner", 24., (0., 40., 2.), " px").off(off).words("osd radius round");
+    p.slide("Opacity", "osd.opacity", 100., (20., 100., 5.), "%").off(off).words("osd transparency blur");
+    tone(p, "Colour of the bar", "osd.color", &[], "text");
+    p.switch("Show the percentage", "osd.number", true).off(off).words("osd number text");
+    p.group("Place and time");
+    p.choice("Place on the screen", "osd.position", "top", &osd::PLACES).off(off).words("osd position corner");
+    let gap = osd::usual_gap(p.a);
+    let middle = p.a.store.str("osd", "position", "top") == "center";
+    p.slide("Distance to the edge", "osd.away", gap, (0., 200., 5.), " px").off(off || middle).words("osd margin");
+    p.pick("Stays for", "osd.seconds", 1.4, &[(0.8, "0.8 s"), (1.4, "1.4 s"), (2.5, "2.5 s"), (4., "4 s")]).off(off).words("osd time");
+    p.button("Try it", "Show", osd::sample);
+}
 pub fn notifications(p: &mut Page) {
     p.group("");
     p.switch("Focus", "notifications.focus", false).words("do not disturb silence").note("Banners stay hidden; everything still lands in Notification Center");
@@ -529,10 +556,7 @@ pub fn notifications(p: &mut Page) {
     p.group("Banners");
     p.pick("Show for", "notifications.seconds", 5., &[(3., "3 s"), (5., "5 s"), (10., "10 s"), (20., "20 s")]).words("time timeout").note("Unless the app asks for another time");
     p.choice("Position", "notifications.position", "right", &[("left", "Left"), ("center", "Centre"), ("right", "Right")]);
-    p.group("Volume and brightness display");
-    p.switch("Show it", "osd.show", true).words("osd overlay volume brightness").note("When a key changes the volume, brightness or a switch");
-    p.choice("Place on the screen", "osd.position", "top", &[("top", "Top"), ("center", "Middle"), ("bottom", "Bottom")]).words("osd position");
-    p.pick("Stays for", "osd.seconds", 1.4, &[(0.8, "0.8 s"), (1.4, "1.4 s"), (2.5, "2.5 s"), (4., "4 s")]).words("osd time");
+    p.link("Volume and brightness display", super::def("osd").map_or("", |d| d.name), |a| super::go(a, "osd")).words("osd overlay");
     p.group("Apps");
     let muted: Vec<String> = p.a.store.get("notifications", "muted").as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
     let set = |a: &mut App, l: Vec<String>| a.set("notifications", "muted", json!(l));

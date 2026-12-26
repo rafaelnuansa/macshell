@@ -371,7 +371,7 @@ pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
             let at = l.iter().position(|d| d.current).map_or(0, |i| i + 1);
             if let Some(d) = l.get(at % l.len().max(1)).cloned() {
                 choose_output(a, &d.name);
-                osd::show(a, osd::Osd { title: "Sound Output".into(), icon: device_icon(&d), status: d.label, end_icon: "", level: None, off: false, force: false });
+                osd::show(a, osd::Osd { title: "Sound Output".into(), icon: device_icon(&d), status: d.label, end_icon: "", level: None, off: false, kind: "switches", force: false });
             }
         }
         _ => return None,

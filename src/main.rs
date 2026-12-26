@@ -178,6 +178,7 @@ pub fn setting_changed(a: &mut App, section: &str) {
         }
         "notifications" => notify::settings_changed(a),
         "dock" => dock::update(a),
+        "osd" => osd::sample(a),
         "desktop" => desktop::update(a),
         "anime" => chibi::update(a),
         _ => {}

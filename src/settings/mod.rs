@@ -44,7 +44,7 @@ impl Def {
         Def { parent: Some(parent), ..self }
     }
 }
-pub static PAGES: [Def; 36] = [
+pub static PAGES: [Def; 37] = [
     page("appearance", "Appearance", "contrast", "dark light accent colour color theme themes font corners nord dracula gruvbox catppuccin material", look::appearance).load(look::load_themes).head("Desktop"),
     page("wallpaper", "Wallpaper", "wallpaper", "background picture desktop", pictures::build).load(pictures::load),
     page("apptheme", "App Themes", "palette", "gtk icons cursor pointer font text size buttons colours apps alacritty", apptheme::page).load(apptheme::load),
@@ -76,6 +76,7 @@ pub static PAGES: [Def; 36] = [
     page("input", "Mouse & Touchpad", "mouse", "trackpad scroll speed pointer", system::input).load(system::load_config),
     page("battery", "Battery", "battery_full", "power energy percentage charge", devices::battery),
     page("notifications", "Notifications", "notifications", "focus do not disturb banner", shell::notifications).head("System"),
+    page("osd", "On-Screen Display", "toggle_on", "osd volume brightness overlay popup indicator", shell::osd),
     page("spotlight", "Spotlight", "search", "search clipboard history", shell::spotlight),
     page("weather", "Weather & Clock", "partly_cloudy_day", "city temperature time zone", shell::weather).load(system::load_zones),
     page("lock", "Lock Screen", "lock", "sleep idle password login", system::lock),
