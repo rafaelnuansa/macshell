@@ -35,10 +35,36 @@ window.setup { background-color: #17171c; }
 .dot { min-width: 8px; min-height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.28); }
 .dot.active { min-width: 22px; background: rgba(255, 255, 255, 0.95); }
 .info { color: rgba(255, 255, 255, 0.7); }
+.preview { border-radius: 18px; min-width: 200px; min-height: 124px; }
+.pv-light { background: linear-gradient(160deg, #9fc8f5, #5b9be8); }
+.pv-dark { background: linear-gradient(160deg, #23364f, #101a2b); }
+.pv-win { background: #fbfbfd; border-radius: 9px; margin: 28px 22px 0 22px; min-height: 76px; }
+.pv-win.dark { background: #2a2a2d; }
+.pv-line { background: #9a9ea6; border-radius: 3px; min-height: 6px; margin: 12px 12px 0 12px; }
+.pv-line.dim { background: #d5d8de; min-height: 6px; margin: 8px 12px 0 12px; }
+.pv-line.dark { background: #4b4b50; }
+.pick { border-radius: 22px; padding: 6px; }
+.pick.selected { box-shadow: 0 0 0 3px #ffffff; }
+.swatch { min-width: 40px; min-height: 40px; padding: 0; border-radius: 999px; }
+.swatch.selected { box-shadow: 0 0 0 3px #17171c, 0 0 0 5px #ffffff; }
+.sw-theme { background: linear-gradient(135deg, #0a84ff, #bf5af2, #ff375f); }
+.sw-blue { background: #0a84ff; }
+.sw-purple { background: #bf5af2; }
+.sw-pink { background: #ff375f; }
+.sw-red { background: #ff453a; }
+.sw-orange { background: #ff9f0a; }
+.sw-yellow { background: #ffd60a; }
+.sw-green { background: #30d158; }
+.sw-graphite { background: #8e8e93; }
 """
 
+# Appearance and accent choices, named as macshell's own settings name them.
+APPEARANCES = [("light", "Light"), ("dark", "Dark"), ("auto", "Auto")]
+ACCENTS = [("theme", "Automatic"), ("blue", "Blue"), ("purple", "Purple"), ("pink", "Pink"),
+           ("red", "Red"), ("orange", "Orange"), ("yellow", "Yellow"), ("green", "Green"), ("graphite", "Graphite")]
+
 # The pages after the greetings, in order: the dots at the bottom follow them.
-ORDER = ["welcome", "choose", "confirm", "progress", "done"]
+ORDER = ["welcome", "appearance", "accent", "choose", "confirm", "progress", "done"]
 
 
 def logo(size):
@@ -150,17 +176,44 @@ def column(spacing=18, margin=32):
     return box
 
 
+def save_look(appearance, accent):
+    """Writes the chosen look into macshell's settings, keeping everything else in the file."""
+    state = os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state"))
+    path = os.path.join(state, "macshell", "settings.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    look = data.get("look") if isinstance(data.get("look"), dict) else {}
+    look["light"] = appearance == "light"
+    look["auto"] = appearance == "auto"
+    look["accent"] = accent
+    data["look"] = look
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
 class Installer(Adw.ApplicationWindow):
     def __init__(self, app, backdrop=None):
         super().__init__(application=app, title="macshell installer", default_width=1024, default_height=720)
         self.add_css_class("setup")
         self.action = "install"
+        self.appearance = "dark"
+        self.accent = "theme"
         self.running = False
         self.status = 0
 
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=250)
         self.stack.add_named(self.hello_page(), "hello")
         self.stack.add_named(self.welcome_page(), "welcome")
+        self.stack.add_named(self.appearance_page(), "appearance")
+        self.stack.add_named(self.accent_page(), "accent")
         self.stack.add_named(self.choose_page(), "choose")
         self.stack.add_named(self.confirm_page(), "confirm")
         self.stack.add_named(self.progress_page(), "progress")
@@ -271,9 +324,118 @@ class Installer(Adw.ApplicationWindow):
         go = Gtk.Button(label="Continue", halign=Gtk.Align.CENTER, margin_top=12)
         go.add_css_class("suggested-action")
         go.add_css_class("pill")
-        go.connect("clicked", lambda *_: self.show("choose"))
+        go.connect("clicked", lambda *_: self.show("appearance"))
         box.append(go)
         return box
+
+    def appearance_page(self):
+        box = column()
+        box.append(label("Choose your look", ["title-2"]))
+        box.append(label("You can change this later in macshell's settings.", ["dim-label"]))
+        row = Gtk.Box(spacing=18, halign=Gtk.Align.CENTER, margin_top=6)
+        self.look_cards = {}
+        for value, title in APPEARANCES:
+            card = Gtk.Button(has_frame=False)
+            card.add_css_class("pick")
+            card.set_child(self.card_content(value, title))
+            card.connect("clicked", lambda _b, v=value: self.set_appearance(v))
+            self.look_cards[value] = card
+            row.append(card)
+        box.append(row)
+        self.set_appearance(self.appearance)
+        buttons = Gtk.Box(spacing=12, halign=Gtk.Align.END, margin_top=12)
+        back = Gtk.Button(label="Back")
+        back.connect("clicked", lambda *_: self.show("welcome"))
+        nxt = Gtk.Button(label="Continue")
+        nxt.add_css_class("suggested-action")
+        nxt.add_css_class("pill")
+        nxt.connect("clicked", lambda *_: self.show("accent"))
+        buttons.append(back)
+        buttons.append(nxt)
+        box.append(buttons)
+        return self.scroll(box)
+
+    def card_content(self, value, title):
+        """A small preview of the desktop in that appearance, with its name under it."""
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        preview = Gtk.Box(halign=Gtk.Align.CENTER)
+        preview.add_css_class("preview")
+        if value == "auto":
+            halves = [("pv-light", False), ("pv-dark", True)]
+            preview.set_homogeneous(True)
+            for css, dark in halves:
+                half = Gtk.Box()
+                half.add_css_class(css)
+                half.set_hexpand(True)
+                preview.append(half)
+            win = self.preview_window(dark=False)
+            overlay = Gtk.Overlay(child=preview)
+            overlay.add_overlay(win)
+            col.append(overlay)
+        else:
+            preview.add_css_class("pv-dark" if value == "dark" else "pv-light")
+            overlay = Gtk.Overlay(child=preview)
+            overlay.add_overlay(self.preview_window(dark=value == "dark"))
+            col.append(overlay)
+        col.append(label(title, [], xalign=0.5))
+        return col
+
+    def preview_window(self, dark):
+        win = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.START)
+        win.add_css_class("pv-win")
+        if dark:
+            win.add_css_class("dark")
+        win.set_size_request(200, 124)
+        for css in (["pv-line"], ["pv-line", "dim"], ["pv-line", "dim"]):
+            line = Gtk.Box()
+            for c in css + (["dark"] if dark else []):
+                line.add_css_class(c)
+            win.append(line)
+        return win
+
+    def set_appearance(self, value):
+        self.appearance = value
+        for key, card in self.look_cards.items():
+            if key == value:
+                card.add_css_class("selected")
+            else:
+                card.remove_css_class("selected")
+
+    def accent_page(self):
+        box = column()
+        box.append(label("Accent colour", ["title-2"]))
+        box.append(label("Used for buttons, selections and highlights.", ["dim-label"]))
+        grid = Gtk.FlowBox(max_children_per_line=5, selection_mode=Gtk.SelectionMode.NONE,
+                           homogeneous=True, column_spacing=14, row_spacing=14, halign=Gtk.Align.CENTER, margin_top=8)
+        self.accent_swatches = {}
+        for value, title in ACCENTS:
+            sw = Gtk.Button(has_frame=False, tooltip_text=title)
+            sw.add_css_class("swatch")
+            sw.add_css_class("sw-" + value)
+            sw.connect("clicked", lambda _b, v=value: self.set_accent(v))
+            self.accent_swatches[value] = sw
+            grid.append(sw)
+        box.append(grid)
+        self.set_accent(self.accent)
+        buttons = Gtk.Box(spacing=12, halign=Gtk.Align.END, margin_top=12)
+        back = Gtk.Button(label="Back")
+        back.connect("clicked", lambda *_: self.show("appearance"))
+        nxt = Gtk.Button(label="Continue")
+        nxt.add_css_class("suggested-action")
+        nxt.add_css_class("pill")
+        nxt.connect("clicked", lambda *_: self.show("choose"))
+        buttons.append(back)
+        buttons.append(nxt)
+        box.append(buttons)
+        return self.scroll(box)
+
+    def set_accent(self, value):
+        self.accent = value
+        for key, sw in self.accent_swatches.items():
+            if key == value:
+                sw.add_css_class("selected")
+            else:
+                sw.remove_css_class("selected")
 
     def choose_page(self):
         box = column()
@@ -414,6 +576,9 @@ class Installer(Adw.ApplicationWindow):
                 ("Install the program", "Goes to /usr/local/bin; asks for your password"),
                 ("Set up your files", "Settings you already have are kept"),
             ]
+            look = dict(APPEARANCES)[self.appearance]
+            accent = dict(ACCENTS)[self.accent]
+            steps.append(("Look", f"{look} appearance, {accent.lower()} accent"))
             if self.autostart.get_active():
                 steps.append(("Start at login", "macshell starts now and with every session"))
             if self.greeter.get_active():
@@ -438,6 +603,8 @@ class Installer(Adw.ApplicationWindow):
             self.confirm_steps.append(row)
 
     def start(self):
+        if self.action == "install":
+            save_look(self.appearance, self.accent)
         args = ["./install.sh", "--yes"]
         if self.action == "remove":
             args = ["./install.sh", "--uninstall", "--yes"]
