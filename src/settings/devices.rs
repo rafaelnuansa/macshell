@@ -287,8 +287,9 @@ pub fn battery(p: &mut Page) {
     let at = battery::STYLES.iter().position(|s| s.id == look.style);
     p.tiles("Battery style", battery::STYLES.iter().map(|s| s.name.to_string()).collect(), at, (96., 44.), |a, ui, b, i| {
         strip(ui, b, 9.);
+        let l_clear = a.store.bool("battery", "clear", true);
         let st = &battery::STYLES[i];
-        let l = Look { style: st.id.into(), percent: st.percent.into(), color: st.color.into(), scale: 1., low: 20 };
+        let l = Look { style: st.id.into(), percent: st.percent.into(), color: st.color.into(), scale: 1., low: 20, clear: l_clear };
         let s = Sample { level: 80, ..Sample::of(&a.s.battery) };
         let s = Sample { charging: false, plugged: false, saver: false, ..s };
         let w = battery::width(ui, &l, &s);
@@ -303,6 +304,9 @@ pub fn battery(p: &mut Page) {
         let shown = if !holds && look.percent == "inside" { "beside" } else { &look.percent };
         let (now, ids) = (place.iter().position(|o| o.0 == shown), place.iter().map(|o| o.0).collect::<Vec<_>>());
         p.choice_by("Percentage", place.iter().map(|o| o.1.to_string()).collect(), now, move |a, i| a.set("battery", "percent", ids[i].into())).reset("battery.percent");
+    }
+    if battery::can_clear(&look.style) {
+        p.switch("See-through numbers", "battery.clear", true).words("transparent text cut hole").note("The wallpaper and the bar show through them");
     }
     p.choice("Battery colour", "battery.color", &look.color, &battery::COLORS).words("color");
     p.choice("Battery size", "battery.size", "medium", &[("small", "Small"), ("medium", "Medium"), ("large", "Large")]);

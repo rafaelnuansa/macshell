@@ -384,7 +384,9 @@ pub fn miniature(a: &mut App, ui: &mut Ui, b: R) {
     let o = a.out(&ui.out);
     let k = ui.c.s * b.w / o.w as f32;
     let Some(mut p) = Pixmap::new((b.w * ui.c.s).round() as u32, (b.h * ui.c.s).round() as u32) else { return };
-    let mut sub = Ui { c: Canvas::new(p.as_mut(), k), g: &mut *ui.g, th: ui.th, win: SMALL, out: ui.out.clone(), w: b.w * ui.c.s / k, h: b.h * ui.c.s / k, mouse: None, down: None, focused: false, now: ui.now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, mark: None, tint: None, from: 0., zoom: 1. };
+    let (w, h) = (b.w * ui.c.s / k, b.h * ui.c.s / k);
+    let mut sub = ui.part(p.as_mut(), k, w, h);
+    (sub.win, sub.zoom, sub.focused) = (SMALL, 1., false);
     crate::lock::draw(a, &mut sub, |_| {});
     let again = sub.again;
     drop(sub);

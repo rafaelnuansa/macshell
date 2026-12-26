@@ -52,6 +52,10 @@ pub fn find(id: &str) -> &'static Skin {
     SKINS.iter().find(|s| s.id == id).unwrap_or(&SKINS[0])
 }
 /// "#ff8800" or "ff8800"
+/// A colour as the settings name it: "text", "accent" or a code
+pub fn tone(th: &Theme, name: &str) -> Option<Col> {
+    match name { "text" => Some(th.ink), "accent" => Some(th.primary), c => hex(c) }
+}
 pub fn hex(s: &str) -> Option<Col> {
     let h = s.trim().trim_start_matches('#');
     (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok().map(Col::hex)).flatten()

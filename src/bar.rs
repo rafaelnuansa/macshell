@@ -483,27 +483,29 @@ fn turned(a: &mut App, ui: &mut Ui, id: &str, y: f32) -> f32 {
     const RIGHT: f32 = 600.;
     let (s, h) = (ui.c.s, height());
     let mut strip = tiny_skia::Pixmap::new((RIGHT * s).ceil() as u32, (h * s).ceil() as u32).unwrap();
-    let mut sub = Ui { c: Canvas::new(strip.as_mut(), s), g: &mut *ui.g, th: ui.th, win: ui.win, out: ui.out.clone(), w: RIGHT, h, mouse: None, down: None, focused: ui.focused, now: ui.now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, mark: ui.mark, tint: ui.tint, from: 0., zoom: ui.zoom };
+    let (measuring, wide) = (ui.c.mute, ui.w);
+    let (mouse, down, win) = (ui.mouse, ui.down, ui.win);
+    let mut sub = ui.part(strip.as_mut(), s, RIGHT, h);
     sub.c.mute = true;
     let w = RIGHT - one(a, &mut sub, RIGHT, id);
     if w <= 0. {
         return 0.;
     }
-    if ui.c.mute {
+    if measuring {
         return h;
     }
     // Where the strip's item starts, and where that lands in the bar
     let from = RIGHT - w;
-    let shown = w.min(ui.w);
-    let to = ((ui.w - shown) / 2.).round();
+    let shown = w.min(wide);
+    let to = ((wide - shown) / 2.).round();
     let dx = to - from;
     sub.hits.clear();
     sub.c.mute = false;
     let into = |p: (f32, f32)| (p.0 - dx, p.1 - y);
-    sub.mouse = ui.mouse.map(into);
-    sub.down = ui.down.map(into);
+    sub.mouse = mouse.map(into);
+    sub.down = down.map(into);
     // Animations are kept by place; every cell needs its own.
-    sub.win = ui.win.wrapping_add((y as u32 + 1) << 16);
+    sub.win = win.wrapping_add((y as u32 + 1) << 16);
     one(a, &mut sub, RIGHT, id);
     let (hits, again) = (std::mem::take(&mut sub.hits), sub.again);
     drop(sub);

@@ -2,7 +2,7 @@
 use crate::{app::App, bar, dbus, gfx::*, menu::{self, At, info, item, line}, ui::*};
 use serde_json::json;
 use std::{collections::HashMap, path::PathBuf};
-use tiny_skia::{Color, FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, Point, SpreadMode, Transform};
+use tiny_skia::{BlendMode, Color, FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, SpreadMode, Transform};
 use zbus::{blocking::Connection, zvariant::OwnedValue};
 
 #[derive(Default, Clone, PartialEq, Debug)]
@@ -249,6 +249,12 @@ pub struct Look {
     pub scale: f32,
     /// Red at and below this level
     pub low: u8,
+    /// Number and bolt are holes in the body
+    pub clear: bool,
+}
+/// Styles filled enough for that
+pub fn can_clear(style: &str) -> bool {
+    matches!(style, "pill" | "ios" | "capsule")
 }
 impl Look {
     pub fn of(a: &App) -> Look {
@@ -261,6 +267,7 @@ impl Look {
             color: a.store.str("battery", "color", st.color).into(),
             scale: match a.store.str("battery", "size", "medium") { "small" => 0.88, "large" => 1.12, _ => 1. },
             low: a.store.num("battery", "low", 20.) as u8,
+            clear: a.store.bool("battery", "clear", true),
         }
     }
     fn holds(&self) -> bool {
@@ -377,53 +384,109 @@ pub fn draw(ui: &mut Ui, l: &Look, s: &Sample, x: f32, cy: f32) {
     let track = fill.a(0.42);
     // Digits and bolt on top of the fill
     let over = if cream { dark } else { crate::skins::on(fill) };
-    let t = s.level as f32 / 100.;
+    // Everything lies on whole pixels: between them it looks bent on screens below 100%.
     let px = ui.c.s;
     let snap = |v: f32| (v * px).round() / px;
+    let hair = 1f32.max(1. / px);
     let (w, h, tip) = l.body();
-    let mut x = snap(x);
+    let (w, h, tip) = (snap(w), snap(h), if tip > 0. { snap(tip).max(2. / px) } else { 0. });
+    let (mut x, cy) = (snap(x), snap(cy - h / 2.) + h / 2.);
     if l.beside() {
         let text = format!("{}%", s.level);
         let tw = ui.width(&text, l.font());
         let bx = x + bolt_room(l, s);
-        if l.style == "text" {
-            let c = if fill == th.ink { th.ink } else { fill };
-            ui.text(r(bx, cy - 10., tw + 2., 20.), &text, l.font().semi().color(c), Al::Left);
+        let only = l.style == "text";
+        let c = if only { fill } else { th.ink };
+        let f = if only { l.font().semi() } else { l.font() };
+        if let Some(i) = ink(ui, tw + 4., |ui, b| ui.text(b, &text, f.color(c), Al::Left)) {
+            ui.c.image(&i, r(snap(bx), snap(cy - i.height() as f32 / px / 2.), i.width() as f32 / px, i.height() as f32 / px), 0., 1.);
+        }
+        if only {
             if s.plugged {
                 bolt(ui, r(x, cy - 5.5, 7.5, 11.), c);
             }
             return;
         }
-        ui.text(r(x, cy - 10., tw + 2., 20.), &text, l.font(), Al::Left);
-        x += tw + 6.;
+        x = snap(x + tw + 6.);
     }
     if bolt_room(l, s) > 0. {
         bolt(ui, r(x, cy - 5.5, 7.5, 11.), fill);
         x += 10.;
     }
-    let b = r(snap(x), snap(cy - h / 2.), w, h);
-    if l.style == "icon" && th.icons == Icons::Nerd {
-        return ui.nerd(b, crate::nerd::battery(s), 17. * l.scale, fill);
+    if ui.c.mute {
+        return;
     }
-    let line = th.ink.a(0.5);
-    let nub = |ui: &mut Ui, h: f32, gap: f32, c: Col| ui.c.rect(r(b.right() + gap, snap(b.cy() - h / 2.), tip - gap, h), (tip - gap) / 2., c);
-    // Number and bolt in the middle of the body
-    let content = |ui: &mut Ui, size: f32, c: Col| {
+    let at = r(snap(x), snap(cy - h / 2.), w, h);
+    if l.style == "icon" && th.icons == Icons::Nerd {
+        return ui.nerd(at, crate::nerd::battery(s), 17. * l.scale, fill);
+    }
+    // The body is a picture of its own, so that numbers can be cut out of it.
+    let m = 2. / px;
+    let size = ((w + tip + 2. * m) * px, (h + 2. * m) * px);
+    let Some(mut body) = Pixmap::new(size.0.round() as u32, size.1.round() as u32) else { return };
+    let mut sub = ui.part(body.as_mut(), px, size.0 / px, size.1 / px);
+    let number = shape(&mut sub, l, s, r(m, m, w, h), tip, hair, (fill, track, over));
+    drop(sub);
+    if let Some((z, c)) = number {
+        content(ui, &mut body, r(m, m, w, h), l, s, z, c);
+    }
+    ui.c.image(&body, r(at.x - m, at.y - m, body.width() as f32 / px, body.height() as f32 / px), 0., 1.);
+}
+/// What `f` draws, cut to the pixels it touched, so that it can be set in the middle of something
+fn ink(ui: &mut Ui, w: f32, f: impl FnOnce(&mut Ui, R)) -> Option<Pixmap> {
+    if ui.c.mute {
+        return None;
+    }
+    let s = ui.c.s;
+    let mut p = Pixmap::new((w * s).ceil() as u32 + 2, (28. * s).ceil() as u32)?;
+    f(&mut ui.part(p.as_mut(), s, w, 28.), r(0., 0., w, 28.));
+    let (pw, ph) = (p.width() as usize, p.height() as usize);
+    let used = |x: usize, y: usize| p.data()[(y * pw + x) * 4 + 3] > 50;
+    let xs: Vec<usize> = (0..pw).filter(|x| (0..ph).any(|y| used(*x, y))).collect();
+    let ys: Vec<usize> = (0..ph).filter(|y| (0..pw).any(|x| used(x, *y))).collect();
+    let (x, y) = (*xs.first()? as i32, *ys.first()? as i32);
+    p.clone_rect(tiny_skia::IntRect::from_xywh(x, y, (*xs.last()? as i32 - x + 1) as u32, (*ys.last()? as i32 - y + 1) as u32)?)
+}
+/// Number and bolt in the middle of the body, on top of it or cut out of it
+fn content(ui: &mut Ui, body: &mut Pixmap, b: R, l: &Look, s: &Sample, size: f32, c: Col) {
+    let px = ui.c.s;
+    let text = if l.inside() { s.level.to_string() } else { String::new() };
+    let number = if text.is_empty() { None } else {
         // The body does not grow with the text of the bar.
         let f = font(size / ui.zoom).bold().color(c);
-        let text = if l.inside() { s.level.to_string() } else { String::new() };
-        let tw = if text.is_empty() { 0. } else { ui.width(&text, f) };
-        let bh = (size * 1.02).round();
-        let bw = if s.plugged && text.len() < 3 { (bh * 0.68).round() } else { 0. };
-        let gap = if tw > 0. && bw > 0. { 0.5 } else { 0. };
-        let x = b.cx() - (tw + gap + bw) / 2.;
-        if tw > 0. {
-            ui.text(r(x, b.y, tw + 2., b.h), &text, f, Al::Left);
-        }
-        if bw > 0. {
-            bolt(ui, r(x + tw + gap, b.cy() - bh / 2., bw, bh), c);
-        }
+        let w = ui.width(&text, f) + 4.;
+        ink(ui, w, |ui, b| ui.text(b, &text, f, Al::Left))
     };
+    let bh = (size * 1.02 * px).round();
+    let bw = if s.plugged && text.len() < 3 { (bh * 0.68).round() } else { 0. };
+    let nw = number.as_ref().map_or(0., |n| n.width() as f32);
+    let gap = if nw > 0. && bw > 0. { px.round().max(1.) } else { 0. };
+    let (cx, cy) = (b.cx() * px, b.cy() * px);
+    let x = (cx - (nw + gap + bw) / 2.).round();
+    let Some(mut over) = Pixmap::new(body.width(), body.height()) else { return };
+    if let Some(n) = number {
+        over.draw_pixmap(x as i32, (cy - n.height() as f32 / 2.).round() as i32, n.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+    if bw > 0. {
+        let mut o = ui.part(over.as_mut(), 1., 0., 0.);
+        bolt(&mut o, r(x + nw + gap, (cy - bh / 2.).round(), bw, bh), c);
+    }
+    let paint = PixmapPaint { blend_mode: if l.clear && can_clear(&l.style) { BlendMode::DestinationOut } else { BlendMode::SourceOver }, ..PixmapPaint::default() };
+    body.draw_pixmap(0, 0, over.as_ref(), &paint, Transform::identity(), None);
+}
+/// Draws the body into `b`; returns size and colour of what belongs in its middle.
+fn shape(ui: &mut Ui, l: &Look, s: &Sample, b: R, tip: f32, hair: f32, (fill, track, over): (Col, Col, Col)) -> Option<(f32, Col)> {
+    let th = ui.th;
+    let px = ui.c.s;
+    let snap = |v: f32| (v * px).round() / px;
+    let (w, h, t) = (b.w, b.h, s.level as f32 / 100.);
+    let line = th.ink.a(0.5);
+    let nub = |ui: &mut Ui, h: f32, gap: f32, c: Col| {
+        let (g, h) = (if gap < 1. { gap } else { snap(gap).max(1. / px) }, snap(h));
+        ui.c.rect(r(b.right() + g, snap(b.cy() - h / 2.), tip - g, h), (tip - g) / 2., c)
+    };
+    let mut number = None;
+    let mut content = |_: &mut Ui, size: f32, c: Col| number = Some((size, c));
     let k = l.scale;
     match l.style.as_str() {
         "pill" => {
@@ -447,7 +510,7 @@ pub fn draw(ui: &mut Ui, l: &Look, s: &Sample, x: f32, cy: f32) {
             } else {
                 meter(ui, b.inset(3.), 2.5 * k, t, false, fill, Col::CLEAR);
             }
-            ui.c.border(b, 5. * k, 1.5, c);
+            ui.c.border(b, 5. * k, 1.5f32.max(hair), c);
             nub(ui, (5. * k).round(), 1., c);
             content(ui, (11. * k).round(), if l.inside() || t < 0.5 { th.ink } else { over });
         }
@@ -458,20 +521,20 @@ pub fn draw(ui: &mut Ui, l: &Look, s: &Sample, x: f32, cy: f32) {
             if s.charging || (s.plugged && !l.inside()) {
                 bolt(ui, b.mid(7.5 * k, 11. * k), fill);
             } else if l.inside() {
-                ui.text(b, &s.level.to_string(), font(if s.level > 99 { 7. } else { 9. } * k / ui.zoom).bold(), Al::Center);
+                content(ui, if s.level > 99 { 7. } else { 9. } * k, th.ink);
             }
         }
         "vertical" => {
             let b = r(b.x, b.y + 2., b.w, b.h - 2.);
             ui.c.rect(r(snap(b.cx() - 2.5), b.y - 2., 5., 1.5), 0.7, line);
-            ui.c.border(b, 3., 1., line);
+            ui.c.border(b, 3., hair, line);
             meter(ui, b.inset(2.), 1.5, t.max(0.06), true, fill, Col::CLEAR);
             if s.plugged {
                 bolt(ui, b.mid(7., 10.), if t > 0.5 { over } else { th.ink });
             }
         }
         "bars" => {
-            ui.c.border(b, 4., 1., line);
+            ui.c.border(b, 4., hair, line);
             nub(ui, 4., 1., line);
             let lit = (s.level as f32 / 25.).ceil().max(1.) as i32;
             let each = (b.w - 4. - 4.5) / 4.;
@@ -485,20 +548,21 @@ pub fn draw(ui: &mut Ui, l: &Look, s: &Sample, x: f32, cy: f32) {
             ui.glyph_filled(b, n, h, fill);
         }
         _ => {
-            ui.c.border(b, 4. * k, 1., line);
+            ui.c.border(b, 4. * k, hair, line);
             nub(ui, 4., 1., line);
-            let inner = b.inset(2.);
+            let inner = b.inset(snap(2.).max(2. / px));
             if l.inside() {
                 meter(ui, inner, 2.5, t, false, fill.a(0.4), Col::CLEAR);
                 content(ui, (10. * k).round(), th.ink);
             } else {
                 ui.c.rect(r(inner.x, inner.y, (inner.w * t).max(2.), inner.h), 2.5, fill);
                 if s.plugged {
-                    bolt(ui, b.mid(7.5 * k, 11. * k), if t > 0.5 { over } else { th.ink });
+                    content(ui, (11. * k).round(), if t > 0.5 { over } else { th.ink });
                 }
             }
         }
     }
+    number
 }
 /// Picks a style along with the percentage and colour that suit it
 pub fn choose(a: &mut App, st: &Style) {

@@ -20,6 +20,10 @@ struct Look {
     fill: String,
     label: String,
     color: String,
+    /// Of the other workspaces, of numbers and names, of those that want attention
+    others: String,
+    text: String,
+    urgent: String,
     rainbow: bool,
     /// Icons on all of them, not only the active one
     all: bool,
@@ -39,6 +43,9 @@ impl Look {
             shape: s("shape", "capsule"),
             fill: s("fill", "soft"),
             label: s("label", "none"),
+            others: s("others", "auto"),
+            text: s("text", "auto"),
+            urgent: s("urgent", "auto"),
             rainbow: color == "rainbow",
             color,
             all: a.store.bool("spaces", "all", false),
@@ -60,6 +67,13 @@ impl Look {
             }
             c => crate::skins::hex(c).unwrap_or(th.primary),
         }
+    }
+    /// Colours of the marks that are not active, and of urgent ones
+    fn other(&self, idx: u64, th: &Theme) -> Col {
+        if self.rainbow && self.others == "auto" { self.color(idx, th) } else { crate::skins::tone(th, &self.others).unwrap_or(th.ink) }
+    }
+    fn alarm(&self, th: &Theme) -> Col {
+        crate::skins::tone(th, &self.urgent).unwrap_or(th.red)
     }
     fn label(&self, w: &Workspace) -> String {
         let n = w.idx as usize;
@@ -138,7 +152,7 @@ pub fn column(a: &mut App, ui: &mut Ui, y: f32) -> f32 {
         let (th, to) = (ui.th, ws.clone());
         let over = ui.press(b, move |a, n| press(a, n, &to));
         let d = b.mid(if over { 11. } else { 9. }, if ws.active { 26. } else if over { 11. } else { 9. });
-        let c = if ws.urgent { th.red } else if ws.active || look.rainbow { look.color(ws.idx, &th) } else { th.ink.a(if used { 0.6 } else { 0.3 }) };
+        let c = if ws.urgent { look.alarm(&th) } else if ws.active || look.rainbow && look.others == "auto" { look.color(ws.idx, &th) } else { look.other(ws.idx, &th).a(if used { 0.6 } else { 0.3 }) };
         ui.c.rect(d, if look.shape == "square" { 2. } else { d.w / 2. }, c);
         at += b.h + look.gap;
     }
@@ -224,7 +238,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
         } else if content {
             // The colour also marks the others when every workspace has its own.
             let k = if over { 0.95 } else if s.wins.is_empty() { 0.4 } else { 0.75 };
-            ink = if s.ws.urgent { th.red } else if look.rainbow { tint.a(k) } else { th.ink.a(k) };
+            ink = if s.ws.urgent { look.alarm(&th) } else { look.other(s.ws.idx, &th).a(k) };
             if over {
                 ui.c.rect(c, corner, th.ink.a(0.1));
             }
@@ -232,9 +246,9 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
             let d = if over { look.dot + 3. } else if s.wins.is_empty() { look.dot - 1. } else { look.dot };
             let dot = if matches!(look.shape.as_str(), "line" | "top") { b.mid(d + 3., 3.) } else { b.mid(d, d) };
             let corner = if look.shape == "square" { 2. } else { dot.h / 2. };
-            let ink = if look.rainbow { tint } else { th.ink };
+            let ink = look.other(s.ws.idx, &th);
             if s.ws.urgent {
-                ui.c.rect(dot, corner, th.red);
+                ui.c.rect(dot, corner, look.alarm(&th));
             } else if s.wins.is_empty() && look.shape != "line" {
                 ui.c.border(dot, corner, 1.5, ink.a(if over { 0.9 } else { 0.4 }));
             } else {
@@ -253,6 +267,8 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
         let all = lw + iw + if lw > 0. && iw > 0. { 5. } else { 0. };
         let mut ix = b.cx() - all / 2.;
         if lw > 0. {
+            // Inactive and urgent ones keep their strength and warning.
+            let ink = if s.ws.urgent { ink } else { crate::skins::tone(&th, &look.text).map_or(ink, |c| if active { c } else { c.a(ink.3) }) };
             ui.text(r(ix, 0., lw + 1., height()), &s.label, lf.color(ink), Al::Left);
             ix += lw + 5.;
         }

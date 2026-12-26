@@ -142,6 +142,10 @@ pub struct Ui<'a> {
 }
 
 impl Ui<'_> {
+    /// Draws on a picture of its own, with the same look but without the pointer
+    pub fn part<'b>(&'b mut self, px: tiny_skia::PixmapMut<'b>, s: f32, w: f32, h: f32) -> Ui<'b> {
+        Ui { c: Canvas::new(px, s), th: self.th, win: self.win, out: self.out.clone(), w, h, mouse: None, down: None, focused: self.focused, now: self.now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, mark: self.mark, tint: self.tint, from: 0., zoom: self.zoom, g: &mut *self.g }
+    }
     pub fn all(&self) -> R {
         r(0., 0., self.w, self.h)
     }

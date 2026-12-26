@@ -150,6 +150,18 @@ pub fn logo(ui: &mut Ui, b: R, name: &str, c: Col) {
         ui.glyph(b, "smart_toy", b.w * 1.1, c);
     }
 }
+/// The mark in one colour
+fn logo_in(ui: &mut Ui, b: R, name: &str, c: Col) {
+    let s = ui.c.s;
+    let Some(mut p) = tiny_skia::Pixmap::new((b.w * s).ceil() as u32 + 2, (b.h * s).ceil() as u32 + 2) else { return };
+    logo(&mut ui.part(p.as_mut(), s, b.w, b.h), r(0., 0., b.w, b.h), name, c);
+    // Only its shape counts.
+    p.data_mut().chunks_exact_mut(4).for_each(|d| {
+        let a = d[3] as f32;
+        (d[0], d[1], d[2]) = ((c.2 * a) as u8, (c.1 * a) as u8, (c.0 * a) as u8);
+    });
+    ui.c.image(&p, r(b.x, b.y, p.width() as f32 / s, p.height() as f32 / s), 0., 1.);
+}
 /// Rays of uneven length around a centre, drawn so that it is sharp at every size
 fn claude_mark(ui: &mut Ui, b: R) {
     const LONG: [f32; 12] = [1., 0.86, 0.96, 0.84, 1., 0.9, 0.95, 0.85, 1., 0.88, 0.94, 0.87];
@@ -314,6 +326,10 @@ fn until(t: i64) -> String {
 fn count(used: f32, left: bool) -> String {
     format!("{}%", if left { (100. - used).max(0.) } else { used }.round())
 }
+/// From green to red as the limit comes near
+fn usage(th: &Theme, percent: f32) -> Col {
+    tint(th, percent, if percent >= 50. { th.yellow } else { th.green })
+}
 fn tint(th: &Theme, percent: f32, plain: Col) -> Col {
     if percent >= 90. { th.red } else if percent >= 75. { Col::hex(0xff9f0a) } else { plain }
 }
@@ -353,11 +369,17 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     a.s.ai.at.insert(out.clone(), cx);
     crate::bar::button(ui, start, w, a.popup() == "ai", move |a, _| toggle(a, &out, cx));
     let ink = ui.th.ink;
+    let own = Some(a.store.str("ai", "color", "service").to_string()).filter(|c| c != "service");
     let mut x = start + 7.;
     for (name, parts) in groups {
         let worst = parts.iter().fold(0f32, |m, p| m.max(p.1));
         let c = if parts.is_empty() { ink } else { tint(&ui.th, worst, ink) };
-        logo(ui, r(x, (bar::height() - 15.) / 2., 15., 15.), if robot { "" } else { name }, c);
+        let b = r(x, (bar::height() - 15.) / 2., 15., 15.);
+        let name = if robot { "" } else { name };
+        match &own {
+            Some(k) => logo_in(ui, b, name, if k == "usage" { usage(&ui.th, worst) } else { crate::skins::tone(&ui.th, k).unwrap_or(ink) }),
+            None => logo(ui, b, name, c),
+        }
         x += 20.;
         for (t, p, w) in parts {
             let c = tint(&ui.th, p, ink);

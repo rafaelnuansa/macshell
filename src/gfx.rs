@@ -514,7 +514,10 @@ impl<'a> Canvas<'a> {
         }
         let l = t.layout(text, f, Some(b.w), 1, al, self.s);
         let y = (b.y + (b.h - f.line_height()) / 2.) * self.s;
-        self.layout_at(t, &l, b.x * self.s, y.round(), f.color.unwrap_or(Col::WHITE));
+        // Glyphs land on the whole pixel above their baseline; below 100% that is far enough to look crooked.
+        let line = l.layout_runs().next().map_or(0., |r| r.line_y);
+        let y = if self.s < 1. { (y + line).round() - line + 0.01 } else { y.round() };
+        self.layout_at(t, &l, b.x * self.s, y, f.color.unwrap_or(Col::WHITE));
     }
     /// Wrapped text from the top of the box; returns its height
     pub fn para(&mut self, t: &mut Text, x: f32, y: f32, w: f32, text: &str, f: Font, lines: u32, al: Al) -> f32 {

@@ -201,6 +201,9 @@ pub fn spaces(p: &mut Page) {
     if kind == 3 {
         color(p, "Own colour", &now[3], |a, c| a.set("spaces", "color", c.into()));
     }
+    tone(p, "Other workspaces", "spaces.others", &[("auto", "Automatic")], "auto");
+    tone(p, "Numbers and names", "spaces.text", &[("auto", "Automatic")], "auto");
+    tone(p, "Wants attention", "spaces.urgent", &[("auto", "Red")], "auto");
     p.slide("Space between", "spaces.gap", 1., (0., 16., 1.), " px").words("gap");
     p.slide("Width of the active one", "spaces.wide", 28., (17., 80., 1.), " px");
     p.slide("Height", "spaces.height", 24., (12., 36., 1.), " px").words("size mark");
@@ -241,6 +244,19 @@ pub fn tray(p: &mut Page) {
         p.choice_by(name, ["Bar", "Folded", "Hidden"].map(String::from).to_vec(), at, move |a, i| crate::tray::put(a, &key, ["bar", "drawer", "hidden"][i]));
     }
     p.foot("Apps that run in the background. One that is hidden keeps running.");
+}
+/// A colour: one of `first`, the text, the accent, or an own one
+pub fn tone(p: &mut Page, label: &'static str, key: &'static str, first: &[(&'static str, &'static str)], or: &str) {
+    let (part, name) = key.split_once('.').unwrap();
+    let now = p.a.store.str(part, name, or).to_string();
+    let mut l = first.to_vec();
+    l.extend([("text", "Text"), ("accent", "Accent"), ("#ff9f0a", "Own")]);
+    let at = l.iter().position(|x| x.0 == now).unwrap_or(l.len() - 1);
+    let ids: Vec<&'static str> = l.iter().map(|x| x.0).collect();
+    p.choice_by(label, l.iter().map(|x| x.1.to_string()).collect(), Some(at), move |a, i| a.set(part, name, ids[i].into())).reset(key).words("color tint");
+    if at == l.len() - 1 {
+        color(p, label, &now, move |a, c| a.set(part, name, c.into()));
+    }
 }
 /// Dots and a field for one colour
 pub fn color(p: &mut Page, label: &'static str, now: &str, f: impl Fn(&mut App, String) + Clone + 'static) {
@@ -311,6 +327,7 @@ pub fn ai(p: &mut Page) {
     let (at, l) = (names.iter().position(|n| n == main), names.clone());
     p.choice_by("In the bar", names.clone(), at, move |a, i| a.set("ai", "main", l[i].clone().into())).or("ai.main", "Claude".into()).words("provider service").note("Stars in the panel add more beside it");
     p.choice("Icon", "ai.icon", "service", &[("service", "Of the service"), ("robot", "Robot")]).words("logo");
+    tone(p, "Icon colour", "ai.color", &[("service", "Its own"), ("usage", "By use")], "service");
     p.choice("Numbers show", "ai.count", "used", &[("used", "Used"), ("left", "Left")]).words("remaining percent");
     p.pick("Update every", "ai.every", 5., &[(2., "2 min"), (5., "5 min"), (15., "15 min"), (30., "30 min")]).words("interval refresh");
     p.group("Services");

@@ -17,14 +17,34 @@ struct Opening {
 const fn opening(id: &'static str, name: &'static str, from: (f32, f32), how: &'static str, close: (u32, f32)) -> Opening {
     Opening { id, name, from, how, close }
 }
-static OPENINGS: [Opening; 6] = [
+static OPENINGS: [Opening; 7] = [
     opening("zoom", "Zoom", (0.88, 0.), "duration-ms 280; curve \"cubic-bezier\" 0.16 1.0 0.3 1.0", (180, 0.94)),
     opening("pop", "Pop", (0.78, 0.), "spring damping-ratio=0.6 stiffness=500 epsilon=0.001", (180, 0.84)),
     opening("rise", "Rise", (0.94, 0.07), "duration-ms 260; curve \"cubic-bezier\" 0.1 0.9 0.2 1.0", (150, 0.95)),
     opening("slide", "Slide up", (1., 0.3), "duration-ms 260; curve \"cubic-bezier\" 0.1 0.9 0.2 1.0", (180, 1.)),
     opening("glide", "Glide", (0.87, 0.), "duration-ms 410; curve \"cubic-bezier\" 0.23 1.0 0.32 1.0", (150, 0.87)),
+    opening("genie", "Genie", (0.2, 0.55), "duration-ms 520; curve \"cubic-bezier\" 0.3 0.0 0.2 1.0", (430, 0.2)),
     opening("fade", "Fade", (1., 0.), "duration-ms 180; curve \"ease-out-quad\"", (150, 1.)),
 ];
+/// The window pours into a narrow neck below it, where the Dock is, as on a Mac. `q`: how far it is gone
+// shortcut: always towards the middle below; niri does not tell where the icon of the app is
+fn genie(name: &str, q: &str) -> String {
+    format!("custom-shader r\"
+            vec4 {name}(vec3 at, vec3 size) {{
+                float q = {q};
+                float end = 1.22;
+                float bend = smoothstep(0.0, 0.5, q);
+                float y = at.y;
+                float neck = smoothstep(0.0, 1.0, clamp(y / end, 0.0, 1.0));
+                float wide = mix(1.0, 0.07, bend * mix(neck, 1.0, smoothstep(0.55, 1.0, q)));
+                float down = smoothstep(0.22, 1.0, q) * end;
+                float tall = mix(1.0, end, bend * (1.0 - q));
+                vec2 c = vec2((at.x - 0.5) / wide + 0.5, (y - down) / tall);
+                if (c.x < 0.0 || c.x > 1.0 || c.y < 0.0 || c.y > 1.0 || y > end) return vec4(0.0);
+                vec3 t = niri_geo_to_tex * vec3(c, 1.0);
+                return texture2D(niri_tex, t.st) * (1.0 - smoothstep(0.9, 1.0, q));
+            }}\"")
+}
 /// The animations part of windows.kdl
 pub fn kdl(w: &Value) -> String {
     let slow = w["slowdown"].as_f64();
@@ -45,8 +65,13 @@ pub fn kdl(w: &Value) -> String {
                 vec3 t = niri_geo_to_tex * c;
                 return texture2D(niri_tex, t.st) * {k};
             }}\"", 1. - size);
-        t += &format!("    window-open {{\n        {}\n        {}\n    }}\n", o.how, shader("open_color", o.from.0, o.from.1, "niri_progress", "smoothstep(0.0, 0.6, niri_clamped_progress)"));
-        t += &format!("    window-close {{\n        duration-ms {}; curve \"ease-out-quad\"\n        {}\n    }}\n", o.close.0, shader("close_color", o.close.1, o.from.1, "1.0 - niri_clamped_progress", "(1.0 - niri_clamped_progress)"));
+        let (open, close) = if id == "genie" {
+            (genie("open_color", "1.0 - niri_clamped_progress"), genie("close_color", "niri_clamped_progress"))
+        } else {
+            (shader("open_color", o.from.0, o.from.1, "niri_progress", "smoothstep(0.0, 0.6, niri_clamped_progress)"), shader("close_color", o.close.1, o.from.1, "1.0 - niri_clamped_progress", "(1.0 - niri_clamped_progress)"))
+        };
+        t += &format!("    window-open {{\n        {}\n        {}\n    }}\n", o.how, open);
+        t += &format!("    window-close {{\n        duration-ms {}; curve \"ease-out-quad\"\n        {}\n    }}\n", o.close.0, close);
     }
     if let Some((d, s)) = match w["spring"].as_str() { Some("smooth") => Some((1., 800)), Some("bouncy") => Some((0.7, 500)), Some("quick") => Some((1., 1800)), _ => None } {
         for part in ["workspace-switch", "horizontal-view-movement", "window-movement", "window-resize"] {
@@ -101,7 +126,7 @@ pub fn page(p: &mut Page) {
     let mut ways = vec![("own", "From niri")];
     ways.extend(OPENINGS.iter().map(|o| (o.id, o.name)));
     ways.push(("none", "At once"));
-    p.choice("Open and close", "windows.opening", "own", &ways).off(off).words("animation effect zoom pop").then(write);
+    p.choice("Open and close", "windows.opening", "own", &ways).off(off).words("animation effect zoom pop genie minimize").then(write);
     p.choice("Moving and switching", "windows.spring", "own", &[("own", "From niri"), ("smooth", "Smooth"), ("bouncy", "Bouncy"), ("quick", "Quick")]).off(off).words("workspace spring resize").then(write);
     p.foot("From niri: what your own niri configuration says.");
 }
@@ -162,6 +187,8 @@ mod tests {
         assert_eq!(kdl(&json!({ "slowdown": 0, "opening": "pop" })), "animations { off; }\n");
         let t = kdl(&json!({ "opening": "pop", "spring": "bouncy" }));
         assert!(t.contains("0.780 + 0.220 * p") && t.contains("workspace-switch { spring damping-ratio=0.7 stiffness=500"));
+        let t = kdl(&json!({ "opening": "genie" }));
+        assert!(t.contains("vec4 open_color") && t.contains("vec4 close_color") && t.matches("r\"").count() == 2);
         // Every preset names something there is.
         for s in &STYLES {
             let id = motion(s.id)[3].clone();
