@@ -4,8 +4,10 @@
 Run it from the app menu entry (through install-gui.sh), or directly.
 `installer.py --askpass PROMPT` is the password dialog that sudo calls (see askpass.sh).
 """
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -19,9 +21,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)
 LOGO = os.path.join(ROOT, "assets", "macshell-logo.svg")
-HELLO = os.path.join(HERE, "hello.svg")
-STATE_DIR = os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state"))
-CACHE_DIR = os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache"))
+HELLO_GLYPHS = os.path.join(HERE, "hello-glyphs.json")
 LOG = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "macshell-install.log")
 APP_ID = "io.github.rafaelnuansa.macshell.Installer"
 VERSION = "0.1.0"
@@ -52,29 +52,86 @@ def logo(size):
     return img
 
 
-def blurred_wallpaper():
-    """The desktop wallpaper from macshell's settings, blurred; None when there is none or PIL is missing."""
-    try:
-        with open(os.path.join(STATE_DIR, "macshell", "settings.json")) as f:
-            src = json.load(f)["look"]["wallpaper"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    if not src or not os.path.exists(src):
-        return None
+def desktop_backdrop():
+    """The desktop as it is right now, blurred, kept in memory only (never written to disk).
+    None when grim or PIL is missing; the window then uses a plain dark background."""
     try:
         from PIL import Image, ImageFilter
-    except ImportError:
+        shot = subprocess.run(["grim", "-t", "png", "-"], capture_output=True, timeout=5, check=True).stdout
+        img = Image.open(io.BytesIO(shot)).convert("RGB")
+    except (ImportError, OSError, subprocess.SubprocessError):
         return None
-    out = os.path.join(CACHE_DIR, "macshell", "installer-background.jpg")
-    if not os.path.exists(out) or os.path.getmtime(out) < os.path.getmtime(src):
-        try:
-            img = Image.open(src).convert("RGB")
-            img.thumbnail((1920, 1080))
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            img.filter(ImageFilter.GaussianBlur(28)).save(out, quality=90)
-        except OSError:
-            return None
-    return out
+    img.thumbnail((1920, 1080))
+    buf = io.BytesIO()
+    img.filter(ImageFilter.GaussianBlur(24)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+TOKEN = re.compile(r"[MLQCZ]|-?\d*\.?\d+(?:e-?\d+)?")
+
+
+def draw_path(cr, d):
+    """Draws an SVG path (M, L, Q, C, Z) with cairo."""
+    tokens = TOKEN.findall(d)
+    i = 0
+    cmd = "M"
+    cur = start = (0.0, 0.0)
+
+    def nums(n):
+        nonlocal i
+        vals = [float(v) for v in tokens[i:i + n]]
+        i += n
+        return vals
+
+    while i < len(tokens):
+        if tokens[i].isalpha():
+            cmd = tokens[i]
+            i += 1
+            if cmd == "Z":
+                cr.close_path()
+                cur = start
+                continue
+        if cmd == "M":
+            cur = start = tuple(nums(2))
+            cr.move_to(*cur)
+            cmd = "L"
+        elif cmd == "L":
+            cur = tuple(nums(2))
+            cr.line_to(*cur)
+        elif cmd == "Q":
+            qx, qy, x, y = nums(4)
+            c1 = (cur[0] + 2 / 3 * (qx - cur[0]), cur[1] + 2 / 3 * (qy - cur[1]))
+            c2 = (x + 2 / 3 * (qx - x), y + 2 / 3 * (qy - y))
+            cr.curve_to(*c1, *c2, x, y)
+            cur = (x, y)
+        elif cmd == "C":
+            x1, y1, x2, y2, x, y = nums(6)
+            cr.curve_to(x1, y1, x2, y2, x, y)
+            cur = (x, y)
+        else:
+            i += 1
+
+
+def draw_hello(cr, width, height, glyphs, viewbox, written):
+    """Draws the word letter by letter: each one is revealed from its left edge as it is written."""
+    vx, vy, vw, vh = viewbox
+    scale = min(width / vw, height / vh)
+    cr.translate((width - vw * scale) / 2, (height - vh * scale) / 2)
+    cr.scale(scale, scale)
+    cr.translate(-vx, -vy)
+    cr.set_source_rgb(1, 1, 1)
+    for i, glyph in enumerate(glyphs):
+        part = min(max(written - i, 0.0), 1.0)
+        if part <= 0:
+            continue
+        cr.save()
+        if part < 1:
+            left = glyph["x0"] - 30
+            cr.rectangle(left, vy - 200, (glyph["x1"] - glyph["x0"] + 60) * part, vh + 400)
+            cr.clip()
+        draw_path(cr, glyph["d"])
+        cr.fill()
+        cr.restore()
 
 
 def label(text, css=None, wrap=True, xalign=0.5):
@@ -94,7 +151,7 @@ def column(spacing=18, margin=32):
 
 
 class Installer(Adw.ApplicationWindow):
-    def __init__(self, app):
+    def __init__(self, app, backdrop=None):
         super().__init__(application=app, title="macshell installer", default_width=1024, default_height=720)
         self.add_css_class("setup")
         self.action = "install"
@@ -126,15 +183,15 @@ class Installer(Adw.ApplicationWindow):
         about = Gtk.Button(icon_name="help-about-symbolic", tooltip_text="About macshell",
                            halign=Gtk.Align.END, valign=Gtk.Align.START, margin_top=14, margin_end=14)
         about.add_css_class("flat")
+        about.set_can_focus(False)
         about.add_css_class("info")
         about.connect("clicked", self.show_about)
 
         self.dots.set_visible(False)  # the greetings have no dots
         # The blurred background sits under everything else.
         background = Gtk.Picture(content_fit=Gtk.ContentFit.COVER)
-        wallpaper = blurred_wallpaper()
-        if wallpaper:
-            background.set_filename(wallpaper)
+        if backdrop:
+            background.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(backdrop)))
         overlay = Gtk.Overlay(child=background)
         overlay.add_overlay(self.stack)
         overlay.add_overlay(self.dots)
@@ -151,12 +208,14 @@ class Installer(Adw.ApplicationWindow):
 
     def hello_page(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
-        # "Hello" in a joined script, drawn as an SVG (see hello.svg for the font credit).
-        picture = Gtk.Picture.new_for_filename(HELLO)
-        picture.set_content_fit(Gtk.ContentFit.CONTAIN)
-        # The revealer wipes the greeting in from the left, like writing it.
-        self.hello = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_RIGHT,
-                                  transition_duration=1400, child=picture)
+        with open(HELLO_GLYPHS, encoding="utf-8") as f:
+            data = json.load(f)
+        self.glyphs = data["glyphs"]
+        self.viewbox = data["viewBox"]
+        self.written = 0.0
+        # "Hello" in a joined script, written letter by letter (see LICENSE-dancing-script.txt).
+        self.hello = Gtk.DrawingArea(content_width=380, content_height=178)
+        self.hello.set_draw_func(lambda _a, cr, w, h: draw_hello(cr, w, h, self.glyphs, self.viewbox, self.written))
         box.append(self.hello)
         # A click skips the greeting.
         click = Gtk.GestureClick()
@@ -165,6 +224,10 @@ class Installer(Adw.ApplicationWindow):
         box.set_hexpand(True)
         box.set_vexpand(True)
         return box
+
+    def set_written(self, value):
+        self.written = value
+        self.hello.queue_draw()
 
     def tween(self, duration, start, end, apply, done=None):
         """Animates a value from start to end, calling apply(value) on each frame."""
@@ -177,9 +240,9 @@ class Installer(Adw.ApplicationWindow):
         anim.play()
 
     def play_hello(self):
-        # Written in from the left, held for a moment, then faded out, like the macOS setup greeting.
-        self.hello.set_reveal_child(True)
-        self.hello_timer = GLib.timeout_add(2600, self.fade_out_hello)
+        # Written out letter by letter, held for a moment, then faded out, like the macOS setup greeting.
+        self.tween(2600, 0, len(self.glyphs), self.set_written)
+        self.hello_timer = GLib.timeout_add(3600, self.fade_out_hello)
         return False
 
     def fade_out_hello(self):
@@ -466,7 +529,7 @@ class InstallerApp(Adw.Application):
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
 
     def on_activate(self, _app):
-        win = self.get_active_window() or Installer(self)
+        win = self.get_active_window() or Installer(self, desktop_backdrop())
         win.present()
 
 
