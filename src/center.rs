@@ -249,6 +249,10 @@ pub fn day_number(y: i64, m: i64, d: i64) -> i64 {
     let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
     365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (153 * m + 2) / 5 + d - 1 - 719_468
 }
+/// First day of the week, as `weekday` counts
+pub fn week_start(a: &App) -> i64 {
+    a.s.center.locale.map_or(0, |l| l.0)
+}
 /// 0 is Sunday
 pub fn weekday(day: i64) -> i64 {
     (day + 4).rem_euclid(7)
@@ -402,7 +406,7 @@ fn pattern(sample: &str) -> String {
     sample.replace("2013", "%Y").replace("21", "%d").replace("12", "%m")
 }
 
-fn weather_card(a: &mut App, ui: &mut Ui, x: f32, y: f32) -> f32 {
+pub fn weather_card(a: &mut App, ui: &mut Ui, x: f32, y: f32) -> f32 {
     let Some(n) = &a.s.weather.now else { return y - 10. };
     let b = r(x, y, COLUMN, 150.);
     let (top, bottom) = if n.day { (0x3f86d6, 0x79b4ea) } else { (0x1b2444, 0x3b4a78) };

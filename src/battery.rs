@@ -102,6 +102,7 @@ fn update(a: &mut App, s: State) {
         apply_limit(a);
     }
     a.redraw("bar");
+    crate::desktop::redraw(a, &["battery"]);
     a.redraw("settings");
     a.redraw("control");
 }

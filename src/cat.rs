@@ -29,8 +29,10 @@ fn count(text: &str) -> Option<u64> {
 pub fn update(a: &mut App) {
     let mut t = a.s.cat.timer.take();
     a.cancel(&mut t);
-    if !extras::is_on(a, "cat") {
-        return a.s.cat = State::default();
+    if !extras::is_on(a, "cat") && !crate::desktop::seen(a, "cat") {
+        // Behind windows it only waits.
+        a.s.cat.down = [false; 2];
+        return;
     }
     let sleeps = a.store.bool("cat", "sleep", true);
     let locked = a.find("lock").is_some();
@@ -58,7 +60,7 @@ pub fn update(a: &mut App) {
         c.asleep = sleeps && quiet > Duration::from_secs(60);
     }
     if before != (c.down, c.asleep) {
-        a.redraw("bar");
+        redraw(a);
     }
     let wait = if locked || a.s.cat.asleep { 400 } else if quiet < Duration::from_secs(4) { 60 } else { 150 };
     a.s.cat.timer = Some(a.after(wait, |a| {
@@ -66,23 +68,9 @@ pub fn update(a: &mut App) {
         update(a);
     }));
 }
-pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
-    let c = &a.s.cat;
-    let (down, asleep, taps) = (c.down, c.asleep, c.taps);
-    // Drawn on 44 by 30 units
-    let k = (bar::height() - 4.).min(a.store.num("cat", "size", 28.) as f32) / 30.;
-    let f = font(11.).medium();
-    let text = if a.store.bool("cat", "count", false) { taps.to_string() } else { String::new() };
-    // As wide for 100 as for 199
-    let tw = if text.is_empty() { 0. } else { ui.width(&"0".repeat(text.len()), f) + 5. };
-    let w = 44. * k + tw + 8.;
-    let x = right - w;
-    bar::button(ui, x, w, false, |a, _| {
-        // A pat
-        let c = &mut a.s.cat;
-        (c.down, c.last, c.asleep) = ([true; 2], Some(Instant::now()), false);
-        a.redraw("bar");
-    });
+/// On 44 by 30 units of `k` pixels, from the top left
+pub fn draw(a: &App, ui: &mut Ui, ox: f32, oy: f32, k: f32) {
+    let (down, asleep) = (a.s.cat.down, a.s.cat.asleep);
     let th = ui.th;
     let (fur, line) = match a.store.str("cat", "color", "white") {
         "accent" => (th.primary, th.on),
@@ -92,7 +80,6 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
         _ => (Col::WHITE, Col::hex(0x26262a)),
     };
     let flip = a.store.bool("cat", "flip", false);
-    let (ox, oy) = (x + 4., (bar::height() - 30. * k) / 2.);
     let px = |v: f32| ox + if flip { 44. - v } else { v } * k;
     let at = |x: f32, y: f32| (px(x), oy + y * k);
     let mut p = PathBuilder::new();
@@ -135,8 +122,32 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
         dot(ui, x, y, 8.4, 7.4, line);
         dot(ui, x, y, 6., 5., fur);
     }
+}
+pub fn pat(a: &mut App) {
+    let c = &mut a.s.cat;
+    (c.down, c.last, c.asleep) = ([true; 2], Some(Instant::now()), false);
+    redraw(a);
+}
+fn redraw(a: &mut App) {
+    if extras::is_on(a, "cat") {
+        a.redraw("bar");
+    }
+    crate::desktop::redraw(a, &["cat"]);
+}
+pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
+    let c = &a.s.cat;
+    let taps = c.taps;
+    let k = (bar::height() - 4.).min(a.store.num("cat", "size", 28.) as f32) / 30.;
+    let f = font(11.).medium();
+    let text = if a.store.bool("cat", "count", false) { taps.to_string() } else { String::new() };
+    // As wide for 100 as for 199
+    let tw = if text.is_empty() { 0. } else { ui.width(&"0".repeat(text.len()), f) + 5. };
+    let w = 44. * k + tw + 8.;
+    let x = right - w;
+    bar::button(ui, x, w, false, |a, _| pat(a));
+    draw(a, ui, x + 4., (bar::height() - 30. * k) / 2., k);
     if !text.is_empty() {
-        ui.text(r(right - 4. - tw, 0., tw + 1., bar::height()), &text, f.color(th.ink.a(0.8)), Al::Right);
+        ui.text(r(right - 4. - tw, 0., tw + 1., bar::height()), &text, f.color(ui.th.ink.a(0.8)), Al::Right);
     }
     x
 }

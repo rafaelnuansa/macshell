@@ -1,6 +1,6 @@
 //! Pages about parts of the shell: menu bar, dock, control center, notifications and so on
 use super::Page;
-use crate::{ai, app::App, bar, extras, dock, gfx::*, ipc::shell, plugins, stats, ui::Ui};
+use crate::{ai, app::App, bar, chibi, desktop as desk, extras, dock, gfx::*, ipc::shell, plugins, stats, ui::Ui};
 use serde_json::json;
 use std::rc::Rc;
 
@@ -541,6 +541,11 @@ fn options(p: &mut Page, id: &str) {
             p.switch("Picture", "user.picture", true).under();
             p.switch("Bold", "user.bold", false).under();
         }
+        "sys:anime" => {
+            let who: Vec<_> = chibi::WHO.iter().map(|w| (w.0, w.1)).collect();
+            p.choice("Who", "anime.who", "yuki", &who).under();
+            p.switch("Sleeps at night", "anime.sleep", true).under().note("From 23:00 to 6:00, unless music plays");
+        }
         "sys:cat" => {
             p.choice("Fur", "cat.color", "white", &[("white", "White"), ("black", "Black"), ("orange", "Orange"), ("accent", "Accent"), ("text", "Text")]).words("color colour").under();
             p.slide("Size", "cat.size", 28., (18., 44., 2.), " px").under().note("At most as high as the bar");
@@ -630,4 +635,40 @@ pub fn plugins(p: &mut Page) {
         })),
     ]).note(shown);
     p.foot("Programs called NAME.INTERVAL.EXT, such as network.5s.sh, made for xbar or SwiftBar work here. A plugin can do everything you can do, so switch on only those you trust. None runs before you switch it on.");
+}
+/// The widgets on the wallpaper
+pub fn desktop(p: &mut Page) {
+    p.group("Desktop");
+    p.switch("Show widgets", "desktop.show", true);
+    p.switch("Right click opens a menu", "desktop.menu", true).note("On the empty desktop; on a widget it always does").words("context");
+    p.switch("Keep widgets in place", "desktop.fixed", false).words("lock move drag").note("Otherwise drag them; they fall into rows by themselves");
+    p.choice("Look of the cards", "desktop.look", "glass", &[("glass", "Glass"), ("solid", "Solid"), ("clear", "Clear")]).words("transparent style");
+    p.group("Add");
+    let names: Vec<String> = desk::KINDS.iter().map(|k| k.1.to_string()).filter(|n| n != "App").collect();
+    let kind = |i: usize| desk::KINDS.iter().filter(|k| k.0 != "app").nth(i).unwrap();
+    p.tiles("Add a widget", names, None, (84., 52.), move |a, ui, b, i| {
+        ui.c.rect(b, 10., ui.th.ink.a(0.07));
+        match kind(i).0 {
+            "anime" => chibi::draw(a, ui, r(b.x, b.y + 3., b.w, b.h - 3.), "yuki", u64::MAX),
+            "cat" => crate::cat::draw(a, ui, b.cx() - 28., b.y + 6., 1.27),
+            _ => ui.glyph(b, kind(i).2, 26., ui.th.primary),
+        }
+    }, move |a, i| desk::wish(a, kind(i).0, "", None)).words("widget new clock weather photo folder");
+    let apps: Vec<Rc<crate::apps::Entry>> = p.a.s.apps.list.iter().filter(|e| !e.hidden).cloned().collect();
+    let icons = apps.iter().map(|e| e.icon.clone()).collect();
+    p.choice_by("Add an app", apps.iter().map(|e| e.name.clone()).collect(), None, move |a, i| desk::add(a, "app", &apps[i].id)).icons(icons).words("shortcut icon launcher");
+    let l = desk::all(p.a);
+    if l.is_empty() {
+        return p.foot("Nothing on the desktop yet.");
+    }
+    p.group("On the desktop");
+    for w in l {
+        let (id, size) = (w.id, w.size);
+        let k = desk::KINDS.iter().find(|k| k.0 == w.kind).unwrap();
+        let name = desk::name(p.a, &w);
+        p.buttons(name, vec![
+            (["Small", "Medium", "Large"][size], false, Rc::new(move |a: &mut App, _| desk::change(a, id, |w| w.size = (size + 1) % 3)) as super::Do<()>),
+            ("Remove", false, Rc::new(move |a, _| desk::remove(a, id))),
+        ]).icon(k.2).note(if w.kind == "anime" { "A right click on it changes who it is" } else { k.1 });
+    }
 }

@@ -708,6 +708,10 @@ impl App {
                 if w.spec.name == "outside" {
                     return self.close_popup();
                 }
+                if w.spec.name == "desktop" {
+                    let out = w.spec.output.clone();
+                    return if n == 3 { crate::desktop::open_menu(self, &out, x, y) };
+                }
                 w.mouse = Some((x, y));
                 if w.grabbed.is_none() {
                     w.down = (n == 1).then_some((x, y));

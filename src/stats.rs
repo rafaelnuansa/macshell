@@ -10,7 +10,7 @@ pub const METRICS: [(&str, &str, &str, &str); 7] = [
     ("disk", "Disk", "hard_drive", "DISK"), ("swap", "Swap", "swap_horiz", "SWAP"), ("net", "Network", "swap_vert", "NET"),
 ];
 pub const STYLES: [(&str, &str); 5] = [("icon", "Icon"), ("ring", "Ring"), ("graph", "Graph"), ("text", "Label"), ("stack", "Stacked")];
-const POINTS: usize = 12;
+const POINTS: usize = 60;
 
 #[derive(Default, Clone)]
 pub struct Raw {
@@ -125,7 +125,7 @@ pub fn start(a: &mut App) {
     update(a);
 }
 fn wanted(a: &App) -> bool {
-    bar::items(a).iter().any(|i| i == "stats") || menu::is_open(a, "stats") || crate::settings::shows(a, "stats")
+    bar::items(a).iter().any(|i| i == "stats") || menu::is_open(a, "stats") || crate::settings::shows(a, "stats") || crate::desktop::seen(a, "monitor")
 }
 /// Reads now if someone looks, and again and again until nobody does
 pub fn update(a: &mut App) {
@@ -162,6 +162,7 @@ pub fn update(a: &mut App) {
             a.redraw("GlobalMenu");
         }
         a.redraw("bar");
+        crate::desktop::redraw(a, &["monitor"]);
         if crate::settings::shows(a, "stats") {
             a.redraw("settings");
         }
@@ -174,7 +175,12 @@ pub fn update(a: &mut App) {
 }
 
 // ---- values
-fn share(s: &State, id: &str) -> Option<f32> {
+/// Its last values, oldest first
+pub fn past<'a>(s: &'a State, id: &str) -> &'a VecDeque<f32> {
+    static NONE: VecDeque<f32> = VecDeque::new();
+    s.past.get(id).unwrap_or(&NONE)
+}
+pub fn share(s: &State, id: &str) -> Option<f32> {
     let of = |x: (u64, u64)| (x.1 > 0).then(|| x.0 as f32 / x.1 as f32);
     match id {
         "cpu" => Some(s.cpu),

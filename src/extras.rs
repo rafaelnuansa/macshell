@@ -5,8 +5,9 @@ use smithay_client_toolkit::reexports::calloop::RegistrationToken;
 use std::time::{Duration, Instant};
 
 /// Id, name, glyph, what it does
-pub const ALL: [(&str, &str, &str, &str); 22] = [
+pub const ALL: [(&str, &str, &str, &str); 23] = [
     ("user", "User Name", "badge", "Who is signed in; click to lock, log out or change your picture"),
+    ("anime", "Anime Friend", "star", "A small character that blinks, listens to music with you and talks when clicked"),
     ("cat", "Bongo Cat", "pets", "Drums along while you type"),
     ("media", "Now Playing", "music_note", "Title of the music; click for cover, controls and lyrics, right click to pause, scroll for the next"),
     ("title", "Window Title", "title", "The active window, in the style you choose; click to centre it"),
@@ -54,6 +55,7 @@ pub fn update(a: &mut App) {
         run(&["notify-send", "-a", "Timer", "-i", "alarm-symbolic", "Time is up"]);
     }
     crate::cat::update(a);
+    crate::chibi::update(a);
     if is_on(a, "weather") {
         weather::shown(a);
     }
@@ -220,6 +222,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32, id: &str) -> f32 {
         "title" => return title(a, ui, right),
         "user" => return user(a, ui, right),
         "cat" => return crate::cat::bar_item(a, ui, right),
+        "anime" => return crate::chibi::bar_item(a, ui, right),
         _ => {}
     }
     let Some((icon, text, on)) = look(a, id).filter(|l| !l.0.is_empty() || !l.1.is_empty()) else { return right };

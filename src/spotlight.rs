@@ -411,13 +411,12 @@ fn actions(q: &str) -> Vec<Hit> {
     ];
     all.into_iter().filter(|x| x.2.to_lowercase().contains(&q) || x.3.iter().any(|k| k.starts_with(&q))).map(|x| Hit { key: x.0.into(), icon: x.1.into(), name: x.2.into(), sub: if x.0.starts_with("do:") { "System" } else { "Power" }.into(), tag: "Action", big: false, run: x.4 }).collect()
 }
-fn split(path: &str) -> (&str, &str) {
+pub fn split(path: &str) -> (&str, &str) {
     let p = path.trim_end_matches('/').rsplit_once('/').unwrap_or(("", path));
     (if p.0.is_empty() { "/" } else { p.0 }, p.1)
 }
-fn file(path: &str, folder: bool) -> Hit {
-    let (dir, name) = split(path);
-    let icon = match name.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
+pub fn file_icon(name: &str, folder: bool) -> &'static str {
+    match name.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
         _ if folder => "folder",
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "avif" => "image-x-generic",
         "mp4" | "mkv" | "webm" | "mov" | "avi" => "video-x-generic",
@@ -428,7 +427,11 @@ fn file(path: &str, folder: bool) -> Hit {
         "xls" | "xlsx" | "ods" | "csv" => "x-office-spreadsheet",
         "ppt" | "pptx" | "odp" => "x-office-presentation",
         _ => "text-x-generic",
-    };
+    }
+}
+fn file(path: &str, folder: bool) -> Hit {
+    let (dir, name) = split(path);
+    let icon = file_icon(name, folder);
     let sub = match dir.strip_prefix(&sys::home()) {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
         _ => dir.into(),

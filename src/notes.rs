@@ -103,6 +103,7 @@ fn save(a: &mut App) {
     if let Err(e) = r {
         eprintln!("notes.json: {e}");
     }
+    crate::desktop::note_changed(a);
 }
 /// Runs something on the open window, then keeps the changed text and saves it soon
 fn with(a: &mut App, f: impl FnOnce(&mut Open, &mut FontSystem)) {

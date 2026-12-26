@@ -43,7 +43,7 @@ impl Def {
         Def { parent: Some(parent), ..self }
     }
 }
-pub static PAGES: [Def; 33] = [
+pub static PAGES: [Def; 34] = [
     page("appearance", "Appearance", "contrast", "dark light accent colour color theme themes font corners nord dracula gruvbox catppuccin material", look::appearance).load(look::load_themes).head("Desktop"),
     page("wallpaper", "Wallpaper", "wallpaper", "background picture desktop", pictures::build).load(pictures::load),
     page("apptheme", "App Themes", "palette", "gtk icons cursor pointer font text size buttons colours apps alacritty", apptheme::page).load(apptheme::load),
@@ -56,6 +56,7 @@ pub static PAGES: [Def; 33] = [
     page("ai", "AI Usage", "smart_toy", "claude copilot opencode codex openrouter deepseek limits tokens provider", shell::ai).load(|a, on| if on { crate::ai::find_own(a); crate::ai::changed(a) }).under("plugins"),
     page("control", "Control Center", "toggle_on", "tiles modules", shell::control).under("plugins"),
     page("media", "Now Playing", "music_note", "music lyrics cover song player spotify", shell::media).under("plugins"),
+    page("desktop", "Desktop", "wallpaper", "widgets right click menu folder app anime clock photo gif", shell::desktop),
     page("dock", "Dock", "dock_to_bottom", "icons size hide pins", shell::dock),
     page("windows", "Compositor", "web_asset", "niri windows rules floating gaps corners blur shadow animations overview", system::windows).load(system::load_compositor),
     page("motion", "Animations", "animation", "motion speed spring bounce popup window open close effects preset", motion::page).load(system::load_compositor),
@@ -89,6 +90,7 @@ pub fn apply_all(a: &mut App) {
     a.store.save();
 }
 pub use look::choose_colors;
+pub use pictures::ask;
 pub type Do<T> = Rc<dyn Fn(&mut App, T)>;
 type Draw = Rc<dyn Fn(&mut App, &mut Ui, R)>;
 type DrawTile = Rc<dyn Fn(&mut App, &mut Ui, R, usize)>;
@@ -439,6 +441,7 @@ pub fn minute(a: &mut App) {
     }
     focus_minute(a);
     crate::wallpaper::minute(a);
+    crate::desktop::minute(a);
 }
 /// Shows what is new at the top of the page
 pub fn to_top(a: &mut App) {

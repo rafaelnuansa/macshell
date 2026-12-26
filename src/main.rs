@@ -24,6 +24,7 @@ mod audio;
 mod battery;
 mod bright;
 mod center;
+mod chibi;
 mod clip;
 mod control;
 mod dbus;
@@ -75,6 +76,8 @@ pub struct State {
     pub battery: battery::State,
     pub bright: bright::State,
     pub center: center::State,
+    pub chibi: chibi::State,
+    pub desktop: desktop::State,
     pub clip: clip::State,
     pub control: control::State,
     pub dbus: dbus::State,
@@ -164,6 +167,8 @@ pub fn setting_changed(a: &mut App, section: &str) {
         }
         "notifications" => notify::settings_changed(a),
         "dock" => dock::update(a),
+        "desktop" => desktop::update(a),
+        "anime" => chibi::update(a),
         _ => {}
     }
 }
@@ -175,6 +180,7 @@ pub fn outputs_changed(a: &mut App) {
     }
     display::sync(a);
     wallpaper::outputs_changed(a);
+    desktop::update(a);
     bar::outputs_changed(a);
     dock::update(a);
     lock::outputs_changed(a);
@@ -187,6 +193,7 @@ pub fn niri_changed(a: &mut App, before: &[niri::Window]) {
     a.redraw("spaces");
     a.redraw("LogoDialog");
     dock::niri_changed(a, before);
+    desktop::wake(a);
     switcher::niri_changed(a);
     scratch::niri_changed(a);
 }

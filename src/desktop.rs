@@ -1,2 +1,822 @@
-use crate::app::App;
-pub fn add(_: &mut App, _: &str, _: &str) {}
+//! The desktop: widgets that lie on the wallpaper, and the menu of a right click there.
+//! "desktop.widgets" holds [{ id, kind, arg, x, y, size, out }]; places are from the corner of
+//! the screen. Each widget is a window of its own, so the wallpaper is never drawn again.
+use crate::{app::{App, Spec}, bar, battery, cat, center, chibi, gfx::*, ipc::shell, media, menu::{self, At, Item, item, line}, playing, settings, spotlight, stats, sys, ui::*, weather};
+use serde_json::{Value, json};
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
+use std::{collections::HashMap, io::{Read, Seek, Write}, os::unix::fs::OpenOptionsExt, sync::{Arc, mpsc::{Receiver, sync_channel}}};
+
+/// Id, name, glyph
+pub const KINDS: [(&str, &str, &str); 14] = [
+    ("clock", "Clock", "schedule"), ("analog", "Round Clock", "timer"), ("hello", "Greeting", "badge"), ("calendar", "Calendar", "calendar_month"), ("weather", "Weather", "partly_cloudy_day"),
+    ("monitor", "System Monitor", "monitoring"), ("battery", "Battery", "battery_full"), ("music", "Now Playing", "music_note"), ("photo", "Picture or GIF", "image"), ("note", "Latest Note", "sticky_note_2"),
+    ("folder", "Folder", "folder"), ("app", "App", "apps"), ("anime", "Anime Friend", "star"), ("cat", "Bongo Cat", "pets"),
+];
+const SIZES: [&str; 3] = ["Small", "Medium", "Large"];
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Widget {
+    pub id: u64,
+    pub kind: String,
+    /// Path, app or character
+    pub arg: String,
+    x: f32,
+    y: f32,
+    pub size: usize,
+    out: String,
+}
+#[derive(Default)]
+pub struct State {
+    list: Vec<Widget>,
+    pics: HashMap<u64, Pic>,
+    /// First entries of the folders that show theirs: name and whether it is a folder
+    folders: HashMap<String, Vec<(String, bool)>>,
+    note: String,
+    drag: Option<Drag>,
+}
+struct Drag {
+    id: u64,
+    /// Where it was taken, in its window
+    from: (f32, f32),
+    at: (f32, f32),
+    /// The window that follows the pointer
+    win: Option<u32>,
+}
+/// Frames of a picture and how long each stays
+struct Pic {
+    of: (String, u32, u32),
+    frames: Vec<(Img, u64)>,
+    at: usize,
+    runs: bool,
+    more: Option<Receiver<Frame>>,
+}
+impl Pic {
+    fn moves(&self) -> bool {
+        self.frames.len() > 1 || self.more.is_some()
+    }
+}
+const PAD: f32 = 24.; // room for the shadow
+const NAME: &str = "widget";
+
+// ---- the list
+fn read(v: &Value) -> Option<Widget> {
+    let kind = v["kind"].as_str().filter(|k| KINDS.iter().any(|x| x.0 == *k))?;
+    let n = |k: &str| v[k].as_f64().filter(|n| n.is_finite()).unwrap_or(0.);
+    let t = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    Some(Widget { id: v["id"].as_u64()?, kind: kind.into(), arg: t("arg"), x: n("x") as f32, y: n("y") as f32, size: (n("size") as usize).min(2), out: t("out") })
+}
+pub fn all(a: &App) -> Vec<Widget> {
+    a.store.get("desktop", "widgets").as_array().into_iter().flatten().filter_map(read).collect()
+}
+fn save(a: &mut App, l: &[Widget]) {
+    let v: Vec<Value> = l.iter().map(|w| json!({ "id": w.id, "kind": w.kind, "arg": w.arg, "x": w.x.round(), "y": w.y.round(), "size": w.size, "out": w.out })).collect();
+    a.set("desktop", "widgets", v.into());
+}
+pub fn change(a: &mut App, id: u64, f: impl FnOnce(&mut Widget)) {
+    let mut l = all(a);
+    if let Some(w) = l.iter_mut().find(|w| w.id == id) {
+        f(w);
+        save(a, &l);
+    }
+}
+pub fn remove(a: &mut App, id: u64) {
+    let mut l = all(a);
+    l.retain(|w| w.id != id);
+    save(a, &l);
+}
+fn dims(w: &Widget) -> (f32, f32) {
+    let s = |l: [(f32, f32); 3]| l[w.size];
+    match w.kind.as_str() {
+        "clock" => s([(170., 96.), (250., 132.), (370., 190.)]),
+        "hello" => s([(260., 74.), (380., 96.), (520., 128.)]),
+        "calendar" => s([(200., 200.), (240., 236.), (300., 290.)]),
+        "weather" => s([(158., 158.), (360., 150.), (360., 150.)]),
+        "monitor" => s([(158., 158.), (330., 110.), (330., 210.)]),
+        "music" => s([(158., 158.), (330., 120.), (250., 330.)]),
+        "photo" => s([(158., 158.), (330., 186.), (500., 282.)]),
+        "folder" => s([(96., 104.), (240., 200.), (330., 290.)]),
+        "app" => s([(84., 92.), (104., 112.), (132., 140.)]),
+        "anime" => s([(130., 180.), (190., 247.), (280., 348.)]),
+        "cat" => s([(132., 96.), (220., 156.), (352., 246.)]),
+        "note" => s([(200., 158.), (260., 220.), (330., 330.)]),
+        _ => s([(120., 120.), (158., 158.), (230., 230.)]),
+    }
+}
+pub fn name(a: &mut App, w: &Widget) -> String {
+    match w.kind.as_str() {
+        "app" => a.s.apps.lookup(&w.arg).map_or(w.arg.clone(), |e| e.name.clone()),
+        "folder" | "photo" if !w.arg.is_empty() => spotlight::split(&w.arg).1.into(),
+        "anime" => chibi::WHO.iter().find(|c| c.0 == w.arg).map_or("Anime Friend", |c| c.1).into(),
+        k => KINDS.iter().find(|x| x.0 == k).map_or("", |x| x.1).into(),
+    }
+}
+fn overlap(a: &Widget, b: &Widget) -> bool {
+    let ((aw, ah), (bw, bh)) = (dims(a), dims(b));
+    a.x < b.x + bw && b.x < a.x + aw && a.y < b.y + bh && b.y < a.y + ah
+}
+/// The first free place, by columns from the top right as on a Mac
+fn free_place(l: &[Widget], w: &mut Widget, room: R) {
+    let (ww, wh) = dims(w);
+    let mut x = room.right() - ww;
+    while x >= room.x {
+        let mut y = room.y;
+        while y + wh <= room.bottom() {
+            (w.x, w.y) = (x, y);
+            if !l.iter().any(|o| o.out == w.out && overlap(o, w)) {
+                return;
+            }
+            y += 20.;
+        }
+        x -= 20.;
+    }
+    (w.x, w.y) = (room.x, room.y);
+}
+fn room(a: &App, out: &str) -> R {
+    let (o, (l, t, rt, b)) = (a.out(out), bar::room());
+    r(l + 14., t + 14., o.w as f32 - l - rt - 28., o.h as f32 - t - b - 28.)
+}
+pub fn add(a: &mut App, kind: &str, arg: &str) {
+    let out = a.focused_output();
+    add_at(a, kind, arg, &out, None);
+}
+fn add_at(a: &mut App, kind: &str, arg: &str, out: &str, at: Option<(f32, f32)>) {
+    let mut l = all(a);
+    let size = if matches!(kind, "app" | "folder" | "photo" | "hello" | "clock") { 0 } else { 1 };
+    let mut w = Widget { id: l.iter().map(|w| w.id).max().unwrap_or(0) + 1, kind: kind.into(), arg: arg.into(), size, out: out.into(), ..Widget::default() };
+    match at {
+        Some((x, y)) => (w.x, w.y) = (x, y),
+        None => free_place(&l, &mut w, room(a, out)),
+    }
+    l.push(w);
+    if !a.store.bool("desktop", "show", true) {
+        a.set("desktop", "show", true.into());
+    }
+    save(a, &l);
+}
+/// Asks for what a kind needs before it is added
+pub fn wish(a: &mut App, kind: &'static str, out: &str, at: Option<(f32, f32)>) {
+    let o = out.to_string();
+    match kind {
+        "folder" | "photo" => settings::ask(a, kind == "folder", move |a, p| add_at(a, kind, &p, &o, at)),
+        "anime" => add_at(a, kind, chibi::WHO[all(a).iter().filter(|w| w.kind == "anime").count() % chibi::WHO.len()].0, out, at),
+        k => add_at(a, k, "", out, at),
+    }
+}
+
+// ---- what shows
+fn find(a: &App, id: u64) -> Option<&Widget> {
+    a.s.desktop.list.iter().find(|w| w.id == id)
+}
+fn has(a: &App, kind: &str) -> bool {
+    a.s.desktop.list.iter().any(|w| w.kind == kind)
+}
+/// No tiled window lies over the desktop of that screen.
+fn free(a: &App, out: &str) -> bool {
+    let n = &a.s.niri;
+    let Some(s) = n.spaces.iter().find(|s| s.active && s.output == out) else { return true };
+    !n.windows.iter().any(|w| w.workspace == Some(s.id) && !w.floating)
+}
+/// One of that kind is there and not behind windows: worth moving
+pub fn seen(a: &App, kind: &str) -> bool {
+    a.wl.lock.is_none() && a.s.desktop.list.iter().any(|w| w.kind == kind && free(a, &w.out))
+}
+/// Draws the widgets of these kinds again
+pub fn redraw(a: &mut App, kinds: &[&str]) {
+    let ids: Vec<u64> = a.s.desktop.list.iter().filter(|w| kinds.contains(&w.kind.as_str())).map(|w| w.id).collect();
+    let wins: Vec<u32> = a.wins.iter().filter(|w| w.spec.name == NAME && ids.contains(&w.spec.arg)).map(|w| w.id).collect();
+    wins.into_iter().for_each(|w| a.redraw_win(w));
+}
+/// Opens, moves and closes windows until they are as in the settings.
+pub fn update(a: &mut App) {
+    if a.greeter {
+        return;
+    }
+    let outs: Vec<String> = a.outs.iter().map(|o| o.name.clone()).collect();
+    let Some(first) = outs.first().cloned() else { return };
+    let click = a.store.bool("desktop", "menu", true);
+    for (id, out) in a.wins.iter().filter(|w| w.spec.name == "desktop").map(|w| (w.id, w.spec.output.clone())).collect::<Vec<_>>() {
+        if !click || !outs.contains(&out) {
+            a.close(id);
+        }
+    }
+    for o in &outs {
+        if click && !a.wins.iter().any(|w| w.spec.name == "desktop" && w.spec.output == *o) {
+            // Above the wallpaper, which must not get the pointer: it would be drawn again and again.
+            a.open(Spec { solid: Some(Col::BLACK.a(0.)), size: (0, 0), anchor: Anchor::all(), layer: Layer::Background, ..Spec::layer("desktop", o, |_, _| {}) });
+        }
+    }
+    let mut l = if a.store.bool("desktop", "show", true) { all(a) } else { vec![] };
+    for w in &mut l {
+        // A screen that is away lends its widgets to the first one.
+        if !outs.contains(&w.out) {
+            w.out = first.clone();
+        }
+        let (o, (ww, wh)) = (a.out(&w.out), dims(w));
+        (w.x, w.y) = (w.x.min(o.w as f32 - ww).max(0.), w.y.min(o.h as f32 - wh).max(0.));
+    }
+    let open: Vec<(u32, u64, String)> = a.wins.iter().filter(|w| w.spec.name == NAME && a.is_open(w.id)).map(|w| (w.id, w.spec.arg, w.spec.output.clone())).collect();
+    for (win, id, out) in &open {
+        if !l.iter().any(|w| w.id == *id && w.out == *out) {
+            a.close(*win);
+        }
+    }
+    for w in &l {
+        let (ww, wh) = dims(w);
+        let (size, margin) = (((ww + 2. * PAD) as u32, (wh + 2. * PAD) as u32), ((w.y - PAD) as i32, 0, 0, (w.x - PAD) as i32));
+        match open.iter().find(|o| o.1 == w.id && o.2 == w.out) {
+            Some(o) => a.place(o.0, |s| (s.size, s.margin) = (size, margin)),
+            None => _ = a.open(Spec { size, margin, layer: Layer::Bottom, arg: w.id, fade: 160, ..Spec::layer(NAME, &w.out, view) }),
+        }
+    }
+    a.s.desktop.pics.retain(|id, p| l.iter().any(|w| w.id == *id && w.arg == p.of.0));
+    a.s.desktop.list = l;
+    if has(a, "note") {
+        note_changed(a);
+    } else {
+        a.s.desktop.note.clear();
+    }
+    if has(a, "music") {
+        media::want_art(a);
+    }
+    stats::update(a);
+    minute(a);
+    wake(a);
+}
+/// With each new minute
+pub fn minute(a: &mut App) {
+    if has(a, "weather") {
+        weather::shown(a);
+    }
+    // shortcut: a folder is read once a minute and when it is opened from here; watch it with
+    // inotify if that turns out too slow
+    let l: Vec<String> = a.s.desktop.list.iter().filter(|w| w.kind == "folder" && w.size > 0).map(|w| w.arg.clone()).collect();
+    if l.is_empty() {
+        a.s.desktop.folders.clear();
+    } else {
+        a.bg(move || l.into_iter().map(|p| {
+            let mut v: Vec<(String, bool)> = std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().is_dir())).filter(|e| !e.0.starts_with('.')).collect();
+            v.sort_by_key(|e| (!e.1, e.0.to_lowercase()));
+            v.truncate(12);
+            (p, v)
+        }).collect::<HashMap<_, _>>(), |a, m| if a.s.desktop.folders != m {
+            a.s.desktop.folders = m;
+            redraw(a, &["folder"]);
+        });
+    }
+    redraw(a, &["clock", "analog", "hello", "calendar", "anime"]);
+}
+/// Notes were saved
+pub fn note_changed(a: &mut App) {
+    if !has(a, "note") {
+        return;
+    }
+    let p = a.store.dir.join("notes.json");
+    a.bg(move || {
+        let v: Value = std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        v[0]["text"].as_str().unwrap_or("").chars().take(800).collect::<String>()
+    }, |a, t| {
+        a.s.desktop.note = t;
+        redraw(a, &["note"]);
+    });
+}
+/// Moving things go on when they can be seen again.
+pub fn wake(a: &mut App) {
+    chibi::update(a);
+    cat::update(a);
+    let l: Vec<u64> = a.s.desktop.pics.iter().filter(|(_, p)| !p.runs && p.moves()).map(|p| *p.0).collect();
+    for id in l {
+        step(a, id);
+    }
+}
+/// The next frame, for as long as it can be seen
+fn step(a: &mut App, id: u64) {
+    let on = find(a, id).is_some_and(|w| free(a, &w.out)) && a.wl.lock.is_none() && !a.theme.calm;
+    let Some(p) = a.s.desktop.pics.get_mut(&id).filter(|p| p.moves()) else { return };
+    p.runs = on;
+    if on {
+        let wait = p.frames[p.at].1;
+        a.after(wait, move |a| {
+            let Some(p) = a.s.desktop.pics.get_mut(&id).filter(|p| p.runs) else { return };
+            match p.more.as_ref().map(|m| m.try_recv()) {
+                Some(Ok((i, ms))) => p.frames = vec![(Img::new(i), ms)],
+                // Not ready yet: soon
+                Some(Err(_)) => p.frames.iter_mut().for_each(|f| f.1 = 20),
+                None => p.at = (p.at + 1) % p.frames.len(),
+            }
+            if let Some(w) = a.wins.iter().find(|w| w.spec.name == NAME && w.spec.arg == id).map(|w| w.id) {
+                a.redraw_win(w);
+            }
+            step(a, id);
+        });
+    }
+}
+/// GIFs up to this many pictures stay in memory; longer ones are read again as they play.
+const FRAMES: usize = 40;
+/// Most bytes one of them may take on the disk
+const ROOM: usize = 400 << 20;
+type Frame = (tiny_skia::Pixmap, u64);
+/// A file without a name: it is gone when closed, also after a crash.
+fn scratch() -> std::io::Result<std::fs::File> {
+    let d = std::path::PathBuf::from(sys::home()).join(".cache/macshell");
+    std::fs::create_dir_all(&d)?;
+    std::fs::OpenOptions::new().read(true).write(true).mode(0o600).custom_flags(libc::O_TMPFILE).open(&d)
+}
+fn gif(data: Arc<Vec<u8>>, w: u32, h: u32) -> impl Iterator<Item = Frame> {
+    struct Bytes(Arc<Vec<u8>>);
+    impl AsRef<[u8]> for Bytes {
+        fn as_ref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+    let d = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(Bytes(data))).ok();
+    d.into_iter().flat_map(|d| image::AnimationDecoder::into_frames(d).map_while(Result::ok)).map(move |f| {
+        let (n, m) = f.delay().numer_denom_ms();
+        // Browsers take very short times as a tenth of a second too.
+        let ms = match n / m.max(1) { 0..=10 => 100, n => n as u64 };
+        let img = image::DynamicImage::from(f.into_buffer()).resize_to_fill(w, h, image::imageops::FilterType::Triangle);
+        (from_rgba(img.into_rgba8()), ms)
+    })
+}
+/// The pictures of a file; for a long GIF the first one, and where the others come from
+fn frames(path: &str, w: u32, h: u32) -> (Vec<Frame>, Option<Receiver<Frame>>) {
+    let Ok(data) = std::fs::read(path) else { return (vec![], None) };
+    if !data.starts_with(b"GIF8") {
+        return (decode(&data, w, h, true).map(|p| (p, 0)).into_iter().collect(), None);
+    }
+    let data = Arc::new(data);
+    let mut l: Vec<Frame> = gif(data.clone(), w, h).take(FRAMES + 1).collect();
+    if l.len() <= FRAMES {
+        return (l, None);
+    }
+    l.truncate(1);
+    let (tx, rx) = sync_channel(1);
+    // Waits while nobody takes one, and ends when the widget is gone.
+    std::thread::spawn(move || {
+        // Unpacking a large GIF is work: the small pictures go to the disk, for all later rounds.
+        let mut file = scratch().ok();
+        let mut times = vec![];
+        for (i, ms) in gif(data.clone(), w, h) {
+            if file.as_mut().is_some_and(|f| times.len() * i.data().len() > ROOM || f.write_all(i.data()).is_err()) {
+                file = None;
+            }
+            times.push(ms);
+            if tx.send((i, ms)).is_err() {
+                return;
+            }
+        }
+        if let Some(mut f) = file {
+            drop(data);
+            while f.rewind().is_ok() {
+                for ms in &times {
+                    let mut b = vec![0; w as usize * h as usize * 4];
+                    let Some(i) = f.read_exact(&mut b).ok().and_then(|_| tiny_skia::Pixmap::from_vec(b, tiny_skia::IntSize::from_wh(w, h)?)) else { return };
+                    if tx.send((i, *ms)).is_err() {
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        while gif(data.clone(), w, h).all(|f| tx.send(f).is_ok()) {}
+    });
+    (l, Some(rx))
+}
+fn want_pic(a: &mut App, id: u64, of: (String, u32, u32)) {
+    if a.s.desktop.pics.get(&id).is_some_and(|p| p.of == of) {
+        return;
+    }
+    // The old one stays until the new one is there.
+    let old = a.s.desktop.pics.remove(&id).filter(|p| p.of.0 == of.0).map_or(vec![], |mut p| { let n = p.at.min(p.frames.len().saturating_sub(1)); if p.frames.is_empty() { vec![] } else { vec![p.frames.swap_remove(n)] } });
+    a.s.desktop.pics.insert(id, Pic { of: of.clone(), frames: old, at: 0, runs: false, more: None });
+    let j = of.clone();
+    a.bg(move || frames(&j.0, j.1, j.2), move |a, (l, more)| {
+        let Some(p) = a.s.desktop.pics.get_mut(&id).filter(|p| p.of == of) else { return };
+        p.more = more;
+        (p.frames, p.at) = (l.into_iter().map(|(p, ms)| (Img::new(p), ms)).collect(), 0);
+        redraw(a, &["photo"]);
+        step(a, id);
+    });
+}
+
+// ---- menus
+fn back(to: impl Fn(&mut App) -> Vec<Item> + 'static) -> Item {
+    sub("‹ Back", to)
+}
+fn sub(label: &str, items: impl Fn(&mut App) -> Vec<Item> + 'static) -> Item {
+    Item { stay: true, ..item(label, move |a| {
+        let l = items(a);
+        menu::replace(a, l);
+    }) }
+}
+/// The right click on the empty desktop
+pub fn open_menu(a: &mut App, out: &str, x: f32, y: f32) {
+    let l = main_menu(a, out.into(), (x, y));
+    menu::open(a, "desktop", out, At::Point(x, y), l);
+}
+fn main_menu(a: &mut App, out: String, at: (f32, f32)) -> Vec<Item> {
+    let (o, p) = (out.clone(), out);
+    let (show, fixed) = (a.store.bool("desktop", "show", true), a.store.bool("desktop", "fixed", false));
+    vec![
+        sub("Add Widget  ›", move |_| {
+            let o2 = o.clone();
+            let mut l = vec![back(move |a| main_menu(a, o2.clone(), at)), line()];
+            l.extend(KINDS.iter().filter(|k| k.0 != "app").map(|k| {
+                let o = o.clone();
+                item(k.1, move |a| wish(a, k.0, &o, Some(at))).icon(k.2)
+            }));
+            l
+        }),
+        sub("Add App  ›", move |a| {
+            let o2 = p.clone();
+            let mut l = vec![back(move |a| main_menu(a, o2.clone(), at)), line()];
+            let pins = crate::dock::pins(a);
+            l.extend(pins.iter().filter_map(|p| a.s.apps.lookup(p)).map(|e| {
+                let (o, id) = (p.clone(), e.id.clone());
+                item(&e.name, move |a| add_at(a, "app", &id, &o, Some(at)))
+            }));
+            l.extend([line(), item("Another…", |a| shell(a, &["settings", "open", "desktop"]))]);
+            l
+        }),
+        line(),
+        item("Show Widgets", move |a| a.set("desktop", "show", (!show).into())).check(show),
+        item("Keep Them in Place", move |a| a.set("desktop", "fixed", (!fixed).into())).check(fixed),
+        line(),
+        item("Change Wallpaper…", |a| shell(a, &["settings", "open", "wallpaper"])),
+        item("Appearance…", |a| shell(a, &["settings", "open", "appearance"])),
+        item("Desktop Settings…", |a| shell(a, &["settings", "open", "desktop"])),
+        line(),
+        item("Open Files", |a| { let h = sys::home(); sys::open_path(a, &h) }),
+        item("Open Terminal", |a| a.niri_spawn(&["alacritty"])),
+        item("Take Screenshot…", |a| shell(a, &["screenshot", "open"])),
+    ]
+}
+fn widget_menu(a: &mut App, id: u64, out: &str, at: (f32, f32)) {
+    let Some(w) = find(a, id).cloned() else { return };
+    let mut l = vec![menu::info(name(a, &w)), line()];
+    for (i, s) in SIZES.into_iter().enumerate() {
+        l.push(item(s, move |a| change(a, id, |w| w.size = i)).check(w.size == i));
+    }
+    match w.kind.as_str() {
+        "anime" => {
+            l.push(line());
+            l.extend(chibi::WHO.iter().map(|c| item(c.1, move |a| change(a, id, |w| w.arg = c.0.into())).check(w.arg == c.0)));
+        }
+        "photo" => l.extend([line(), item("Another Picture…", move |a| settings::ask(a, false, move |a, p| change(a, id, |w| w.arg = p)))]),
+        "folder" => l.extend([line(), item("Another Folder…", move |a| settings::ask(a, true, move |a, p| change(a, id, |w| w.arg = p)))]),
+        _ => {}
+    }
+    l.extend([line(), item("Desktop Settings…", |a| shell(a, &["settings", "open", "desktop"])), item("Remove Widget", move |a| remove(a, id))]);
+    menu::open(a, "widget", out, At::Point(at.0, at.1), l);
+}
+fn click(a: &mut App, id: u64) {
+    let Some(w) = find(a, id).cloned() else { return };
+    let open = |a: &mut App, page: &str| shell(a, &["settings", "open", page]);
+    match w.kind.as_str() {
+        "app" => if let Some(e) = a.s.apps.lookup(&w.arg) { a.launch(&e, None) },
+        "folder" => sys::open_path(a, &w.arg),
+        "anime" => chibi::pat(a, id),
+        "cat" => cat::pat(a),
+        "monitor" => shell(a, &["monitor", "open"]),
+        "battery" => open(a, "battery"),
+        "weather" => open(a, "weather"),
+        "note" => shell(a, &["notes", "open"]),
+        "music" => playing::toggle(a, &w.out, None),
+        _ => {}
+    }
+}
+/// Pressed, moved or let go somewhere on the widget
+fn hand(a: &mut App, id: u64, ev: Ev) {
+    let Some(w) = find(a, id).cloned() else { return };
+    match ev.what {
+        What::Press(1) => a.s.desktop.drag = Some(Drag { id, from: (ev.x, ev.y), at: (w.x, w.y), win: None }),
+        What::Press(3) => widget_menu(a, id, &w.out, (w.x + ev.x - PAD, w.y + ev.y - PAD)),
+        What::Drag => {
+            let fixed = a.store.bool("desktop", "fixed", false);
+            let (o, (ww, wh)) = (a.out(&w.out), dims(&w));
+            let Some(d) = a.s.desktop.drag.as_mut().filter(|d| d.id == id) else { return };
+            let (dx, dy) = (ev.x - d.from.0, ev.y - d.from.1);
+            if fixed || d.win.is_none() && dx.hypot(dy) < 6. {
+                return;
+            }
+            // To lines 10 apart, so that they are easily in a row
+            let snap = |v: f32, most: f32| ((v / 10.).round() * 10.).min(most).max(0.);
+            d.at = (snap(w.x + dx, o.w as f32 - ww), snap(w.y + dy, o.h as f32 - wh));
+            let margin = ((d.at.1 - PAD) as i32, 0, 0, (d.at.0 - PAD) as i32);
+            match d.win {
+                Some(win) => a.place(win, |s| s.margin = margin),
+                None => {
+                    // The widget itself stays: the pointer is counted from its corner.
+                    let win = a.open(Spec { size: ((ww + 2. * PAD) as u32, (wh + 2. * PAD) as u32), margin, arg: id, layer: Layer::Top, ..Spec::layer("widgetDrag", &w.out, view) });
+                    if let Some(d) = &mut a.s.desktop.drag {
+                        d.win = Some(win);
+                    }
+                }
+            }
+        }
+        What::Release(1, inside) => {
+            let Some(d) = a.s.desktop.drag.take() else { return };
+            match d.win {
+                Some(win) => {
+                    change(a, id, |x| (x.x, x.y, x.out) = (d.at.0, d.at.1, w.out));
+                    a.close(win);
+                }
+                None if inside => click(a, id),
+                None => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---- drawing
+fn view(a: &mut App, ui: &mut Ui) {
+    let id = a.arg(ui.win);
+    let Some(w) = find(a, id).cloned() else { return };
+    let ghost = a.s.desktop.drag.as_ref().and_then(|d| d.win) == Some(ui.win);
+    let b = r(PAD, PAD, ui.w - 2. * PAD, ui.h - 2. * PAD);
+    if ghost {
+        ui.input_only(vec![]);
+    } else {
+        ui.input_only(vec![b]);
+        ui.on(b, move |a, ev| hand(a, id, ev));
+    }
+    let bare = matches!(w.kind.as_str(), "clock" | "hello" | "app" | "anime" | "cat" | "photo") || w.kind == "folder" && w.size == 0;
+    let round = match ui.th.kit { Kit::Mac => 22., Kit::Material => 28., Kit::Fluent => 8., Kit::Gnome => 14., Kit::Omarchy => 0. };
+    let look = a.store.str("desktop", "look", "glass");
+    if bare || look == "clear" {
+        // On the wallpaper itself: white, with a shadow behind
+        ui.th.ink = Col::WHITE;
+    } else if w.kind != "weather" || w.size == 0 {
+        if look == "solid" {
+            ui.c.shadow(b, round, 16., 5., 0.25);
+            let c = ui.th.base;
+            ui.c.rect(b, round, c.a(1.));
+        } else {
+            ui.panel(b, round);
+        }
+    }
+    let i = b.inset(14.);
+    match w.kind.as_str() {
+        "clock" => clock(a, ui, b),
+        "analog" => analog(ui, b.inset(10.)),
+        "hello" => hello(ui, b),
+        "calendar" => calendar(a, ui, i),
+        "weather" => forecast(a, ui, b),
+        "monitor" => monitor(a, ui, i, w.size),
+        "battery" => charge(a, ui, i),
+        "music" => music(a, ui, i, w.size),
+        "photo" => photo(a, ui, b, &w, round),
+        "note" => note(a, ui, i),
+        "folder" if w.size > 0 => folder(a, ui, i, &w),
+        "folder" | "app" => icon(a, ui, b, &w),
+        "anime" => anime(a, ui, b, &w),
+        _ => cat::draw(a, ui, b.x, b.y + b.h - 30. * b.w / 44., b.w / 44.),
+    }
+    if !ghost && a.s.desktop.drag.as_ref().is_some_and(|d| d.id == id && d.win.is_some()) {
+        ui.c.fade(0.35);
+    }
+}
+/// White text that can be read on any picture
+fn on_picture(ui: &mut Ui, b: R, t: &str, f: Font, al: Al) {
+    for (dx, dy) in [(0., 1.), (1., 1.5), (-1., 1.5), (0., 3.)] {
+        ui.text(r(b.x + dx, b.y + dy, b.w, b.h), t, f.color(Col::BLACK.a(0.22)), al);
+    }
+    ui.text(b, t, f.color(Col::WHITE), al);
+}
+fn clock(a: &App, ui: &mut Ui, b: R) {
+    let t = bar::time(if a.store.bool("clock", "hours24", true) { "%H:%M" } else { "%-I:%M" }, None);
+    on_picture(ui, r(b.x, b.y, b.w, b.h * 0.74), &t, font(b.h * 0.62).bold(), Al::Center);
+    on_picture(ui, r(b.x, b.y + b.h * 0.72, b.w, b.h * 0.25), &bar::time("%A, %-d %B", None), font((b.h * 0.14).max(13.)).semi(), Al::Center);
+}
+fn analog(ui: &mut Ui, b: R) {
+    let th = ui.th;
+    let (cx, cy, z) = (b.cx(), b.cy(), b.w.min(b.h) / 2.);
+    let n: Vec<f32> = bar::time("%I %M", None).split(' ').filter_map(|n| n.parse().ok()).collect();
+    let (h, m) = (n[0] % 12. + n[1] / 60., n[1]);
+    let at = |turn: f32, d: f32| { let t = turn * std::f32::consts::TAU; (cx + d * t.sin(), cy - d * t.cos()) };
+    let hand = |ui: &mut Ui, turn: f32, from: f32, to: f32, w: f32, c: Col| {
+        let (p, q) = (at(turn, from), at(turn, to));
+        let mut l = tiny_skia::PathBuilder::new();
+        l.move_to(p.0, p.1);
+        l.line_to(q.0, q.1);
+        if let Some(l) = l.finish() {
+            ui.c.stroke(&l, w, c);
+        }
+    };
+    for i in 0..12 {
+        hand(ui, i as f32 / 12., z * if i % 3 == 0 { 0.82 } else { 0.88 }, z * 0.96, if i % 3 == 0 { 3. } else { 1.5 }, th.ink.a(if i % 3 == 0 { 0.9 } else { 0.45 }));
+    }
+    hand(ui, h / 12., 0., z * 0.5, z * 0.075, th.ink);
+    hand(ui, m / 60., 0., z * 0.78, z * 0.05, th.ink);
+    ui.c.rect(r(cx - z * 0.07, cy - z * 0.07, z * 0.14, z * 0.14), z * 0.07, th.primary);
+}
+fn hello(ui: &mut Ui, b: R) {
+    let hour: u32 = bar::time("%H", None).parse().unwrap_or(12);
+    let t = match hour { 5..=10 => "Good morning", 11..=17 => "Good afternoon", 18..=22 => "Good evening", _ => "Good night" };
+    let name = settings::user_name();
+    let first = name.split(' ').next().unwrap_or("");
+    on_picture(ui, r(b.x, b.y, b.w, b.h * 0.6), &format!("{t}, {first}"), font(b.h * 0.32).bold(), Al::Left);
+    on_picture(ui, r(b.x, b.y + b.h * 0.58, b.w, b.h * 0.34), &bar::time("It is %A, %-d %B", None), font(b.h * 0.19).medium(), Al::Left);
+}
+fn calendar(a: &App, ui: &mut Ui, b: R) {
+    let th = ui.th;
+    let n: Vec<i64> = bar::time("%Y %m %d", None).split(' ').filter_map(|n| n.parse().ok()).collect();
+    let (first, today) = (center::day_number(n[0], n[1], 1), center::day_number(n[0], n[1], n[2]));
+    let next = if n[1] == 12 { center::day_number(n[0] + 1, 1, 1) } else { center::day_number(n[0], n[1] + 1, 1) };
+    let start = center::week_start(a);
+    let grid = first - (center::weekday(first) - start).rem_euclid(7);
+    let (cw, top) = (b.w / 7., b.y + 24.);
+    let ch = (b.bottom() - top) / 7.;
+    ui.text(r(b.x + 4., b.y - 2., b.w, 22.), &bar::time("%B", None), font(14.).bold().color(th.primary), Al::Left);
+    for d in 0..7 {
+        ui.text(r(b.x + d as f32 * cw, top, cw, ch), ["S", "M", "T", "W", "T", "F", "S"][((start + d) % 7) as usize], font(10.5).semi().color(th.dim()), Al::Center);
+    }
+    for day in first..next {
+        let i = day - grid;
+        let c = r(b.x + (i % 7) as f32 * cw, top + (i / 7 + 1) as f32 * ch, cw, ch);
+        if day == today {
+            let z = cw.min(ch).min(28.);
+            ui.c.rect(c.mid(z, z), z / 2., th.primary);
+        }
+        ui.text(c, &(day - first + 1).to_string(), font((ch * 0.48).clamp(11., 14.)).color(if day == today { th.on } else if matches!(center::weekday(day), 0 | 6) { th.dim() } else { th.ink }), Al::Center);
+    }
+}
+fn forecast(a: &mut App, ui: &mut Ui, b: R) {
+    let th = ui.th;
+    let Some(n) = &a.s.weather.now else {
+        if b.w > 200. {
+            ui.panel(b, 18.);
+        }
+        ui.para(b.x + 14., b.cy() - 18., b.w - 28., if weather::city(a).is_empty() { "Click to choose your city" } else { "No weather yet" }, font(13.).color(th.dim()), 2, Al::Center);
+        return;
+    };
+    if b.w > 200. {
+        center::weather_card(a, ui, b.x, b.y);
+        return;
+    }
+    let (city, temp, code, day) = (n.city.clone(), n.temp, n.code, n.day);
+    let b = b.inset(14.);
+    ui.text(r(b.x, b.y, b.w, 20.), &city, font(14.).semi(), Al::Left);
+    ui.text(r(b.x, b.y + 22., b.w, 48.), &weather::degrees(a, temp), font(40.).w(300), Al::Left);
+    ui.glyph_filled(r(b.x, b.bottom() - 46., 26., 26.), weather::icon(code, day), 24., th.primary);
+    ui.text(r(b.x, b.bottom() - 19., b.w, 18.), weather::condition(code), font(12.5).color(th.dim()), Al::Left);
+}
+fn ring(ui: &mut Ui, b: R, v: f32, c: Col, glyph: &str, text: &str) {
+    let (z, th) = (b.w.min(b.h), ui.th);
+    let w = z * 0.11;
+    for (t, c) in [(1., th.ink.a(0.13)), (v.clamp(0.01, 1.), c)] {
+        if let Some(p) = battery::arc(b.cx(), b.cy(), (z - w) / 2., t) {
+            ui.c.stroke(&p, w, c);
+        }
+    }
+    if text.is_empty() {
+        return ui.glyph(b, glyph, z * 0.42, th.ink);
+    }
+    ui.glyph(r(b.x, b.cy() - z * 0.29, b.w, z * 0.28), glyph, z * 0.25, th.dim());
+    ui.text(r(b.x, b.cy() - z * 0.02, b.w, z * 0.26), text, font(z * 0.2).semi(), Al::Center);
+}
+fn monitor(a: &App, ui: &mut Ui, b: R, size: usize) {
+    let th = ui.th;
+    let l = [("cpu", "memory", th.primary), ("ram", "memory_alt", th.green), ("disk", "hard_drive", Col::hex(0xff9f43)), ("temp", "thermostat", th.red)];
+    let l: Vec<_> = l.into_iter().filter_map(|(id, g, c)| Some((id, g, c, stats::share(&a.s.stats, id)?))).collect();
+    let n = if size == 0 { 2 } else { 4 };
+    let rows = if size == 0 { 2 } else { 1 };
+    let (cw, ch) = (b.w / n as f32, if size == 2 { 82. } else { b.h / rows as f32 });
+    for (i, (id, g, c, v)) in l.into_iter().enumerate() {
+        let c1 = r(b.x + (i % n) as f32 * cw, b.y + (i / n) as f32 * ch, cw, ch);
+        let z = cw.min(ch) - 8.;
+        ring(ui, c1.mid(z, z), v, c, g, &format!("{:.0}{}", v * 100., if id == "temp" { "°" } else { "%" }));
+    }
+    if size == 2 {
+        for (i, id) in ["cpu", "ram"].into_iter().enumerate() {
+            let g = r(b.x + i as f32 * (b.w / 2. + 4.), b.y + 100., b.w / 2. - 4., b.h - 100.);
+            ui.text(r(g.x, g.y - 6., g.w, 16.), ["Processor", "Memory"][i], font(11.).color(th.dim()), Al::Left);
+            crate::monitor::graph(ui, r(g.x, g.y + 14., g.w, g.h - 14.), stats::past(&a.s.stats, id), 1., [th.primary, th.green][i]);
+        }
+    }
+}
+fn charge(a: &App, ui: &mut Ui, b: R) {
+    let (s, th) = (&a.s.battery, ui.th);
+    if !s.present {
+        return ui.text(b, "No battery", font(13.).color(th.dim()), Al::Center);
+    }
+    let c = if s.level <= 20 && !s.plugged { th.red } else { th.green };
+    ring(ui, b, s.level as f32 / 100., c, if s.plugged { "bolt" } else { "battery_full" }, &format!("{}%", s.level));
+}
+fn music(a: &mut App, ui: &mut Ui, b: R, size: usize) {
+    let th = ui.th;
+    let p = media::active(a).cloned();
+    let (title, artist) = p.as_ref().map_or(("Nothing is playing".into(), String::new()), |p| (p.title.clone(), p.artist.clone()));
+    let playing = p.as_ref().is_some_and(|p| p.playing);
+    let (cover, text, keys) = match size {
+        0 => (r(b.x, b.y, 62., 62.), r(b.x, b.y + 68., b.w, 36.), r(b.right() - 40., b.y + 10., 40., 40.)),
+        1 => (r(b.x, b.y, b.h, b.h), r(b.x + b.h + 14., b.y + 2., b.w - b.h - 14., 36.), r(b.x + b.h + 14., b.bottom() - 40., b.w - b.h - 14., 38.)),
+        _ => (r(b.x, b.y, b.w, b.w), r(b.x, b.y + b.w + 8., b.w, 36.), r(b.x, b.bottom() - 36., b.w, 36.)),
+    };
+    playing::cover(a, ui, cover, 10.);
+    ui.text(r(text.x, text.y, text.w, 19.), &title, font(13.5).semi(), Al::Left);
+    ui.text(r(text.x, text.y + 18., text.w, 18.), &artist, font(12.).color(th.dim()), Al::Left);
+    let main = keys.mid(36., 36.);
+    let on = p.is_some();
+    ui.icon_button(main, if playing { "pause" } else { "play_arrow" }, 26., on, media::play_pause);
+    if size > 0 {
+        ui.icon_button(r(main.x - 48., main.y, 36., 36.), "skip_previous", 22., on, media::previous);
+        ui.icon_button(r(main.x + 48., main.y, 36., 36.), "skip_next", 22., on, media::next);
+    }
+}
+fn photo(a: &mut App, ui: &mut Ui, b: R, w: &Widget, round: f32) {
+    let px = |v: f32| (v * ui.c.s).round() as u32;
+    want_pic(a, w.id, (w.arg.clone(), px(b.w), px(b.h)));
+    let p = &a.s.desktop.pics[&w.id];
+    if let Some((i, _)) = p.frames.get(p.at) {
+        ui.c.image(i, b, round, 1.);
+    } else {
+        ui.c.rect(b, round, Col::BLACK.a(0.25));
+        ui.glyph(b, "image", 34., Col::WHITE.a(0.7));
+    }
+}
+fn note(a: &App, ui: &mut Ui, b: R) {
+    let (th, t) = (ui.th, &a.s.desktop.note);
+    let (head, rest) = t.trim().split_once('\n').unwrap_or((t.trim(), ""));
+    ui.text(r(b.x, b.y, b.w - 22., 20.), if head.is_empty() { "No notes yet" } else { head }, font(14.).bold(), Al::Left);
+    ui.glyph(r(b.right() - 18., b.y + 1., 18., 18.), "sticky_note_2", 17., th.primary);
+    ui.para(b.x, b.y + 28., b.w, if head.is_empty() { "Click to write one" } else { rest.trim() }, font(13.).color(th.ink.a(0.8)), ((b.h - 28.) / 18.) as u32, Al::Left);
+}
+fn icon(a: &mut App, ui: &mut Ui, b: R, w: &Widget) {
+    let t = name(a, w);
+    let z = b.h - 38.;
+    let i = r(b.cx() - z / 2., b.y + 4., z, z);
+    let img = if w.kind == "folder" { "folder".into() } else { a.s.apps.icon(&w.arg) };
+    let over = ui.hover(b);
+    let k = ui.anim(b, over, 120);
+    ui.c.rect(b, 12., Col::WHITE.a(0.16 * k));
+    ui.app_icon(i, &img, (z * ui.c.s).round() as u32, "app", None, 1.);
+    on_picture(ui, r(b.x + 3., b.bottom() - 26., b.w - 6., 20.), &t, font(12.5).medium(), Al::Center);
+}
+fn folder(a: &mut App, ui: &mut Ui, b: R, w: &Widget) {
+    let th = ui.th;
+    ui.icon(r(b.x, b.y - 2., 22., 22.), "folder", 1.);
+    let t = name(a, w);
+    ui.text(r(b.x + 28., b.y - 2., b.w - 28., 22.), &t, font(13.5).semi(), Al::Left);
+    let l = a.s.desktop.folders.get(&w.arg).cloned().unwrap_or_default();
+    if l.is_empty() {
+        return ui.text(r(b.x, b.y + 22., b.w, b.h - 22.), "Empty", font(12.5).color(th.dim()), Al::Center);
+    }
+    let (n, rows) = if w.size == 1 { (3, 2) } else { (4, 3) };
+    let (cw, ch) = (b.w / n as f32, (b.h - 26.) / rows as f32);
+    for (i, (name, dir)) in l.iter().enumerate().take(n * rows) {
+        let c = r(b.x + (i % n) as f32 * cw, b.y + 28. + (i / n) as f32 * ch, cw, ch);
+        let p = format!("{}/{name}", w.arg);
+        if ui.click(c.inset(1.), move |a| sys::open_path(a, &p)) {
+            ui.c.rect(c.inset(1.), 8., th.ink.a(0.1));
+        }
+        ui.icon(r(c.cx() - 18., c.y + 4., 36., 36.), spotlight::file_icon(name, *dir), 1.);
+        ui.text(r(c.x + 3., c.y + 41., c.w - 6., 16.), name, font(10.5), Al::Center);
+    }
+}
+fn anime(a: &mut App, ui: &mut Ui, b: R, w: &Widget) {
+    chibi::draw(a, ui, r(b.x, b.y + 34., b.w, b.h - 34.), &w.arg, w.id);
+    let Some(t) = chibi::says(a, w.id) else { return };
+    let f = font(12.).medium();
+    let tw = (ui.width(t, f) + 20.).min(b.w + 2. * PAD - 8.);
+    let s = r(b.cx() - tw / 2., b.y + 2., tw, 26.);
+    ui.c.shadow(s, 13., 8., 2., 0.25);
+    ui.c.rect(s, 13., Col::WHITE);
+    ui.c.rect(r(s.cx() - 3., s.bottom() + 2., 6., 6.), 3., Col::WHITE);
+    ui.text(s, t, f.color(Col::hex(0x2a2030)), Al::Center);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn places() {
+        let room = r(14., 44., 1000., 600.);
+        let mut l: Vec<Widget> = vec![];
+        for i in 0..12 {
+            let mut w = Widget { id: i, kind: "battery".into(), size: 1, ..Widget::default() };
+            free_place(&l, &mut w, room);
+            assert!(w.x >= room.x && w.y >= room.y && w.x + 158. <= room.right() && w.y + 158. <= room.bottom());
+            assert!(!l.iter().any(|o| overlap(o, &w)), "{w:?}");
+            l.push(w);
+        }
+        assert_eq!((l[0].x, l[0].y), (1014. - 158., 44.));
+        // Not ours, too large a size
+        assert!(read(&json!({ "id": 1, "kind": "bomb" })).is_none() && read(&json!({ "id": 1, "kind": "cat", "size": 9 })).unwrap().size == 2);
+    }
+    #[test]
+    fn long_gifs_are_streamed() {
+        for (n, all) in [(5u8, 5), (60, 1)] {
+            let p = std::env::temp_dir().join(format!("macshell-{n}-{}.gif", std::process::id()));
+            let mut e = image::codecs::gif::GifEncoder::new(std::fs::File::create(&p).unwrap());
+            e.encode_frames((0..n).map(|i| image::Frame::from_parts(image::RgbaImage::from_pixel(8, 8, image::Rgba([i * 4, 0, 0, 255])), 0, 0, image::Delay::from_numer_denom_ms(50, 1)))).unwrap();
+            drop(e);
+            let (l, more) = frames(p.to_str().unwrap(), 4, 4);
+            std::fs::remove_file(p).unwrap();
+            assert!(l.len() == all && l[0].1 == 50 && more.is_some() == (n == 60));
+            // After the last one it starts over.
+            if let Some(m) = more {
+                assert_eq!(m.iter().take(130).count(), 130);
+            }
+        }
+    }
+}

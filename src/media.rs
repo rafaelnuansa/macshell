@@ -54,11 +54,12 @@ pub fn start(a: &mut App) {
         if let Some(p) = active(a).filter(|p| p.playing) {
             a.s.media.last = p.bus.clone();
         }
-        if a.popup() == "controlCenter" {
+        if a.popup() == "controlCenter" || crate::desktop::seen(a, "music") {
             want_art(a);
         }
         crate::playing::changed(a);
         a.redraw("bar");
+        crate::desktop::redraw(a, &["music", "anime"]);
         a.redraw("controlCenter");
         a.redraw("lock");
     });
@@ -113,6 +114,7 @@ pub fn want_art(a: &mut App) {
         if a.s.media.art_of == url {
             a.s.media.art = img.map(Img::new);
             a.redraw("controlCenter");
+            crate::desktop::redraw(a, &["music"]);
             a.redraw(crate::playing::NAME);
         }
     });

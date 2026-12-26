@@ -128,10 +128,10 @@ pub fn draw_thumb(a: &mut App, ui: &mut Ui, b: R, p: &Path) {
 }
 
 /// Asks for a file or folder with zenity; nothing happens on Cancel.
-pub fn ask(a: &mut App, folder: bool, done: fn(&mut App, String)) {
+pub fn ask(a: &mut App, folder: bool, done: impl FnOnce(&mut App, String) + Send + 'static) {
     a.bg(move || {
         let mut c = vec!["zenity", "--file-selection"];
-        c.extend(if folder { ["--directory", "--title=Add Folder"] } else { ["--file-filter=Pictures | *.jpg *.jpeg *.png *.webp *.JPG *.PNG", "--title=Choose a Picture"] });
+        c.extend(if folder { ["--directory", "--title=Choose a Folder"] } else { ["--file-filter=Pictures | *.jpg *.jpeg *.png *.webp *.gif *.JPG *.PNG", "--title=Choose a Picture"] });
         output(&c)
     }, move |a, (t, ok)| if ok && !t.trim().is_empty() {
         done(a, t.trim().into());

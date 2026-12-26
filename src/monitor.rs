@@ -133,7 +133,7 @@ fn end(a: &mut App, name: &str) {
     a.after(400, update);
 }
 
-fn graph(ui: &mut Ui, b: R, past: &VecDeque<f32>, most: f32, c: Col) {
+pub fn graph(ui: &mut Ui, b: R, past: &VecDeque<f32>, most: f32, c: Col) {
     let step = b.w / POINTS as f32;
     let from = POINTS - past.len();
     for (i, v) in past.iter().enumerate() {
