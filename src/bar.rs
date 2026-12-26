@@ -52,6 +52,12 @@ pub fn side() -> Option<Edge> {
 pub fn below() -> f32 {
     if at_bottom() { AT.get().1 + height() } else { 0. }
 }
+/// The room it takes at the left, top, right and bottom
+pub fn room() -> (f32, f32, f32, f32) {
+    let (edge, margin) = AT.get();
+    let n = |e| if edge == e { margin + if side().is_some() { THICK.get() } else { height() } } else { 0. };
+    (n(Edge::Left), n(Edge::Top), n(Edge::Right), n(Edge::Bottom))
+}
 /// Where a popup hangs on the bar: its left edge at `x`, `gap` away, with `pad` for the shadow.
 /// At the side it is level with the item under the pointer instead.
 pub fn hang(x: f32, gap: f32, pad: f32) -> (Anchor, (i32, i32, i32, i32)) {
@@ -282,7 +288,7 @@ fn view(a: &mut App, ui: &mut Ui) {
         (ui.th.primary, ui.th.on) = (ui.th.ink, bg);
     }
     let bg = bg.a(opacity);
-    if a.store.str("look", "icons", "theme") == "theme" && matches!(th.style, "ipados" | "material" | "android17" | "chromeos") {
+    if a.store.str("look", "glyphs", "theme") == "theme" && matches!(th.style, "ipados" | "material" | "android17" | "chromeos") {
         ui.th.icons = Icons::Filled;
     }
     ui.zoom = a.store.num("bar", "textSize", 100.) as f32 / 100.;
@@ -477,7 +483,7 @@ fn turned(a: &mut App, ui: &mut Ui, id: &str, y: f32) -> f32 {
     const RIGHT: f32 = 600.;
     let (s, h) = (ui.c.s, height());
     let mut strip = tiny_skia::Pixmap::new((RIGHT * s).ceil() as u32, (h * s).ceil() as u32).unwrap();
-    let mut sub = Ui { c: Canvas::new(strip.as_mut(), s), g: &mut *ui.g, th: ui.th, win: ui.win, out: ui.out.clone(), w: RIGHT, h, mouse: None, down: None, focused: ui.focused, now: ui.now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, from: 0., zoom: ui.zoom };
+    let mut sub = Ui { c: Canvas::new(strip.as_mut(), s), g: &mut *ui.g, th: ui.th, win: ui.win, out: ui.out.clone(), w: RIGHT, h, mouse: None, down: None, focused: ui.focused, now: ui.now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, mark: ui.mark, tint: ui.tint, from: 0., zoom: ui.zoom };
     sub.c.mute = true;
     let w = RIGHT - one(a, &mut sub, RIGHT, id);
     if w <= 0. {
@@ -528,6 +534,19 @@ fn turned(a: &mut App, ui: &mut Ui, id: &str, y: f32) -> f32 {
 }
 /// Draws one item that ends at `right`; returns where it starts.
 fn one(a: &mut App, ui: &mut Ui, right: f32, id: &str) -> f32 {
+    if has_glyph(id) {
+        ui.tint = Tint::named(a.store.str("look", "glyphColor", "text"));
+        ui.mark = a.store.get("icons", "own")[id].as_str().and_then(crate::nerd::named);
+    }
+    let x = item(a, ui, right, id);
+    (ui.tint, ui.mark) = (None, None);
+    x
+}
+/// Whether it shows a system icon, which may be changed
+pub fn has_glyph(id: &str) -> bool {
+    matches!(id, "logo" | "wifi" | "bluetooth" | "control") || id.starts_with("sys:") && !matches!(id, "sys:user" | "sys:cat" | "sys:title" | "sys:anime")
+}
+fn item(a: &mut App, ui: &mut Ui, right: f32, id: &str) -> f32 {
     match id {
         "logo" => logo_item(a, ui, right),
         "menus" => app_menus(a, ui, right),
@@ -550,25 +569,31 @@ fn one(a: &mut App, ui: &mut Ui, right: f32, id: &str) -> f32 {
 fn logo_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     let (out, x) = (ui.out.clone(), right - 30.);
     a.s.bar.logo.insert(out.clone(), x);
-    let on = menu::is_open(a, "logo");
+    let on = menu::is_open(a, "logo") || a.popup() == crate::start::NAME;
     let o = out.clone();
     button(ui, x, 30., on, move |a, n| {
         // A start button opens the apps, an apple its menu; the right button does the other.
-        let apps = match a.store.str("bar", "launch", "theme") { "apps" => true, "menu" => false, _ => matches!(a.theme.style, "fluent" | "windows10" | "plasma" | "chromeos" | "android17" | "elementary") };
-        if menu::is_open(a, "logo") {
+        let start = crate::start::has(a.theme.style);
+        let apps = match a.store.str("bar", "launch", "theme") { "apps" => true, "menu" => false, _ => start };
+        if menu::is_open(a, "logo") || a.popup() == crate::start::NAME {
             a.close_popup();
-        } else if apps == (n == 1) {
-            crate::ipc::shell(a, &["spotlight", "toggleMode", "apps"]);
-        } else {
+        } else if apps != (n == 1) {
             menus::open_logo(a, &o);
+        } else if start {
+            crate::start::toggle(a, &o);
+        } else {
+            crate::ipc::shell(a, &["spotlight", "toggleMode", "apps"]);
         }
     });
     slide(ui, x, 30., move |a| if !menu::is_open(a, "logo") { menus::open_logo(a, &out) });
     let px = (20. * ui.c.s) as u32;
     let b = r(x + 5., ((height() - 20.) / 2.).round(), 20., 20.);
     let glyph = match a.store.str("bar", "logo", "logo") { "search" => "search", "apps" => "apps", "menu" => "menu", "power" => "power_settings_new", _ => "" };
-    if !glyph.is_empty() {
-        ui.glyph(b, glyph, 19., ui.th.ink);
+    let tinted = match ui.tint { Some(Tint::Accent) => Some(ui.th.primary), Some(Tint::Color) => Some(crate::nerd::color("wifi", ui.th.light)), None => None };
+    if !glyph.is_empty() || ui.mark.is_some() {
+        ui.glyph(b, if glyph.is_empty() { "wifi" } else { glyph }, 19., ui.th.ink);
+    } else if let (Some(p), Some(c)) = (logo(px, false), tinted) {
+        ui.c.image(&p.one_color(c), b, 0., 1.);
     } else if let Some(p) = logo(px, ui.th.ink.brightness() < 0.5) {
         ui.c.image(&p, b, 0., 1.);
     }

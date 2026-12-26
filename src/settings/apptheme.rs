@@ -52,6 +52,21 @@ pub fn page(p: &mut Page) {
         apptheme::set(a, on);
     }).words("gtk libadwaita alacritty terminal omarchy").note("GTK apps and Alacritty; open GTK apps follow when started again");
     p.foot("Adds a line to gtk.css and alacritty.toml. Switching this off takes it out again.");
+    p.group("Discord");
+    let there = apptheme::has_discord();
+    let on = p.a.store.bool("apps", "discord", false);
+    p.switch("Discord uses the colours of the theme", "apps.discord", false).off(!there && !on).then(|a| {
+        let on = a.store.bool("apps", "discord", false);
+        apptheme::set_discord(a, on);
+    }).words("vesktop vencord equibop betterdiscord chat").note(if there { "Also when you change the theme or go from light to dark" } else { "Needs Vesktop: Discord itself takes no themes" });
+    if there {
+        p.foot("If it does not show, start Discord again once. In BetterDiscord, switch the theme \"macshell\" on yourself.");
+    } else {
+        if crate::apps::on_path("paru") {
+            p.button("Vesktop", "Install…", |a| a.niri_spawn(&["alacritty", "-e", "paru", "-S", "vesktop-bin"])).note("Opens a terminal that asks before it installs").words("discord");
+        }
+        p.foot("Vesktop is Discord with the add-on Vencord, made by others. Discord's terms do not allow changed programs; accounts are rarely blocked for it, but it is your choice. Start it once, then come back here.");
+    }
     if p.a.s.settings.data.gtk.is_empty() {
         return;
     }

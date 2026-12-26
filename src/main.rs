@@ -4,6 +4,7 @@ mod app;
 mod apps;
 mod apptheme;
 mod bar;
+mod desktop;
 mod dock;
 mod gfx;
 mod icons;
@@ -48,6 +49,7 @@ mod shot;
 mod spotlight;
 mod skins;
 mod extras;
+mod start;
 mod stats;
 mod styles;
 mod switcher;
@@ -93,6 +95,7 @@ pub struct State {
     pub settings: settings::State,
     pub shot: shot::State,
     pub spotlight: spotlight::State,
+    pub start: start::State,
     pub stats: stats::State,
     pub extras: extras::State,
     pub cat: cat::State,

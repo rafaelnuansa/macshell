@@ -379,7 +379,7 @@ pub fn publish(a: &App) {
         dir = d.into();
     }
     let Some(user) = login::user(unsafe { libc::getuid() }).filter(|_| dir.is_dir() && !a.greeter) else { return };
-    let look = json!({ "clock": { "hours24": a.store.bool("clock", "hours24", true) }, "look": { "style": crate::styles::of(&a.store).id, "theme": a.store.get("look", "theme"), "accent": a.store.get("look", "accent"), "customBase": a.store.get("look", "customBase"), "customInk": a.store.get("look", "customInk"), "corners": a.store.get("look", "corners"), "reduceMotion": a.theme.calm, "font": a.store.get("look", "font"), "icons": a.store.get("look", "icons") }, "login": a.store.data["login"], "battery": a.store.data["battery"], "lock": { "message": a.store.get("lock", "message") } });
+    let look = json!({ "clock": { "hours24": a.store.bool("clock", "hours24", true) }, "look": { "style": crate::styles::of(&a.store).id, "theme": a.store.get("look", "theme"), "accent": a.store.get("look", "accent"), "customBase": a.store.get("look", "customBase"), "customInk": a.store.get("look", "customInk"), "corners": a.store.get("look", "corners"), "reduceMotion": a.theme.calm, "font": a.store.get("look", "font"), "glyphs": a.store.get("look", "glyphs") }, "login": a.store.data["login"], "battery": a.store.data["battery"], "lock": { "message": a.store.get("lock", "message") } });
     let (paper, face) = (login::background(a), format!("{}/.face", crate::sys::home()));
     // One after the other: they share temporary files.
     static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());

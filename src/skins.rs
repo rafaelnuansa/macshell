@@ -98,7 +98,7 @@ pub fn theme(s: &Store, light: bool) -> Theme {
         calm: s.bool("look", "reduceMotion", false),
         bold: st.id == "android17",
         style: st.id,
-        icons: match s.str("look", "icons", "theme") { "outline" => Icons::Outline, "filled" => Icons::Filled, "nerd" => Icons::Nerd, _ if st.kit == Kit::Omarchy => Icons::Nerd, _ => Icons::Outline },
+        icons: match s.str("look", "glyphs", "theme") { "outline" => Icons::Outline, "filled" => Icons::Filled, "nerd" => Icons::Nerd, _ if st.kit == Kit::Omarchy => Icons::Nerd, _ => Icons::Outline },
         ink,
         primary,
         on: on(primary),

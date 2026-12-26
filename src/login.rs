@@ -1,6 +1,6 @@
 //! What the lock screen and the login screen share: wallpaper, clock, password field, power buttons.
-use crate::{app::{App, run}, bar::time, battery::{self, Look, Sample}, gfx::*, sys, ui::*};
-use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::{Keysym as K, Modifiers}};
+use crate::{app::{App, Spec, run}, bar::time, battery::{self, Look, Sample}, gfx::*, sys, ui::*};
+use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::{Keysym as K, Modifiers}, shell::wlr_layer::Anchor};
 use std::{collections::HashMap, path::PathBuf, time::Instant};
 use tiny_skia::Pixmap;
 use zbus::{blocking::Connection, zvariant::{OwnedObjectPath, OwnedValue}};
@@ -68,7 +68,8 @@ impl Secret {
 }
 
 struct Picture {
-    size: (u32, u32),
+    /// Size, source, blur and darkness
+    of: ((u32, u32), String, usize, u32),
     img: Option<Pixmap>,
     fade: Tween,
 }
@@ -86,18 +87,24 @@ pub struct State {
     battery: Option<Sample>,
     timer: Option<RegistrationToken>,
     pictures: HashMap<u32, Picture>,
+    /// Only shown to have a look: nothing on it works
+    preview: bool,
 }
 pub fn begin(a: &mut App) {
     end(a);
     tick(a);
 }
 pub fn end(a: &mut App) {
-    let mut t = std::mem::take(&mut a.s.login).timer;
+    let State { timer: mut t, mut pictures, .. } = std::mem::take(&mut a.s.login);
     a.cancel(&mut t);
+    // The small one in the settings may still show.
+    pictures.retain(|id, _| *id == SMALL);
+    a.s.login.pictures = pictures;
 }
 pub fn redraw(a: &mut App) {
     a.redraw("lock");
     a.redraw("greeter");
+    a.redraw(PREVIEW);
 }
 /// Clock and battery: now, and with every new minute. Call it again after sleep.
 pub fn tick(a: &mut App) {
@@ -134,6 +141,7 @@ pub fn fail(a: &mut App, message: &str) {
 }
 pub fn power(a: &mut App, what: &str) {
     match what {
+        _ if a.s.login.preview => a.close_popup(),
         // Nobody is logged in, so there is nothing to lock first.
         "suspend" if a.greeter => run(&["systemctl", "suspend"]),
         _ => sys::power(a, what),
@@ -292,22 +300,28 @@ pub fn scene(a: &mut App, ui: &mut Ui, wallpaper: &str) {
     }
     let size = ((ui.w * ui.c.s).round() as u32, (ui.h * ui.c.s).round() as u32);
     let id = ui.win;
-    match a.s.login.pictures.get(&id) {
-        _ if plain => {}
-        Some(p) if p.size == size => if let Some(i) = &p.img {
+    let (soft, dim) = (a.store.num("login", "blur", 3.) as usize, a.store.num("login", "dim", 20.) as u32);
+    let of = (size, wallpaper.to_string(), soft, dim);
+    if !plain && a.s.login.pictures.get(&id).is_none_or(|p| p.of != of) {
+        // The old one stays until the new one is there.
+        let img = a.s.login.pictures.remove(&id).and_then(|p| p.img);
+        a.s.login.pictures.insert(id, Picture { of: of.clone(), img, fade: Tween::still(1.) });
+        let p = PathBuf::from(wallpaper);
+        a.bg(move || blurred(p, size, soft, dim as f32 / 100.), move |a, i| {
+            if let Some(p) = a.s.login.pictures.get_mut(&id).filter(|p| p.of == of) {
+                let from = if p.img.is_some() { 1. } else { 0. };
+                (p.img, p.fade) = (i, Tween::new(from, 1., 250, Ease::Out));
+                a.redraw_win(id);
+                if id == SMALL {
+                    a.redraw("settings");
+                }
+            }
+        });
+    }
+    if let (Some(p), false) = (a.s.login.pictures.get(&id), plain) {
+        if let Some(i) = &p.img {
             let o = ui.tween(&p.fade);
             ui.c.image(i, ui.all(), 0., o);
-        },
-        _ => {
-            a.s.login.pictures.insert(id, Picture { size, img: None, fade: Tween::still(1.) });
-            let p = PathBuf::from(wallpaper);
-            let (soft, dim) = (a.store.num("login", "blur", 3.) as usize, a.store.num("login", "dim", 20.) as f32 / 100.);
-            a.bg(move || blurred(p, size, soft, dim), move |a, i| {
-                if let Some(p) = a.s.login.pictures.get_mut(&id).filter(|p| p.size == size) {
-                    (p.img, p.fade) = (i, Tween::new(0., 1., 250, Ease::Out));
-                    a.redraw_win(id);
-                }
-            });
         }
     }
     let h24 = a.store.bool("clock", "hours24", true);
@@ -342,6 +356,41 @@ pub fn scene(a: &mut App, ui: &mut Ui, wallpaper: &str) {
         battery::draw(ui, &look, &s, x, 22.);
         ui.th = th;
     }
+}
+/// Name of the window that shows it without locking
+const PREVIEW: &str = "loginPreview";
+/// Stands for a window in the small one of the settings
+const SMALL: u32 = u32::MAX;
+/// The whole screen as it will look, until a click or Escape
+pub fn preview(a: &mut App) {
+    let spec = Spec { anchor: Anchor::all(), size: (0, 0), fade: 160, ..Spec::layer(PREVIEW, "", |a, ui| {
+        ui.press(ui.all(), |a, _| a.close_popup());
+        crate::lock::draw(a, ui, |a| a.close_popup());
+        let t = "Preview: click or press Escape to close";
+        let w = ui.width(t, font(12.)) + 28.;
+        let b = r(16., 14., w, 28.);
+        ui.c.rect(b, 14., Col::BLACK.a(0.55));
+        ui.text(b, t, font(12.).color(white(0.9)), Al::Center);
+    }).keys(|a, _, k| match k.sym {
+        K::Escape => a.close_popup(),
+        _ => if key(a, k, 0) { a.close_popup() },
+    }) };
+    a.open_popup(Spec { mods: Some(mods), ..spec }, 0., Some(end));
+    begin(a);
+    a.s.login.preview = true;
+}
+/// The same small, in the box `b`
+pub fn miniature(a: &mut App, ui: &mut Ui, b: R) {
+    let o = a.out(&ui.out);
+    let k = ui.c.s * b.w / o.w as f32;
+    let Some(mut p) = Pixmap::new((b.w * ui.c.s).round() as u32, (b.h * ui.c.s).round() as u32) else { return };
+    let mut sub = Ui { c: Canvas::new(p.as_mut(), k), g: &mut *ui.g, th: ui.th, win: SMALL, out: ui.out.clone(), w: b.w * ui.c.s / k, h: b.h * ui.c.s / k, mouse: None, down: None, focused: false, now: ui.now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, mark: None, tint: None, from: 0., zoom: 1. };
+    crate::lock::draw(a, &mut sub, |_| {});
+    let again = sub.again;
+    drop(sub);
+    ui.again |= again;
+    ui.c.shadow(b, 10., 12., 4., 0.25);
+    ui.c.image(&p, b, 10., 1.);
 }
 /// Blurred at a quarter of the size, which is much faster and looks the same
 fn blurred(p: PathBuf, (w, h): (u32, u32), soft: usize, dim: f32) -> Option<Pixmap> {

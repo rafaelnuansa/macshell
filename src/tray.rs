@@ -360,7 +360,7 @@ pub fn put(a: &mut App, key: &str, to: &str) {
 pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     let open = menu::is_open(a, "tray");
     let (slot, size) = (bar::icon_size(a).max(a.store.num("tray", "size", 17.) as f32) + a.store.num("tray", "gap", 9.) as f32, a.store.num("tray", "size", bar::icon_size(a) as f64) as f32);
-    let mono = a.store.bool("tray", "mono", false);
+    let (set, tint) = (a.store.str("tray", "icons", "app").to_string(), Tint::named(a.store.str("tray", "tint", "text")));
     let seen = |want: &str| a.s.tray.items.iter().filter(|i| i.look.as_ref().is_some_and(|l| (!l.passive || a.store.bool("tray", "passive", false)) && place(a, l) == want)).collect::<Vec<&Item>>();
     let (shown, inside) = (seen("bar"), seen("drawer"));
     let out = a.s.tray.drawer;
@@ -424,18 +424,9 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
                 (c[0], c[1], c[2]) = (k(ink.2), k(ink.1), k(ink.0));
             });
             ui.c.image_fit(&p, b, 0., 1.);
-        } else if let Some(p) = mono.then(|| match &l.pixels {
-            Some(p) => Some(p.clone()),
-            None => ui.g.icons.get(&l.icon, (size * ui.c.s).round() as u32, ui.th.light).map(|i| (*i).clone()),
-        }).flatten() {
-            // Only light and dark stay, in the colour of the text.
-            let mut p = p;
-            p.data_mut().chunks_exact_mut(4).for_each(|c| {
-                let grey = (c[0] as f32 * 0.11 + c[1] as f32 * 0.59 + c[2] as f32 * 0.3) / (c[3] as f32).max(1.);
-                let v = c[3] as f32 * (0.45 + 0.55 * grey);
-                (c[0], c[1], c[2], c[3]) = ((v * ink.2) as u8, (v * ink.1) as u8, (v * ink.0) as u8, v as u8);
-            });
-            ui.c.image_fit(&p, b, 0., 1.);
+        } else if let (Some(p), true) = (&l.pixels, set != "app") {
+            ui.c.image_fit(&p.one_color(if tint == Some(Tint::Accent) { ui.th.primary } else { ink }), b, 0., 1.);
+        } else if set != "app" && l.pixels.is_none() && ui.app_icon(b, &l.icon, (size * ui.c.s).round() as u32, &set, tint, 1.) {
         } else if !ui.icon(b, &l.icon, 1.) {
             match &l.pixels {
                 Some(p) => ui.c.image_fit(p, b, 0., 1.),

@@ -116,6 +116,86 @@ fn without_import(toml: &str, file: &str) -> String {
     let e = format!("\"{file}\"");
     toml.replace(&format!(", {e}"), "").replace(&e, "")
 }
+/// Folders of the Discord programs that take themes: Vencord and those built on it, BetterDiscord
+fn discords() -> Vec<PathBuf> {
+    let flat: PathBuf = format!("{}/.var/app/dev.vencord.Vesktop/config", sys::home()).into();
+    let mut v: Vec<PathBuf> = ["vesktop", "Vencord", "equibop", "Equicord", "legcord", "BetterDiscord"].iter().map(|n| config().join(n)).collect();
+    v.push(flat.join("vesktop"));
+    v.retain(|d| d.is_dir());
+    v
+}
+pub fn has_discord() -> bool {
+    !discords().is_empty()
+}
+const DISCORD: &str = "macshell.theme.css";
+fn discord_css(t: &Theme) -> String {
+    let h = |c: Col| format!("#{:06x}", c.to_hex());
+    let ink = |k: f32| h(t.base.mix(t.ink, k));
+    let clear = |c: Col, a: f32| format!("rgba({:.0}, {:.0}, {:.0}, {a})", c.0 * 255., c.1 * 255., c.2 * 255.);
+    let (base, raised, side, p, on) = (h(t.base), h(t.raised), h(t.base.mix(t.ink, 0.04)), h(t.primary), h(t.on));
+    let link = h(t.primary.mix(t.ink, 0.15));
+    let sets: [(&str, &str); 21] = [
+        ("background-base-lowest background-base-lower app-frame-background background-secondary-alt background-tertiary background-secondary home-background", &side),
+        ("background-base-low chat-background-default background-primary bg-overlay-chat", &base),
+        ("background-surface-high background-surface-higher background-surface-highest modal-background modal-footer-background card-background-default background-floating bg-surface-overlay bg-surface-raised background-code", &raised),
+        ("channeltextarea-background input-background-default input-background", &ink(0.07)),
+        ("text-default text-normal text-strong header-primary icon-strong interactive-text-active interactive-text-hover interactive-icon-active interactive-icon-hover interactive-active interactive-hover input-text-default control-secondary-text-default control-secondary-text-hover control-secondary-text-active", &ink(1.)),
+        ("text-subtle header-secondary icon-default icon-subtle interactive-text-default interactive-icon-default interactive-normal control-secondary-icon-default", &ink(0.78)),
+        ("text-muted icon-muted channels-default input-placeholder-text-default input-foreground-placeholder channel-icon", &ink(0.6)),
+        ("interactive-muted", &ink(0.35)),
+        ("border-subtle border-normal border-strong app-frame-border input-border-default input-border-hover control-secondary-border-default user-profile-border", &clear(t.ink, 0.12)),
+        ("background-mod-subtle background-mod-muted interactive-background-hover background-modifier-hover message-background-hover control-secondary-background-default", &clear(t.ink, 0.07)),
+        ("background-mod-normal interactive-background-active background-modifier-active control-secondary-background-hover", &clear(t.ink, 0.11)),
+        ("background-mod-strong interactive-background-selected background-modifier-selected control-secondary-background-active", &clear(t.ink, 0.15)),
+        ("brand-500 brand-experiment control-primary-background-default button-filled-brand-background text-brand checkbox-background-checked input-border-active border-focus", &p),
+        ("brand-560 brand-600 control-primary-background-hover control-primary-background-active button-filled-brand-background-hover", &h(t.primary.mix(t.base, 0.2))),
+        ("control-primary-text-default control-primary-text-hover control-primary-text-active control-primary-icon-default button-filled-brand-text", &on),
+        ("text-link icon-link", &link),
+        ("mention-foreground", &link),
+        ("mention-background message-mentioned-background-default message-reacted-background-default", &clear(t.primary, 0.16)),
+        ("status-danger text-feedback-critical icon-feedback-critical status-dnd icon-status-dnd", &h(t.red)),
+        ("status-positive text-feedback-positive icon-feedback-positive status-online icon-status-online", &h(t.green)),
+        ("scrollbar-thin-thumb scrollbar-auto-thumb scrollbar-auto-scrollbar-color-thumb", &clear(t.ink, 0.25)),
+    ];
+    let vars: String = sets.iter().flat_map(|(names, c)| names.split(' ').map(move |n| format!("    --{n}: {c} !important;\n"))).collect();
+    format!("/**\n * @name macshell\n * @description Follows the colours of macshell. Written by it: changes here are lost.\n * @author macshell\n * @version 1\n */\n:root, .theme-dark, .theme-light, .theme-darker, .theme-midnight, .visual-refresh {{\n{vars}}}\n")
+}
+/// The settings of Vencord with our theme switched on or off; None when they are not understood
+fn discord_settings(text: &str, on: bool) -> Option<String> {
+    let mut v: serde_json::Value = serde_json::from_str(if text.trim().is_empty() { "{}" } else { text }).ok()?;
+    let l = v.as_object_mut()?.entry("enabledThemes").or_insert_with(|| serde_json::json!([])).as_array_mut()?;
+    l.retain(|x| x != DISCORD);
+    if on {
+        l.push(DISCORD.into());
+    }
+    serde_json::to_string_pretty(&v).ok()
+}
+fn discord_apply(t: &Theme, on: bool) -> std::io::Result<()> {
+    for d in discords() {
+        let file = d.join("themes").join(DISCORD);
+        if on {
+            fs::create_dir_all(d.join("themes"))?;
+            write(&file, &discord_css(t))?;
+        } else if file.exists() {
+            fs::remove_file(&file)?;
+        }
+        // BetterDiscord keeps this elsewhere; there the theme is switched on by hand.
+        let main = d.join("settings/settings.json");
+        if d.ends_with("BetterDiscord") || !d.join("settings").is_dir() {
+            continue;
+        }
+        if let Some(s) = discord_settings(&own(&main)?, on) {
+            write(&main, &s)?;
+        }
+    }
+    Ok(())
+}
+pub fn set_discord(a: &mut App, on: bool) {
+    let t = a.theme;
+    a.bg(move || discord_apply(&t, on), |a, r| if let Err(e) = r {
+        crate::osd::toast(a, "Could not colour Discord", &e.to_string(), true);
+    });
+}
 /// Never leaves half a file behind; keeps a link a link
 fn write(p: &Path, t: &str) -> std::io::Result<()> {
     if fs::read_to_string(p).is_ok_and(|old| old == t) {
@@ -161,8 +241,14 @@ fn apply(t: &Theme, on: bool) -> std::io::Result<()> {
 }
 /// The theme changed: apps that take our colours get the new ones.
 pub fn sync(a: &mut App) {
-    if !a.greeter && a.store.bool("apps", "colors", false) {
+    if a.greeter {
+        return;
+    }
+    if a.store.bool("apps", "colors", false) {
         set(a, true);
+    }
+    if a.store.bool("apps", "discord", false) {
+        set_discord(a, true);
     }
 }
 pub fn set(a: &mut App, on: bool) {
@@ -174,6 +260,16 @@ pub fn set(a: &mut App, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn discord() {
+        let on = discord_settings("{\"plugins\": {\"A\": 1}, \"enabledThemes\": [\"x.css\"]}", true).unwrap();
+        assert_eq!(discord_settings(&on, true).unwrap(), on);
+        let v: serde_json::Value = serde_json::from_str(&discord_settings(&on, false).unwrap()).unwrap();
+        assert_eq!((v["enabledThemes"].to_string(), &v["plugins"]["A"]), ("[\"x.css\"]".into(), &serde_json::json!(1)));
+        assert!(on.contains(DISCORD) && discord_settings("[]", true).is_none() && discord_settings("", true).is_some());
+        let css = discord_css(&crate::skins::theme(&crate::store::Store::empty(), false));
+        assert!(css.contains("--background-base-low: #1e1e20") && css.contains("rgba(245, 245, 247, 0.12)"), "{css}");
+    }
     #[test]
     fn import() {
         for (t, want) in [

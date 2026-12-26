@@ -47,6 +47,18 @@ pub enum Icons {
     /// Nerd Font, as in Omarchy
     Nerd,
 }
+/// The colour of icons, where they may have another than the text
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tint {
+    Accent,
+    /// Each its own
+    Color,
+}
+impl Tint {
+    pub fn named(s: &str) -> Option<Tint> {
+        match s { "accent" => Some(Tint::Accent), "color" => Some(Tint::Color), _ => None }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kit {
     Mac,
@@ -120,6 +132,9 @@ pub struct Ui<'a> {
     pub(crate) want: Option<(u32, u32)>,
     pub(crate) again: bool,
     pub(crate) clip: Option<R>,
+    /// The icon chosen for the plugin being drawn, and the colour of icons there
+    pub mark: Option<char>,
+    pub tint: Option<Tint>,
     /// Times the size of all text
     pub zoom: f32,
     /// Where the list being drawn starts: what fades in it is known by its place in the list
@@ -252,7 +267,12 @@ impl Ui<'_> {
         self.any_glyph(b, name, size, true, c);
     }
     fn any_glyph(&mut self, b: R, name: &str, size: f32, filled: bool, c: Col) {
-        match crate::nerd::of(name).filter(|_| self.th.icons == Icons::Nerd) {
+        let c = match self.tint {
+            Some(Tint::Accent) => self.th.primary.a(c.3),
+            Some(Tint::Color) => crate::nerd::color(name, self.th.light).a(c.3),
+            None => c,
+        };
+        match self.mark.or(crate::nerd::of(name).filter(|_| self.th.icons == Icons::Nerd)) {
             Some(n) => self.nerd(b, n, size, c),
             None => self.c.glyph(&mut self.g.text, b, name, size, filled, c),
         }
@@ -277,6 +297,27 @@ impl Ui<'_> {
             }
             None => false,
         }
+    }
+    /// The icon of an app as `set` says: "nerd" is a glyph, "mono" its own picture in one colour.
+    pub fn app_icon(&mut self, b: R, icon: &str, px: u32, set: &str, tint: Option<Tint>, opacity: f32) -> bool {
+        let th = self.th;
+        let own = crate::nerd::app(icon);
+        let c = match (tint, own) {
+            (Some(Tint::Accent), _) => th.primary,
+            (Some(Tint::Color), Some((_, c))) if set == "nerd" => if th.light { c.mix(Col::BLACK, 0.15) } else { c },
+            _ => th.ink,
+        };
+        if let (Some((glyph, _)), "nerd") = (own, set) {
+            self.nerd(b, glyph, b.w * 0.86, c.a(opacity));
+            return true;
+        }
+        let Some(img) = self.g.icons.get(icon, px, th.light) else { return false };
+        if matches!(set, "nerd" | "mono") {
+            self.c.image(&img.one_color(c), b, 0., opacity);
+        } else {
+            self.c.image(&img, b, 0., opacity);
+        }
+        true
     }
     /// The rounded blurred panel of menus and popups, with its shadow
     pub fn panel(&mut self, b: R, radius: f32) {

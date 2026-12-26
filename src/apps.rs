@@ -2,6 +2,26 @@
 use crate::app::App;
 use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, rc::Rc, time::SystemTime};
 
+/// Kinds of apps, and a glyph for each
+pub const GROUPS: [(&str, &str); 9] = [
+    ("Internet", "language"), ("Office", "description"), ("Graphics", "palette"), ("Media", "movie"), ("Games", "sports_esports"),
+    ("Development", "code"), ("Education", "star"), ("System", "settings"), ("Utilities", "widgets"),
+];
+/// By the freedesktop categories. Order matters: a game for learning is a game.
+fn group_of(categories: &str) -> &'static str {
+    let has = |l: &[&str]| categories.split(';').any(|c| l.contains(&c));
+    match () {
+        _ if has(&["Game"]) => "Games",
+        _ if has(&["Network"]) => "Internet",
+        _ if has(&["Office"]) => "Office",
+        _ if has(&["Graphics"]) => "Graphics",
+        _ if has(&["AudioVideo", "Audio", "Video"]) => "Media",
+        _ if has(&["Development"]) => "Development",
+        _ if has(&["Education", "Science"]) => "Education",
+        _ if has(&["System", "Settings", "PackageManager"]) => "System",
+        _ => "Utilities",
+    }
+}
 #[derive(Default, Debug)]
 pub struct Entry {
     pub id: String, // without .desktop
@@ -14,6 +34,8 @@ pub struct Entry {
     pub dir: String,
     pub wm_class: String,
     pub keywords: Vec<String>,
+    /// One of `GROUPS`
+    pub group: &'static str,
     pub terminal: bool,
     pub hidden: bool,
     pub actions: Vec<Action>,
@@ -116,7 +138,7 @@ fn scan(root: &Path, dir: &Path, f: &mut dyn FnMut(String, &Path)) {
 
 fn parse(id: String, path: &Path) -> Option<Entry> {
     let text = fs::read_to_string(path).ok()?;
-    let mut e = Entry { id, path: path.into(), ..Entry::default() };
+    let mut e = Entry { id, path: path.into(), group: "Utilities", ..Entry::default() };
     let (mut group, mut order, mut actions) = (String::new(), vec![], HashMap::<String, Action>::new());
     let list = |v: &str| v.split(';').filter(|s| !s.is_empty()).map(String::from).collect::<Vec<_>>();
     let icon = |v: &str| v.to_string();
@@ -140,6 +162,7 @@ fn parse(id: String, path: &Path) -> Option<Entry> {
                 "Type" => kind = v,
                 "Path" => e.dir = v,
                 "StartupWMClass" => e.wm_class = v,
+                "Categories" => e.group = group_of(&v),
                 "Keywords" => e.keywords = list(&v),
                 "Terminal" => e.terminal = v == "true",
                 "NoDisplay" => e.hidden |= v == "true",

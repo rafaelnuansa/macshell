@@ -183,6 +183,10 @@ fn key(a: &mut App, _: u32, k: &Key) {
     }
 }
 fn view(a: &mut App, ui: &mut Ui) {
+    draw(a, ui, submit);
+}
+/// The whole screen; also for a look at it without locking
+pub fn draw(a: &mut App, ui: &mut Ui, submit: fn(&mut App)) {
     let picture = login::background(a);
     login::scene(a, ui, &picture);
     let (y, d) = login::top(a, ui);

@@ -550,7 +550,7 @@ impl App {
             again = false;
         } else {
             let mut g = self.gfx.take().expect("drawing inside a view");
-            let mut ui = Ui { c: Canvas::new(px, scale), g: &mut g, th: theme, win: id, out, w: lw, h: lh, mouse, down, focused, now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, zoom: 1., from: 0. };
+            let mut ui = Ui { c: Canvas::new(px, scale), g: &mut g, th: theme, win: id, out, w: lw, h: lh, mouse, down, focused, now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, mark: None, tint: None, zoom: 1., from: 0. };
             view(self, &mut ui);
             again |= ui.again;
             let way = self.store.str("look", "popup", "slide").to_string();

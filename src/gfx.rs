@@ -633,6 +633,21 @@ pub fn svg(data: &[u8], w: u32, h: u32) -> Option<Pixmap> {
     Some(out)
 }
 
+pub trait OneColor {
+    /// Only light and dark stay, in this colour.
+    fn one_color(&self, c: Col) -> Pixmap;
+}
+impl OneColor for Pixmap {
+    fn one_color(&self, ink: Col) -> Pixmap {
+        let mut p = self.clone();
+        p.data_mut().chunks_exact_mut(4).for_each(|c| {
+            let grey = (c[0] as f32 * 0.11 + c[1] as f32 * 0.59 + c[2] as f32 * 0.3) / (c[3] as f32).max(1.);
+            let v = c[3] as f32 * (0.3 + 0.7 * grey);
+            (c[0], c[1], c[2], c[3]) = ((v * ink.2) as u8, (v * ink.1) as u8, (v * ink.0) as u8, v as u8);
+        });
+        p
+    }
+}
 /// Three box blurs, close to a gaussian. For the lock screen; windows are blurred by niri.
 pub fn blur(p: &mut Pixmap, radius: usize) {
     let (w, h) = (p.width() as usize, p.height() as usize);

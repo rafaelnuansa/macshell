@@ -328,7 +328,7 @@ fn build(a: &mut App) -> Vec<Row> {
     out
 }
 /// Best first: the name, the start of a word, anywhere in the name, then keywords
-fn score(e: &Entry, q: &str) -> u32 {
+pub fn score(e: &Entry, q: &str) -> u32 {
     let name = e.name.to_lowercase();
     if name == q {
         5

@@ -55,7 +55,7 @@ const KEYS: [&str; 73] = [
     "windows.gaps", "windows.ring", "windows.ringColor", "windows.radius", "windows.shadow", "windows.inactive",
     "look.font", "look.transparency", "look.corners", "look.edges", "look.buttons", "notifications.position", "osd.position", "spotlight.list", "spotlight.width", "spotlight.topPercent",
     "dock.corner", "dock.opacity", "dock.mark", "dock.magnify", "dock.icons", "dock.attach", "dock.hover",
-    "bar.edge", "bar.hover", "bar.launch", "look.icons", "tray.fold", "spaces.least", "spaces.height", "spaces.dot",
+    "bar.edge", "bar.hover", "bar.launch", "look.glyphs", "tray.fold", "spaces.least", "spaces.height", "spaces.dot",
     "look.speed", "look.popup", "look.ease", "windows.opening", "windows.spring", "spaces.bounce",
 ];
 pub const MOTION: [&str; 6] = ["look.speed", "look.popup", "look.ease", "windows.opening", "windows.spring", "spaces.bounce"];

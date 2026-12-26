@@ -70,6 +70,10 @@ pub fn dispatch(a: &mut App, args: &[&str]) -> Result<String, String> {
         "spotlight" => crate::spotlight::ipc(a, rest),
         "controlCenter" => crate::control::ipc(a, rest),
         "logoMenu" => crate::dialogs::ipc(a, rest),
+        "start" if rest == ["toggle"] => {
+            crate::start::toggle(a, "");
+            Some(String::new())
+        }
         "dock" => crate::dock::ipc(a, rest),
         "notifications" => crate::center::ipc(a, rest),
         "touchpad" => crate::osd::ipc(a, rest),

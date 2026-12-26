@@ -51,6 +51,8 @@ pub enum At {
     Below(f32),
     /// Above the dock: center, and distance to the bottom
     Above(f32, f32),
+    /// Its top left corner on the screen
+    Point(f32, f32),
     /// In the middle of the screen, large, with a line to type in
     Middle,
 }
@@ -74,7 +76,7 @@ pub struct State {
 
 pub fn open(a: &mut App, owner: &str, output: &str, at: At, items: Vec<Item>) {
     let spec = Spec {
-        anchor: match at { At::Below(_) => crate::bar::hang(0., 0., 0.).0, At::Above(..) => Anchor::BOTTOM | Anchor::LEFT, At::Middle => Anchor::empty() },
+        anchor: match at { At::Below(_) => crate::bar::hang(0., 0., 0.).0, At::Point(..) => Anchor::TOP | Anchor::LEFT, At::Above(..) => Anchor::BOTTOM | Anchor::LEFT, At::Middle => Anchor::empty() },
         fade: 110,
         ..Spec::layer("GlobalMenu", output, view).keys(key)
     };
@@ -269,6 +271,7 @@ fn view(a: &mut App, ui: &mut Ui) {
         let fit = |x: f32| x.min(o.w as f32 - w - 4.).max(4.);
         let m = match at {
             At::Below(x) => crate::bar::hang(fit(x), 4., PAD).1,
+            At::Point(x, y) => ((y.min(o.h as f32 - h - 4.).max(4.) - PAD) as i32, 0, 0, (fit(x) - PAD) as i32),
             At::Middle => (0, 0, 0, 0),
             At::Above(c, b) => (0, 0, (b - PAD) as i32, (fit(c - w / 2.) - PAD) as i32),
         };

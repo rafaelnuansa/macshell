@@ -43,11 +43,12 @@ impl Def {
         Def { parent: Some(parent), ..self }
     }
 }
-pub static PAGES: [Def; 32] = [
+pub static PAGES: [Def; 33] = [
     page("appearance", "Appearance", "contrast", "dark light accent colour color theme themes font corners nord dracula gruvbox catppuccin material", look::appearance).load(look::load_themes).head("Desktop"),
     page("wallpaper", "Wallpaper", "wallpaper", "background picture desktop", pictures::build).load(pictures::load),
     page("apptheme", "App Themes", "palette", "gtk icons cursor pointer font text size buttons colours apps alacritty", apptheme::page).load(apptheme::load),
     page("bar", "Bar", "toolbar", "menu bar panel top bottom position floating items widgets", shell::bar),
+    page("icons", "Icons", "star", "glyph nerd font symbols custom logo white accent colour", shell::icons),
     page("plugins", "Plugins", "extension", "bar items built in xbar swiftbar scripts widgets", shell::plugins).load(|a, on| if on { crate::plugins::scan(a) }),
     page("spaces", "Workspaces", "select_window", "bar numbers dots color style", shell::spaces).under("plugins"),
     page("tray", "App Icons", "widgets", "tray status icons background apps drawer hide", shell::tray).under("plugins"),
@@ -393,6 +394,8 @@ pub struct State {
     phase: Option<bool>,
     /// Id of the plugin that shows its options
     pub(self) open: String,
+    /// Id of the plugin whose icon is being chosen
+    pub(self) icon_of: String,
     pub data: system::Data,
     pub(self) lib: pictures::Library,
 }

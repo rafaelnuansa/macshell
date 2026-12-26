@@ -1,10 +1,189 @@
 //! The icons of Omarchy: Nerd Font glyphs, as its Waybar shows them, for the names of Material Symbols
-use crate::battery::Sample;
+use crate::{battery::Sample, gfx::Col};
 
 /// None: there is no such glyph, and the usual one stays
 pub fn of(name: &str) -> Option<char> {
     ICONS.binary_search_by(|i| i.0.cmp(name)).ok().map(|i| ICONS[i].1)
 }
+/// What can stand for a plugin instead of its own icon: these, and then all of `ICONS`
+pub fn choices() -> impl Iterator<Item = (&'static str, char)> {
+    MORE.iter().chain(&ICONS).copied()
+}
+pub fn named(name: &str) -> Option<char> {
+    choices().find(|c| c.0 == name).map(|c| c.1)
+}
+/// The glyph and colour of an app, by its id or the name of its icon
+pub fn app(id: &str) -> Option<(char, Col)> {
+    let id = id.to_lowercase();
+    APPS.iter().find(|x| id.contains(x.0)).map(|x| (x.1, Col::hex(x.2)))
+}
+/// A colour of its own for each system icon
+pub fn color(name: &str, light: bool) -> Col {
+    let c = match name {
+        n if n.starts_with("wifi") || n == "lan" => 0x32a5ff,
+        n if n.starts_with("bluetooth") => 0x6f7bff,
+        n if n.starts_with("volume") || n == "music_note" => 0xff5c8a,
+        n if n.starts_with("mic") => 0xff9d3c,
+        n if n.starts_with("battery") => 0x3ddc84,
+        "bedtime" | "nightlight" | "sleep" => 0xa78bfa,
+        "sunny" | "light_mode" | "partly_cloudy_day" | "wb_twilight" => 0xffb82e,
+        "power_settings_new" | "power" => 0xff5f57,
+        n => [0x4ecdc4, 0xf78fb3, 0x82aaff, 0xffcb6b, 0xc3e88d, 0xf07178, 0xc792ea][n.bytes().map(usize::from).sum::<usize>() % 7],
+    };
+    if light { Col::hex(c).mix(Col::BLACK, 0.3) } else { Col::hex(c) }
+}
+/// Part of the id, glyph, colour; the first that fits counts
+const APPS: [(&str, char, u32); 55] = [
+    ("firefox", '\u{f0239}', 0xff7139),
+    ("librewolf", '\u{f0239}', 0x00acff),
+    ("zen", '\u{f0239}', 0xf76f53),
+    ("brave", '\u{f0498}', 0xfb542b),
+    ("chrom", '\u{f02af}', 0x4c8bf5),
+    ("discord", '\u{f066f}', 0x5865f2),
+    ("vesktop", '\u{f066f}', 0x5865f2),
+    ("steam", '\u{f04d3}', 0x66c0f4),
+    ("lutris", '\u{f0297}', 0xff9900),
+    ("spotify", '\u{f04c7}', 0x1ed760),
+    ("telegram", '\u{f2c6}', 0x29a9eb),
+    ("whatsapp", '\u{f05a3}', 0x25d366),
+    ("slack", '\u{f04b1}', 0xe01e5a),
+    ("code", '\u{f0a1e}', 0x3ba9f4),
+    ("github", '\u{f02a4}', 0xa371f7),
+    ("docker", '\u{f0868}', 0x2496ed),
+    ("vlc", '\u{f057c}', 0xff8800),
+    ("mpv", '\u{f0381}', 0xb06ad8),
+    ("video", '\u{f0381}', 0xb06ad8),
+    ("gimp", '\u{f338}', 0xb0a48e),
+    ("inkscape", '\u{f33b}', 0x9aa5b1),
+    ("blender", '\u{f00ab}', 0xf5792a),
+    ("minecraft", '\u{f0373}', 0x5fb84a),
+    ("alacritty", '\u{f018d}', 0xf0a35e),
+    ("kitty", '\u{f018d}', 0xd1a06a),
+    ("ghostty", '\u{f018d}', 0x8aa4ff),
+    ("terminal", '\u{f018d}', 0x8fd694),
+    ("nautilus", '\u{f024b}', 0x4aa8ff),
+    ("thunar", '\u{f024b}', 0x4aa8ff),
+    ("dolphin", '\u{f024b}', 0x4aa8ff),
+    ("user-home", '\u{f024b}', 0x4aa8ff),
+    ("trash", '\u{f09e7}', 0x9aa0aa),
+    ("launchpad", '\u{f003b}', 0xff7aa8),
+    ("start-here", '\u{f003b}', 0xff7aa8),
+    ("preferences-system", '\u{f0493}', 0x9aa0aa),
+    ("settings", '\u{f0493}', 0x9aa0aa),
+    ("monitor", '\u{f0430}', 0x4cd964),
+    ("mail", '\u{f01ee}', 0x4a9bff),
+    ("thunderbird", '\u{f01ee}', 0x4a9bff),
+    ("calendar", '\u{f00ed}', 0xff5a52),
+    ("calc", '\u{f00ec}', 0xffa033),
+    ("text", '\u{f0219}', 0xffd35a),
+    ("edit", '\u{f0219}', 0xffd35a),
+    ("office", '\u{f0219}', 0x4bb35b),
+    ("document", '\u{f0219}', 0xff6b5e),
+    ("image", '\u{f02e9}', 0x5ac8c8),
+    ("photo", '\u{f02e9}', 0x5ac8c8),
+    ("camera", '\u{f0100}', 0x9aa0aa),
+    ("music", '\u{f075a}', 0xff4f79),
+    ("audio", '\u{f075a}', 0xff4f79),
+    ("cachyos", '\u{f03d6}', 0x4fd1b5),
+    ("software", '\u{f03d6}', 0x4fd1b5),
+    ("package", '\u{f03d6}', 0x4fd1b5),
+    ("android", '\u{f0032}', 0x3ddc84),
+    ("game", '\u{f0297}', 0xff6fa5),
+];
+const MORE: [(&str, char); 92] = [
+    ("linux", '\u{f033d}'),
+    ("arch", '\u{f08c7}'),
+    ("ubuntu", '\u{f0548}'),
+    ("debian", '\u{f08da}'),
+    ("fedora", '\u{f08db}'),
+    ("apple", '\u{f0035}'),
+    ("microsoft_windows", '\u{f05b3}'),
+    ("android", '\u{f0032}'),
+    ("home_heart", '\u{f0827}'),
+    ("rocket", '\u{f0463}'),
+    ("star", '\u{f04ce}'),
+    ("star_four_points", '\u{f0ae2}'),
+    ("creation", '\u{f0674}'),
+    ("auto_fix", '\u{f0068}'),
+    ("fire", '\u{f0238}'),
+    ("lightning_bolt", '\u{f140b}'),
+    ("heart", '\u{f02d1}'),
+    ("crown", '\u{f01a5}'),
+    ("diamond", '\u{f0b8a}'),
+    ("snowflake", '\u{f0717}'),
+    ("leaf", '\u{f032a}'),
+    ("flower", '\u{f024a}'),
+    ("moon_waning_crescent", '\u{f0f65}'),
+    ("weather_sunny", '\u{f0599}'),
+    ("earth", '\u{f01e7}'),
+    ("cube", '\u{f01a6}'),
+    ("hexagon", '\u{f02d8}'),
+    ("triangle", '\u{f0536}'),
+    ("circle", '\u{f0765}'),
+    ("square", '\u{f0764}'),
+    ("puzzle", '\u{f0431}'),
+    ("atom", '\u{f0768}'),
+    ("infinity", '\u{f06e4}'),
+    ("yin_yang", '\u{f0680}'),
+    ("peace", '\u{f0884}'),
+    ("shield", '\u{f0498}'),
+    ("palette", '\u{f03d8}'),
+    ("ghost", '\u{f02a0}'),
+    ("skull", '\u{f068c}'),
+    ("alien", '\u{f089a}'),
+    ("robot", '\u{f06a9}'),
+    ("robot_happy", '\u{f1719}'),
+    ("emoticon_happy", '\u{f0c71}'),
+    ("emoticon_cool", '\u{f0c6b}'),
+    ("cat", '\u{f011b}'),
+    ("dog", '\u{f0a43}'),
+    ("rabbit", '\u{f0907}'),
+    ("panda", '\u{f03da}'),
+    ("koala", '\u{f173f}'),
+    ("penguin", '\u{f0ec0}'),
+    ("duck", '\u{f01e5}'),
+    ("owl", '\u{f03d2}'),
+    ("bird", '\u{f15c6}'),
+    ("fish", '\u{f023a}'),
+    ("turtle", '\u{f0cd7}'),
+    ("pig", '\u{f0401}'),
+    ("elephant", '\u{f07c6}'),
+    ("unicorn", '\u{f15c2}'),
+    ("ladybug", '\u{f082d}'),
+    ("bee", '\u{f0fa1}'),
+    ("bat", '\u{f0b5f}'),
+    ("sword", '\u{f04e5}'),
+    ("sword_cross", '\u{f0787}'),
+    ("ninja", '\u{f0774}'),
+    ("magic_staff", '\u{f1844}'),
+    ("wizard_hat", '\u{f1477}'),
+    ("pokeball", '\u{f041d}'),
+    ("space_invaders", '\u{f0bc9}'),
+    ("death_star", '\u{f08d8}'),
+    ("minecraft", '\u{f0373}'),
+    ("gamepad_variant", '\u{f0297}'),
+    ("headphones", '\u{f02cb}'),
+    ("music", '\u{f075a}'),
+    ("pizza", '\u{f0409}'),
+    ("noodles", '\u{f117e}'),
+    ("tea", '\u{f0d9e}'),
+    ("beer", '\u{f0098}'),
+    ("cookie", '\u{f0198}'),
+    ("cake", '\u{f00e9}'),
+    ("fruit_cherries", '\u{f1042}'),
+    ("pumpkin", '\u{f0bbf}'),
+    ("halloween", '\u{f0ba3}'),
+    ("bow_tie", '\u{f0678}'),
+    ("glasses", '\u{f02aa}'),
+    ("lipstick", '\u{f13b5}'),
+    ("book", '\u{f00ba}'),
+    ("school", '\u{f0474}'),
+    ("shopping", '\u{f049a}'),
+    ("chat", '\u{f0b79}'),
+    ("email", '\u{f01ee}'),
+    ("calendar", '\u{f00ed}'),
+    ("camera", '\u{f0100}'),
+];
 /// Ten steps each, plugged in and not
 const CHARGING: [char; 10] = ['\u{f089c}', '\u{f0086}', '\u{f0087}', '\u{f0088}', '\u{f089d}', '\u{f0089}', '\u{f089e}', '\u{f008a}', '\u{f008b}', '\u{f0085}'];
 const LEVEL: [char; 10] = ['\u{f007a}', '\u{f007b}', '\u{f007c}', '\u{f007d}', '\u{f007e}', '\u{f007f}', '\u{f0080}', '\u{f0081}', '\u{f0082}', '\u{f0079}'];
@@ -154,6 +333,8 @@ mod tests {
     #[test]
     fn sorted() {
         assert!(super::ICONS.is_sorted_by(|a, b| a.0 < b.0));
+        assert_eq!(super::app("org.mozilla.firefox").map(|a| a.0), super::app("firefox").map(|a| a.0));
+        assert!(super::named("cat").is_some() && super::app("something").is_none());
         assert!(super::of("wifi").is_some() && super::of("nothing").is_none());
     }
 }

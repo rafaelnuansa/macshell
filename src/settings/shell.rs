@@ -46,6 +46,49 @@ fn draw_variation(ui: &mut Ui, b: R, v: &Variation) {
         ui.c.rect(r(x, y + h / 2. - 1., w, 2.), 1., if v.1 == "notch" && w == 14. && x < e.x { Col::WHITE } else { ink });
     }
 }
+const TINTS: [(&str, &str); 3] = [("text", "White or black"), ("color", "Colourful"), ("accent", "Accent")];
+/// Which icons the bar has, their colour, and another one for any plugin
+pub fn icons(p: &mut Page) {
+    p.group("System icons");
+    p.choice("Look", "look.glyphs", "theme", &[("theme", "Style"), ("outline", "Outline"), ("filled", "Filled"), ("nerd", "Nerd Font")]).words("glyph omarchy symbols").note("Everywhere in macshell");
+    p.choice("Colour in the bar", "look.glyphColor", "text", &TINTS).words("white accent colourful");
+    p.group("Your own");
+    let all = plugins::all(p.a);
+    let list: Vec<(String, String)> = all.iter().filter(|x| bar::has_glyph(&x[0])).map(|x| (x[0].clone(), x[1].clone())).collect();
+    let id = Some(p.a.s.settings.icon_of.clone()).filter(|i| !i.is_empty()).unwrap_or("logo".into());
+    let ids: Vec<String> = list.iter().map(|x| x.0.clone()).collect();
+    p.choice_by("Icon of", list.iter().map(|x| x.1.clone()).collect(), ids.iter().position(|x| *x == id), move |a, i| a.s.settings.icon_of = ids[i].clone()).words("custom plugin replace");
+    let now = p.a.store.get("icons", "own")[&id].as_str().unwrap_or("").to_string();
+    const CELL: f32 = 38.;
+    let count = crate::nerd::choices().count();
+    p.custom("Icons to choose from", move |_, w| (count as f32 / ((w - 20.) / CELL).floor()).ceil() * CELL + 20., move |_, ui, b| {
+        let columns = ((b.w - 20.) / CELL).floor();
+        let left = b.x + (b.w - columns * CELL) / 2.;
+        for (i, (name, glyph)) in crate::nerd::choices().enumerate() {
+            let c = r(left + i as f32 % columns * CELL, b.y + 10. + (i as f32 / columns).floor() * CELL, CELL, CELL).inset(2.);
+            let id = id.clone();
+            let over = ui.click(c, move |a| own_icon(a, &id, Some(name)));
+            let on = now == name;
+            ui.c.rect(c, 8., if on { ui.th.primary } else { ui.th.ink.a(if over { 0.12 } else { 0. }) });
+            ui.nerd(c, glyph, 20., if on { ui.th.on } else { ui.th.ink });
+        }
+    });
+    let any = p.a.store.get("icons", "own").as_object().is_some_and(|o| !o.is_empty());
+    let id = Some(p.a.s.settings.icon_of.clone()).filter(|i| !i.is_empty()).unwrap_or("logo".into());
+    p.buttons("Back to the usual", vec![("This One", false, Rc::new(move |a, _| own_icon(a, &id, None))), ("All", false, Rc::new(|a, _| a.set("icons", "own", json!(null))))]).off(!any).words("reset");
+    p.foot("An icon that tells something, such as the strength of Wi-Fi, no longer does when it is replaced.");
+    p.group("Icons of apps");
+    p.link("In the Dock", "Dock", |a| super::go(a, "dock")).words("nerd white mono");
+    p.link("Of background apps", "App Icons", |a| super::go(a, "tray")).words("tray nerd white mono");
+}
+fn own_icon(a: &mut App, id: &str, name: Option<&str>) {
+    let mut m = a.store.get("icons", "own").as_object().cloned().unwrap_or_default();
+    match name {
+        Some(n) => m.insert(id.into(), n.into()),
+        None => m.remove(id),
+    };
+    a.set("icons", "own", m.into());
+}
 pub fn bar(p: &mut Page) {
     p.group("Variation");
     let s = &p.a.store;
@@ -79,7 +122,7 @@ pub fn bar(p: &mut Page) {
     p.choice("Edge", "bar.edge", "theme", &[("theme", "Style"), ("none", "None"), ("thin", "Thin"), ("accent", "Accent")]).words("border outline");
     p.switch("Line at the edge", "bar.line", false).off(!full).words("border separator");
     p.choice("Under the pointer", "bar.hover", "theme", &[("theme", "Style"), ("rounded", "Rounded"), ("capsule", "Capsule"), ("square", "Square"), ("full", "Full height"), ("line", "Line"), ("none", "Nothing")]).words("hover highlight items plugins");
-    p.choice("System icons", "look.icons", "theme", &[("theme", "Style"), ("outline", "Outline"), ("filled", "Filled"), ("nerd", "Nerd Font")]).words("glyph omarchy symbols").note("Nerd Font is what Omarchy uses");
+    p.link("Icons", "Icons", |a| super::go(a, "icons")).words("glyph omarchy symbols nerd white accent colour");
     p.group("Text and use");
     p.slide("Text size", "bar.textSize", 100., (85., 120., 5.), "%").words("font larger smaller");
     p.choice("Scrolling on the bar", "bar.scroll", "none", &[("none", "Nothing"), ("spaces", "Workspaces"), ("volume", "Volume"), ("brightness", "Brightness")]).words("mouse wheel").note("Where no item takes it");
@@ -184,7 +227,9 @@ pub fn tray(p: &mut Page) {
     p.switch("Fold them away", "tray.fold", false).words("drawer hidden arrow overflow collapse").note("Behind an arrow, as in Windows and Omarchy; those set to Bar below stay out");
     p.slide("Icon size", "tray.size", p.a.store.num("bar", "iconSize", 17.) as f32, (12., 26., 1.), " px");
     p.slide("Space between", "tray.gap", 9., (2., 24., 1.), " px").words("gap");
-    p.switch("In the colour of the text", "tray.mono", false).words("monochrome grey symbolic").note("One colour for the icons of all apps");
+    p.choice("Look of the icons", "tray.icons", "app", &[("app", "As they are"), ("mono", "One colour"), ("nerd", "Nerd Font")]).words("white mono monochrome");
+    let own = p.a.store.str("tray", "icons", "app") == "app";
+    p.choice("Colour", "tray.tint", "text", &TINTS).off(own).words("white accent");
     p.switch("Also show idle ones", "tray.passive", false).words("passive").note("Icons an app itself would hide for now");
     let apps = crate::tray::apps(p.a);
     p.group("Apps");
@@ -324,7 +369,9 @@ pub fn dock(p: &mut Page) {
     p.group("Look");
     p.slide("Opacity", "dock.opacity", 45., (0., 100., 5.), "%").words("transparency background").note("0 shows only the icons");
     p.slide("Corners", "dock.corner", 20., (0., 36., 2.), " px").words("radius round");
-    p.choice("Icons", "dock.icons", "theme", &[("theme", "Style"), ("plain", "As they are"), ("circle", "Round")]).words("shape circle android");
+    p.choice("Icons", "dock.icons", "theme", &[("theme", "Style"), ("plain", "As they are"), ("circle", "Round"), ("mono", "One colour"), ("nerd", "Nerd Font")]).words("shape circle android nerd white mono");
+    let flat = matches!(p.a.store.str("dock", "icons", "theme"), "mono" | "nerd");
+    p.choice("Colour of the icons", "dock.tint", "text", &TINTS).off(!flat).words("white accent color");
     p.choice("Under the pointer", "dock.hover", "theme", &[("theme", "Style"), ("plate", "Plate"), ("none", "Nothing")]).words("hover highlight");
     let attached = matches!(p.a.theme.style, "fluent" | "windows10");
     p.switch("At the very edge", "dock.attach", attached).words("attach taskbar screen gap floating");
@@ -485,7 +532,7 @@ fn options(p: &mut Page, id: &str) {
     p.choice_by("Place", ["Left", "Middle", "Right"].map(String::from).to_vec(), zone, move |a, n| plugins::place(a, &i, Some(bar::ZONES[n]))).words("position").under();
     match id {
         "logo" => {
-            p.choice("A click opens", "bar.launch", "theme", &[("theme", "As in the style"), ("menu", "The menu"), ("apps", "All apps")]).under().note("The right button opens the other one");
+            p.choice("A click opens", "bar.launch", "theme", &[("theme", "As in the style"), ("menu", "The menu"), ("apps", "The apps")]).under().note("The right button opens the other one");
             p.choice("Icon", "bar.logo", "logo", &[("logo", "Logo"), ("apps", "Grid"), ("menu", "Lines"), ("search", "Search"), ("power", "Power")]).under();
         }
         "menus" => drop(p.choice("Show", "bar.menus", "all", &[("all", "Name and menus"), ("name", "Name only"), ("none", "Nothing")]).under()),

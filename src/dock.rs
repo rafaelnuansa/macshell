@@ -370,6 +370,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     let focus = a.focused_window().and_then(|w| a.s.dock.keys.get(&w.id).cloned());
     let out_of = drag.as_ref().is_some_and(|d| d.2 < -70.);
     let round = match a.store.str("dock", "icons", "theme") { "circle" => true, "plain" => false, _ => matches!(th.style, "material" | "android17" | "chromeos") };
+    let (set, tint) = (a.store.str("dock", "icons", "theme").to_string(), Tint::named(a.store.str("dock", "tint", "text")));
     let plates = match a.store.str("dock", "hover", "theme") { "plate" => true, "none" => false, _ => matches!(th.kit, Kit::Fluent | Kit::Gnome | Kit::Omarchy) };
     let mut label = None;
     for (i, key) in keys.iter().enumerate() {
@@ -405,7 +406,9 @@ fn view(a: &mut App, ui: &mut Ui) {
             let plate = b.inset(z * 0.02);
             ui.c.rect(plate, plate.w / 2., if th.light { Col::WHITE } else { th.base.mix(th.ink, 0.17) }.a(op));
         }
-        if let Some(img) = img {
+        if set == "nerd" || set == "mono" {
+            ui.app_icon(b.inset(z * 0.04), if crate::nerd::app(key).is_some() { key } else { &icon }, px, &set, tint, op);
+        } else if let Some(img) = img {
             if round {
                 let b = b.inset(z * 0.04);
                 ui.c.image(&img, b, b.w / 2., op);

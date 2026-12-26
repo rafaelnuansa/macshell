@@ -48,6 +48,7 @@ pub struct Data {
 }
 
 pub fn lock(p: &mut Page) {
+    look_at(p);
     p.group("When not in use");
     p.pick("Lock after", "lock.after", 0., &[(1., "1 minute"), (2., "2 minutes"), (5., "5 minutes"), (10., "10 minutes"), (15., "15 minutes"), (30., "30 minutes"), (60., "1 hour"), (0., "Never")]).words("idle");
     p.pick("Turn the display off after", "lock.blank", 0., &[(1., "1 minute"), (2., "2 minutes"), (5., "5 minutes"), (10., "10 minutes"), (15., "15 minutes"), (30., "30 minutes"), (0., "Never")]).words("idle screen blank");
@@ -56,11 +57,29 @@ pub fn lock(p: &mut Page) {
     p.group("");
     let text = p.a.store.str("lock", "message", "").to_string();
     p.field("Message", &text, "None", |a, t| a.set("lock", "message", t.trim().into())).reset("lock.message").words("text owner lost").note("On the lock screen and the login screen");
-    p.link("How it looks", "Login Screen", |a| super::go(a, "greeter")).words("style clock picture");
+    p.link("Style, picture and clock", "Login Screen", |a| super::go(a, "greeter")).words("style clock picture");
     p.button("Lock the screen now", "Lock", |a| shell(a, &["lock", "lock"]));
+}
+/// How the login and the lock screen look now
+fn look_at(p: &mut Page) {
+    p.group("Preview");
+    let o = p.a.out("");
+    let k = o.h as f32 / o.w.max(1) as f32;
+    p.custom("Preview", move |_, w| (w - 28.).min(460.) * k + 28., move |a, ui, b| {
+        let w = (b.w - 28.).min(460.);
+        let c = r(b.x + (b.w - w) / 2., b.y + 14., w, w * k);
+        crate::login::miniature(a, ui, c);
+        let over = ui.click(c, crate::login::preview);
+        if over {
+            ui.c.rect(c, 10., Col::BLACK.a(0.35));
+            ui.glyph(c, "open_in_full", 34., Col::WHITE);
+        }
+    }).words("look try live");
+    p.button("On the whole screen", "Preview", crate::login::preview).note("Nothing is locked; a click or Escape ends it").words("look try fullscreen");
 }
 pub fn greeter(p: &mut Page) {
     use crate::{login, styles::STYLES};
+    look_at(p);
     p.group("Style");
     let now = p.a.store.str("login", "style", "theme").to_string();
     p.switch_by("Like the desktop", now == "theme", |a, on| {
@@ -90,7 +109,6 @@ pub fn greeter(p: &mut Page) {
     p.choice("Clock", "login.clock", "theme", &[("theme", "Style"), ("large", "Large"), ("stacked", "Two lines"), ("small", "Small"), ("none", "None")]).words("time date");
     p.choice("Your picture", "login.picture", "theme", &[("theme", "Style"), ("large", "Large"), ("small", "Small"), ("none", "None")]).words("avatar face");
     p.choice("Power buttons", "login.power", "theme", &[("theme", "Style"), ("below", "Below"), ("corner", "In the corner")]).words("shut down restart sleep");
-    p.button("Have a look", "Lock", |a| shell(a, &["lock", "lock"])).note("Locks the screen; it needs your password again").words("preview try");
     if !std::path::Path::new("/var/cache/macshell-greeter").is_dir() {
         p.foot("macshell is not the login screen of this computer. sudo greeter/install.sh in its source folder makes it that.");
     }
