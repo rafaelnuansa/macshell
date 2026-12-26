@@ -50,7 +50,7 @@ fn replace(a: &mut App, mut new: Value) {
 pub fn apply(a: &mut App) {
     a.theme = crate::app::theme(&a.store);
     crate::skins::apply_font(a);
-    for s in ["look", "bar", "clock", "battery", "stats", "ai", "lock", "notifications", "dock", "clipboard", "login", "desktop", "media"] {
+    for s in ["look", "bar", "clock", "battery", "stats", "ai", "lock", "notifications", "dock", "clipboard", "login", "desktop", "media", "term"] {
         crate::setting_changed(a, s);
     }
     super::system::write_windows(a);

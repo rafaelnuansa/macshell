@@ -88,7 +88,8 @@ fn long(s: u64) -> String {
     }
 }
 pub fn hidden(a: &App, id: &str) -> bool {
-    a.store.get("extras", "icons").as_array().is_some_and(|l| l.iter().any(|i| i == id))
+    // A bar at the side has no room beside the icon.
+    bar::side().is_some() || a.store.get("extras", "icons").as_array().is_some_and(|l| l.iter().any(|i| i == id))
 }
 /// A turn of the wheel is another song.
 pub fn song_wheel(a: &mut App, dy: f32) {

@@ -165,6 +165,7 @@ impl Text {
                 names.push(String::from_utf8_lossy(&o.stdout).into());
             }
         }
+        let mono = names.last().cloned().unwrap_or_default();
         for n in ["/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf"] {
             names.push(n.into());
         }
@@ -175,7 +176,7 @@ impl Text {
                 let _ = db.load_font_file(n);
             }
         }
-        let mono = names_mono(&db);
+        let mono = names_mono(&db, &mono);
         db.set_monospace_family(mono);
         let usual = if sf { "SF Pro Display" } else { "Inter Variable" };
         db.set_sans_serif_family(usual);
@@ -272,8 +273,13 @@ impl Text {
         self.measure(text, f, None, 1).0
     }
 }
-fn names_mono(db: &fontdb::Database) -> String {
-    db.faces().find(|f| f.monospaced && !f.families.is_empty()).map_or("monospace".into(), |f| f.families[0].0.clone())
+/// The family in the file the system uses for "monospace"; other fonts, our icons too, may claim to be one
+fn names_mono(db: &fontdb::Database, file: &str) -> String {
+    let from = |f: &&fontdb::FaceInfo| match &f.source {
+        fontdb::Source::File(p) | fontdb::Source::SharedFile(p, _) => p == Path::new(file),
+        _ => false,
+    };
+    db.faces().find(from).and_then(|f| f.families.first()).map_or("monospace".into(), |f| f.0.clone())
 }
 
 pub struct Canvas<'a> {

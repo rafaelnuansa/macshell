@@ -5,7 +5,7 @@ use std::{collections::HashMap, fs, path::{Path, PathBuf}};
 pub const UI: &str = "org.gnome.desktop.interface";
 pub const WM: &str = "org.gnome.desktop.wm.preferences";
 
-fn config() -> PathBuf {
+pub fn config() -> PathBuf {
     std::env::var("XDG_CONFIG_HOME").map_or_else(|_| format!("{}/.config", sys::home()).into(), PathBuf::from)
 }
 /// Everything of these two parts, without quotes
@@ -74,17 +74,21 @@ fn css(t: &Theme) -> String {
     let (p, on) = (h(t.primary), h(t.on));
     s + &format!("@define-color headerbar_backdrop_color {base};\n@define-color sidebar_backdrop_color {side};\n@define-color accent_color {p};\n@define-color accent_bg_color {p};\n@define-color accent_fg_color {on};\n@define-color theme_base_color {base};\n@define-color theme_text_color {ink};\n@define-color theme_selected_bg_color {p};\n@define-color theme_selected_fg_color {on};\n")
 }
+/// The 16 colours of a terminal, made of the theme's
+pub fn terminal_colors(t: &Theme) -> [Col; 16] {
+    let c = [t.base.mix(t.ink, 0.12), t.red, t.green, t.yellow.mix(Col::BLACK, if t.light { 0.3 } else { 0. }), t.primary, t.primary.mix(t.red, 0.5), t.primary.mix(t.green, 0.5), t.ink.mix(t.base, 0.15)];
+    std::array::from_fn(|i| if i < 8 { c[i] } else { c[i - 8].mix(t.ink, 0.3) })
+}
 fn terminal(t: &Theme) -> String {
     let h = |c: Col| format!("'#{:06x}'", c.to_hex());
-    let bright = |c: Col| c.mix(t.ink, 0.3);
-    let c = [t.base.mix(t.ink, 0.12), t.red, t.green, t.yellow.mix(Col::BLACK, if t.light { 0.3 } else { 0. }), t.primary, t.primary.mix(t.red, 0.5), t.primary.mix(t.green, 0.5), t.ink.mix(t.base, 0.15)];
+    let c = terminal_colors(t);
     let names = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
-    let list = |f: &dyn Fn(Col) -> Col| names.iter().zip(c).map(|(n, c)| format!("{n} = {}\n", h(f(c)))).collect::<String>();
-    format!("# Written by macshell, see Settings, App Themes\n[colors.primary]\nbackground = {b}\nforeground = {i}\n\n[colors.cursor]\ntext = {b}\ncursor = {p}\n\n[colors.selection]\ntext = {on}\nbackground = {p}\n\n[colors.normal]\n{}\n[colors.bright]\n{}", list(&|c| c), list(&bright), b = h(t.base), i = h(t.ink), p = h(t.primary), on = h(t.on))
+    let list = |c: &[Col]| names.iter().zip(c).map(|(n, c)| format!("{n} = {}\n", h(*c))).collect::<String>();
+    format!("# Written by macshell, see Settings, App Themes\n[colors.primary]\nbackground = {b}\nforeground = {i}\n\n[colors.cursor]\ntext = {b}\ncursor = {p}\n\n[colors.selection]\ntext = {on}\nbackground = {p}\n\n[colors.normal]\n{}\n[colors.bright]\n{}", list(&c[..8]), list(&c[8..]), b = h(t.base), i = h(t.ink), p = h(t.primary), on = h(t.on))
 }
 const CSS: &str = "@import url(\"macshell.css\"); /* macshell */\n";
 /// With our file as the last import, which wins. None: this layout is not one we know.
-fn with_import(toml: &str, file: &str) -> Option<String> {
+pub fn with_import(toml: &str, file: &str) -> Option<String> {
     let entry = format!("\"{file}\"");
     if toml.contains(&entry) {
         return Some(toml.into());
@@ -112,7 +116,7 @@ fn with_import(toml: &str, file: &str) -> Option<String> {
     let space = if comma.is_empty() { "" } else { " " };
     Some(format!("{head}{comma}{space}{entry}{}", &toml[head.len()..]))
 }
-fn without_import(toml: &str, file: &str) -> String {
+pub fn without_import(toml: &str, file: &str) -> String {
     let e = format!("\"{file}\"");
     toml.replace(&format!(", {e}"), "").replace(&e, "")
 }
@@ -197,7 +201,7 @@ pub fn set_discord(a: &mut App, on: bool) {
     });
 }
 /// Never leaves half a file behind; keeps a link a link
-fn write(p: &Path, t: &str) -> std::io::Result<()> {
+pub fn write(p: &Path, t: &str) -> std::io::Result<()> {
     if fs::read_to_string(p).is_ok_and(|old| old == t) {
         return Ok(());
     }
@@ -207,13 +211,14 @@ fn write(p: &Path, t: &str) -> std::io::Result<()> {
     fs::rename(&tmp, p)
 }
 /// Reads a file of the user; only one that isn't there counts as empty.
-fn own(p: &Path) -> std::io::Result<String> {
+pub fn own(p: &Path) -> std::io::Result<String> {
     match fs::read_to_string(p) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         r => r,
     }
 }
-fn apply(t: &Theme, on: bool) -> std::io::Result<()> {
+/// `terminals`: Alacritty too, unless the Terminals page takes care of it
+fn apply(t: &Theme, on: bool, terminals: bool) -> std::io::Result<()> {
     for v in ["gtk-3.0", "gtk-4.0"] {
         let (dir, main) = (config().join(v), config().join(v).join("gtk.css"));
         let rest = own(&main)?.replace(CSS, "");
@@ -227,7 +232,7 @@ fn apply(t: &Theme, on: bool) -> std::io::Result<()> {
         }
     }
     let main = config().join("alacritty/alacritty.toml");
-    if main.exists() {
+    if terminals && main.exists() {
         let ours = config().join("alacritty/macshell.toml");
         let (name, now) = (ours.to_string_lossy().into_owned(), own(&main)?);
         if on {
@@ -250,9 +255,10 @@ pub fn sync(a: &mut App) {
     if a.store.bool("apps", "discord", false) {
         set_discord(a, true);
     }
+    crate::terminals::sync(a);
 }
 pub fn set(a: &mut App, on: bool) {
-    if let Err(e) = apply(&a.theme, on) {
+    if let Err(e) = apply(&a.theme, on, !crate::terminals::wanted(a, "alacritty")) {
         crate::osd::toast(a, "Could not colour apps", &e.to_string(), true);
     }
 }

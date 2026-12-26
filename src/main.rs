@@ -56,6 +56,7 @@ mod start;
 mod stats;
 mod styles;
 mod switcher;
+mod terminals;
 mod tray;
 mod weather;
 mod winrules;
@@ -107,6 +108,7 @@ pub struct State {
     pub extras: extras::State,
     pub cat: cat::State,
     pub switcher: switcher::State,
+    pub terminals: terminals::State,
     pub tray: tray::State,
     pub wallpaper: wallpaper::State,
     pub weather: weather::State,
@@ -165,6 +167,7 @@ pub fn setting_changed(a: &mut App, section: &str) {
         "stats" => stats::update(a),
         "ai" => ai::changed(a),
         "media" => playing::changed(a),
+        "term" => terminals::sync(a),
         "clipboard" => clip::changed(a),
         "lock" => {
             lock::settings_changed(a);

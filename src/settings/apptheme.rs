@@ -31,10 +31,13 @@ fn flag(p: &mut Page, label: &str, key: &'static str, note: &str) {
 fn split(font: &str) -> (&str, f32) {
     font.rsplit_once(' ').and_then(|(n, s)| Some((n, s.parse().ok()?))).unwrap_or((font, 11.))
 }
+pub fn is_mono(name: &str) -> bool {
+    ["mono", "code", "hack", "meslo", "courier", "consol", "menlo", "fantasque"].iter().any(|k| name.to_lowercase().contains(k))
+}
 fn font(p: &mut Page, label: &'static str, key: &'static str, mono: bool) {
     let value = now(p, key);
     let (name, size) = split(&value);
-    let mut names: Vec<String> = p.a.s.settings.data.fonts.iter().map(|f| f.0.clone()).filter(|n| !mono || ["mono", "code", "hack", "meslo", "courier", "consol"].iter().any(|k| n.to_lowercase().contains(k))).collect();
+    let mut names: Vec<String> = p.a.s.settings.data.fonts.iter().map(|f| f.0.clone()).filter(|n| !mono || is_mono(n)).collect();
     names.dedup();
     if !names.iter().any(|n| n == name) {
         names.insert(0, name.to_string());
