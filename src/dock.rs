@@ -6,7 +6,6 @@ use std::{collections::HashMap, time::Instant};
 
 const GAP: f32 = 6.;
 const PAD: f32 = 7.;
-const FLOOR: f32 = 6.; // distance to the screen edge
 const REACH: f32 = 150.; // how far the magnification spreads
 const SIDE: f32 = 110.; // room for the grown icons at the ends
 
@@ -40,6 +39,10 @@ fn special(key: &str) -> Option<(&'static str, &'static str)> {
         "trash" => Some(("Trash", "user-trash")),
         _ => None,
     }
+}
+/// Distance to the screen edge; the taskbar of Windows has none.
+fn floor(a: &App) -> f32 {
+    if a.store.bool("dock", "attach", matches!(a.theme.style, "fluent" | "windows10")) { 0. } else { 6. }
 }
 /// How much an icon grows under the pointer
 fn peak(a: &App) -> f32 {
@@ -95,7 +98,7 @@ pub fn name_of(a: &mut App, key: &str) -> String {
 /// where tiled windows are, but they always fill the height.
 fn covered(a: &App, out: &str) -> bool {
     let size = a.store.num("dock", "iconSize", 50.);
-    let h = a.out(out).h as f64 - (size + 19. + FLOOR as f64 + crate::bar::below() as f64);
+    let h = a.out(out).h as f64 - (size + 19. + floor(a) as f64 + crate::bar::below() as f64);
     let Some(ws) = a.s.niri.spaces.iter().find(|w| w.output == out && w.active) else { return false };
     a.s.niri.windows.iter().filter(|w| w.workspace == Some(ws.id)).any(|w| w.pos.map_or(!w.floating, |p| p.1 + w.size.1 > h))
 }
@@ -119,7 +122,7 @@ pub fn update(a: &mut App) {
     let forced = a.s.dock.forced;
     let mode = mode(a).to_string();
     // Room kept free of windows
-    let zone = if mode == "always" { (a.store.num("dock", "iconSize", 50.) as f32 + 19. + FLOOR) as i32 } else if crate::bar::at_bottom() { 0 } else { -1 };
+    let zone = if mode == "always" { (a.store.num("dock", "iconSize", 50.) as f32 + 19. + floor(a)) as i32 } else if crate::bar::at_bottom() { 0 } else { -1 };
     edges(a, &mode);
     for o in outs {
         let busy = a.s.dock.docks.get(&o.name).is_some_and(|d| d.menu || d.drag.is_some());
@@ -314,6 +317,7 @@ fn hit(slots: &[String], size: f32, pointer: f32) -> Option<usize> {
 fn view(a: &mut App, ui: &mut Ui) {
     let size = a.store.num("dock", "iconSize", 50.) as f32;
     let bar_h = size + PAD * 2. + 5.;
+    let floor = floor(a);
     let peak = peak(a);
     let magnify = peak > 1.;
     let out = ui.out.clone();
@@ -335,13 +339,16 @@ fn view(a: &mut App, ui: &mut Ui) {
     ui.resize(row.rest + 2. * SIDE, (size * peak + 75.).max(175.));
     let origin = SIDE;
     let th = ui.th;
-    let g = r(origin + row.left - PAD, ui.h - FLOOR - bar_h + s * (bar_h + FLOOR + 8.), row.total + PAD * 2., bar_h);
+    let g = r(origin + row.left - PAD, ui.h - floor - bar_h + s * (bar_h + floor + 8.), row.total + PAD * 2., bar_h);
     let (corner, thick) = (a.store.num("dock", "corner", 20.) as f32, a.store.num("dock", "opacity", 45.) as f32 / 100.);
     if thick > 0. {
         ui.c.shadow(g, corner, 14., 3., 0.22 * (1. - s));
         ui.blur(g, corner);
-        ui.c.rect(g, corner, if th.light { th.bar } else { th.glass }.a(thick));
-        ui.c.border(g, corner, th.line, if th.light { Col::WHITE.a(0.6) } else { th.edge });
+        // At the edge the lower corners are cut off.
+        let g = if floor == 0. { r(g.x, g.y, g.w, g.h + corner + 2.) } else { g };
+        let c = if th.kit == Kit::Mac { if th.light { th.bar } else { th.glass } } else { th.base };
+        ui.c.rect(g, corner, c.a(thick));
+        ui.c.border(g, corner, th.line, if th.light && th.kit == Kit::Mac { Col::WHITE.a(0.6) } else { th.edge });
     }
 
     // The pointer area reaches up over grown icons, and down to the screen edge.
@@ -362,6 +369,8 @@ fn view(a: &mut App, ui: &mut Ui) {
     let hovered = if ui.mouse.is_some_and(|m| area.has(m)) && drag.is_none() && !menu_open { hit(&keys, size, pointer) } else { None };
     let focus = a.focused_window().and_then(|w| a.s.dock.keys.get(&w.id).cloned());
     let out_of = drag.as_ref().is_some_and(|d| d.2 < -70.);
+    let round = match a.store.str("dock", "icons", "theme") { "circle" => true, "plain" => false, _ => matches!(th.style, "material" | "android17" | "chromeos") };
+    let plates = match a.store.str("dock", "hover", "theme") { "plate" => true, "none" => false, _ => matches!(th.kit, Kit::Fluent | Kit::Gnome | Kit::Omarchy) };
     let mut label = None;
     for (i, key) in keys.iter().enumerate() {
         let (x, w) = (origin + row.x[i], row.w[i]);
@@ -387,8 +396,22 @@ fn view(a: &mut App, ui: &mut Ui) {
         // Exact at rest; grown icons are shrunk from one large copy.
         let px = if amount == 0. && drag.is_none() { (z * ui.c.s).round() } else { (size * 2. * ui.c.s).round() } as u32;
         let img = ui.g.icons.get(&icon, px, th.light).or_else(|| ui.g.icons.get("application-x-executable", px, th.light));
+        if plates && dragged.is_none() {
+            let k = ui.anim(r(x, g.y, w, bar_h), hovered == Some(i), 120).max(if focus.as_ref() == Some(key) { 0.6 } else { 0. });
+            ui.c.rect(r(x + 1., g.y + 3., w - 2., bar_h - 6.), 8., th.ink.a(0.14 * k));
+        }
+        if round {
+            // As Android shows icons that have no shape of their own
+            let plate = b.inset(z * 0.02);
+            ui.c.rect(plate, plate.w / 2., if th.light { Col::WHITE } else { th.base.mix(th.ink, 0.17) }.a(op));
+        }
         if let Some(img) = img {
-            ui.c.image(&img, b, 0., op);
+            if round {
+                let b = b.inset(z * 0.04);
+                ui.c.image(&img, b, b.w / 2., op);
+            } else {
+                ui.c.image(&img, b, 0., op);
+            }
         }
         if ui.down.is_some() && hovered == Some(i) {
             ui.c.rect(b.inset(z * 0.06), z * 0.2, Col::BLACK.a(0.3));
@@ -397,7 +420,7 @@ fn view(a: &mut App, ui: &mut Ui) {
             let here = focus.as_ref() == Some(key);
             let long = match a.store.str("dock", "mark", "dot") { "none" => 0., "line" => if here { 18. } else { 8. }, _ => 4. };
             let c = if long > 4. && here { th.primary } else { th.ink.a(if here { 1. } else { 0.6 }) };
-            ui.c.rect(r(x + w / 2. - long / 2., g.y + bar_h - 8., long, 4.), 2., c);
+            ui.c.rect(r(x + w / 2. - long / 2., g.y + bar_h - if long > 4. { 5. } else { 8. }, long, if long > 4. { 3. } else { 4. }), 2., c);
         }
         if hovered == Some(i) && a.store.bool("dock", "names", true) && (amount > 0.6 || !magnify) {
             label = Some((name_of(a, key), x + w / 2., g.y + PAD + size - z - 40.));
@@ -415,8 +438,14 @@ fn view(a: &mut App, ui: &mut Ui) {
         p.line_to(cx + 7., b.bottom() - 0.5);
         p.line_to(cx, b.bottom() + 6.);
         p.close();
-        ui.c.path(&p.finish().unwrap(), c);
+        // Only the Dock of macOS points at the icon.
+        if th.kit == Kit::Mac {
+            ui.c.path(&p.finish().unwrap(), c);
+        }
         ui.c.rect(b, 9., c);
+        if th.kit != Kit::Mac {
+            ui.c.border(b, 9., th.line, th.edge);
+        }
         ui.text(b, &t, font(13.).medium(), Al::Center);
     }
 }
@@ -425,6 +454,7 @@ fn pointer_event(a: &mut App, out: &str, e: Ev, origin: f32, size: f32) {
     let pin = pins(a);
     let keys = slots(a, &pin);
     let h = a.wins.iter().find(|w| w.id == e.win).map_or(175., |w| w.h as f32);
+    let bottom = floor(a);
     let Some(d) = a.s.dock.docks.get_mut(out) else { return };
     let x = e.x - origin; // the arrangement keeps the point under the pointer in place
     let at = |p: f32| hit(&keys, size, p).map(|i| keys[i].clone());
@@ -441,14 +471,14 @@ fn pointer_event(a: &mut App, out: &str, e: Ev, origin: f32, size: f32) {
                 let items = menu_for(a, &keys[i]);
                 let w = a.wins.iter().find(|w| w.id == e.win).map_or(0., |w| w.w as f32);
                 let left = (a.out(out).w as f32 - w) / 2.;
-                menu::open(a, "dock", out, At::Above(left + cx, size + 19. + FLOOR + 8. + crate::bar::below()), items);
+                menu::open(a, "dock", out, At::Above(left + cx, size + 19. + floor(a) + 8. + crate::bar::below()), items);
                 if let Some(d) = a.s.dock.docks.get_mut(out) {
                     d.menu = true;
                 }
             }
         }
         What::Drag => {
-            let y = e.y - (h - FLOOR - (size + 19.));
+            let y = e.y - (h - bottom - (size + 19.));
             if let (None, Some((k, from))) = (&d.drag, &d.pressed) {
                 if pin.contains(k) && (e.x - from).abs() > 10. {
                     d.drag = Some((k.clone(), x, y, pin.clone()));

@@ -151,7 +151,7 @@ impl Font {
 impl Text {
     pub fn new() -> Text {
         let mut db = fontdb::Database::new();
-        for f in [&include_bytes!("../assets/icons.ttf")[..], &include_bytes!("../assets/icons-filled.ttf")[..]] {
+        for f in [&include_bytes!("../assets/icons.ttf")[..], &include_bytes!("../assets/icons-filled.ttf")[..], &include_bytes!("../assets/icons-nerd.ttf")[..]] {
             db.load_font_data(f.to_vec());
         }
         // Only the fonts the shell can need: reading every installed one costs time and memory.
@@ -234,6 +234,7 @@ impl Text {
             0 => Family::SansSerif,
             1 => Family::Monospace,
             2 => Family::Name("Macshell Icons"),
+            4 => Family::Name("Macshell Nerd"),
             _ => Family::Name("Macshell Icons Filled"),
         };
         let align = match al {
@@ -527,7 +528,11 @@ impl<'a> Canvas<'a> {
     }
     /// A Material Symbols glyph in the middle of the box
     pub fn glyph(&mut self, t: &mut Text, b: R, name: &str, size: f32, filled: bool, c: Col) {
-        let f = Font { size, weight: 400, color: Some(c), family: if filled { 3 } else { 2 }, line: size };
+        self.symbol(t, b, name, size, if filled { 3 } else { 2 }, c);
+    }
+    /// The same from any of the icon fonts
+    pub fn symbol(&mut self, t: &mut Text, b: R, name: &str, size: f32, family: u8, c: Col) {
+        let f = Font { size, weight: 400, color: Some(c), family, line: size };
         let l = t.layout(name, f, None, 1, Al::Left, self.s);
         let w = l.layout_runs().next().map_or(0., |r| r.line_w);
         let x = (b.cx() * self.s - w / 2.).round();

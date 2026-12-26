@@ -43,13 +43,14 @@ impl Def {
         Def { parent: Some(parent), ..self }
     }
 }
-pub static PAGES: [Def; 30] = [
+pub static PAGES: [Def; 32] = [
     page("appearance", "Appearance", "contrast", "dark light accent colour color theme themes font corners nord dracula gruvbox catppuccin material", look::appearance).load(look::load_themes).head("Desktop"),
     page("wallpaper", "Wallpaper", "wallpaper", "background picture desktop", pictures::build).load(pictures::load),
     page("apptheme", "App Themes", "palette", "gtk icons cursor pointer font text size buttons colours apps alacritty", apptheme::page).load(apptheme::load),
     page("bar", "Bar", "toolbar", "menu bar panel top bottom position floating items widgets", shell::bar),
     page("plugins", "Plugins", "extension", "bar items built in xbar swiftbar scripts widgets", shell::plugins).load(|a, on| if on { crate::plugins::scan(a) }),
     page("spaces", "Workspaces", "select_window", "bar numbers dots color style", shell::spaces).under("plugins"),
+    page("tray", "App Icons", "widgets", "tray status icons background apps drawer hide", shell::tray).under("plugins"),
     page("stats", "System Monitor", "monitoring", "cpu ram processor memory temperature fan disk network usage", shell::stats).load(|a, _| crate::stats::update(a)).under("plugins"),
     page("ai", "AI Usage", "smart_toy", "claude copilot opencode codex openrouter deepseek limits tokens provider", shell::ai).load(|a, on| if on { crate::ai::find_own(a); crate::ai::changed(a) }).under("plugins"),
     page("control", "Control Center", "toggle_on", "tiles modules", shell::control).under("plugins"),
@@ -73,6 +74,7 @@ pub static PAGES: [Def; 30] = [
     page("spotlight", "Spotlight", "search", "search clipboard history", shell::spotlight),
     page("weather", "Weather & Clock", "partly_cloudy_day", "city temperature time zone", shell::weather).load(system::load_zones),
     page("lock", "Lock Screen", "lock", "sleep idle password login", system::lock),
+    page("greeter", "Login Screen", "login", "greeter greetd sddm lock style clock background avatar", system::greeter),
     page("apps", "Default Apps", "apps", "browser mail open with", system::apps).load(system::load_apps),
     page("startup", "Login Items", "rocket_launch", "autostart start open at login", system::startup).load(system::load_startup),
     page("storage", "Storage", "hard_drive", "disk space free full folders size", storage::page).load(storage::load),

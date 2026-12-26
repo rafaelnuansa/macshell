@@ -203,6 +203,48 @@ fn middle(a: &mut App, ui: &mut Ui) {
     }
 }
 const PAD: f32 = 26.; // room for the shadow
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Accent,
+    /// Tinted by the accent
+    Tint,
+    Grey,
+    /// Grey, with the accent at the left
+    Bar,
+    Outline,
+    /// The text takes the accent
+    Text,
+}
+/// How the menus of a system are built
+struct Shape {
+    row: f32,
+    /// Room around the rows, at the sides and above
+    pad: (f32, f32),
+    panel: f32,
+    /// Corners of the marked row
+    round: f32,
+    mark: Mark,
+    /// Lines between all rows
+    ruled: bool,
+    /// Icons at the right
+    right: bool,
+}
+fn shape(style: &str) -> Shape {
+    let s = |row, pad, panel, round, mark| Shape { row, pad, panel, round, mark, ruled: false, right: false };
+    match style {
+        "ipados" => Shape { ruled: true, right: true, ..s(36., (0., 0.), 12., 0., Mark::Grey) },
+        "material" => s(36., (0., 8.), 6., 0., Mark::Tint),
+        "android17" => s(38., (7., 7.), 13., 9., Mark::Tint),
+        "chromeos" => s(34., (0., 8.), 9., 0., Mark::Grey),
+        "fluent" => s(30., (5., 5.), 14., 8., Mark::Bar),
+        "windows10" => s(29., (0., 3.), 0., 0., Mark::Grey),
+        "plasma" => s(28., (5., 5.), 10., 7., Mark::Outline),
+        "gnome" | "ubuntu" => s(32., (6., 6.), 13., 8., Mark::Grey),
+        "elementary" => s(27., (0., 5.), 8., 0., Mark::Accent),
+        "omarchy" => s(28., (8., 8.), 0., 0., Mark::Text),
+        _ => s(26., (6., 6.), 12., 7., Mark::Accent),
+    }
+}
 fn view(a: &mut App, ui: &mut Ui) {
     if a.s.menu.at == Some(At::Middle) {
         return middle(a, ui);
@@ -210,14 +252,17 @@ fn view(a: &mut App, ui: &mut Ui) {
     let items = a.s.menu.items.clone();
     let checks = items.iter().any(|i| i.checked);
     let icons = items.iter().any(|i| !i.icon.is_empty());
-    let left = if icons { 30. } else if checks { 24. } else { 10. };
+    let sh = shape(ui.th.style);
+    let inner = if sh.pad.0 == 0. { 6. } else { 0. };
+    let left = inner + if icons && !sh.right { 30. } else if checks { 24. } else { 10. };
     let mut widest = 0f32;
     for i in items.iter().filter(|i| !i.line) {
         let hint = if i.hint.is_empty() { 0. } else { ui.width(&i.hint, font(12.)) + 36. };
-        widest = widest.max(left + ui.width(&i.label, i.font()) + hint + 14.);
+        widest = widest.max(left + inner + ui.width(&i.label, i.font()) + hint + 14. + if icons && sh.right { 26. } else { 0. });
     }
-    let w = (widest + 12.).clamp(210., 380.);
-    let h = items.iter().map(|i| if i.line { 11. } else { 26. }).sum::<f32>() + 12.;
+    let w = (widest + 2. * sh.pad.0).clamp(210., 380.);
+    let rule = if sh.ruled { 7. } else { 11. };
+    let h = items.iter().map(|i| if i.line { rule } else { sh.row }).sum::<f32>() + 2. * sh.pad.1;
     ui.resize(w + 2. * PAD, h + 2. * PAD);
     let o = a.out(&ui.out);
     if let Some(at) = a.s.menu.at {
@@ -233,37 +278,65 @@ fn view(a: &mut App, ui: &mut Ui) {
     }
     let b = r(PAD, PAD, w, h);
     ui.input_only(vec![b]);
-    ui.panel(b, 12.);
-    let mut y = b.y + 6.;
+    ui.panel(b, sh.panel);
+    let th = ui.th;
+    // Rows that reach the edges must not stick out of the round corners.
+    ui.set_clip(Some((b, sh.panel)));
+    let mut y = b.y + sh.pad.1;
     for (n, i) in items.iter().enumerate() {
         if i.line {
-            ui.line(b.x + 16., y + 5., w - 32.);
-            y += 11.;
+            if sh.ruled {
+                ui.c.rect(r(b.x, y, w, rule), 0., th.ink.a(0.08));
+            } else {
+                let side = if sh.pad.0 == 0. { 0. } else { 16. };
+                ui.line(b.x + side, y + 5., w - 2. * side);
+            }
+            y += rule;
             continue;
         }
-        let row = r(b.x + 6., y, w - 12., 26.);
-        y += 26.;
+        let row = r(b.x + sh.pad.0, y, w - 2. * sh.pad.0, sh.row);
+        y += sh.row;
         ui.enter(row, move |a, on| {
             let c = &mut a.s.menu.current;
             if on { *c = Some(n) } else if *c == Some(n) { *c = None }
             a.redraw("GlobalMenu");
         });
         ui.click(row, move |a| choose(a, n));
-        let sel = a.s.menu.current == Some(n) && !i.disabled;
-        let tinted = ui.th.kit == Kit::Material;
-        let ink = if sel && !tinted { ui.th.on } else if i.disabled { ui.th.ink.a(0.4) } else { i.color.unwrap_or(ui.th.ink) };
-        let k = ui.anim(row, sel, 90);
-        ui.c.rect(row, if tinted { 13. } else { 7. }, ui.th.primary.a(k * if tinted { 0.22 } else { 1. }));
-        if i.checked {
-            ui.glyph(r(row.x + if icons { 7. } else { 4. }, row.y, 17., 26.), "check", 15., ink);
-        } else if !i.icon.is_empty() {
-            ui.glyph(r(row.x + 7., row.y, 17., 26.), i.icon, 16., ink.a(0.8));
+        if sh.ruled && items.get(n + 1).is_some_and(|i| !i.line) {
+            ui.line(row.x, row.bottom() - 1., row.w);
         }
+        let sel = a.s.menu.current == Some(n) && !i.disabled;
+        let ink = if i.disabled { th.ink.a(0.4) } else {
+            match sh.mark { Mark::Accent if sel => th.on, Mark::Text if sel => th.primary, _ => i.color.unwrap_or(th.ink) }
+        };
+        let k = ui.anim(row, sel, 90);
+        match sh.mark {
+            Mark::Accent => ui.c.rect(row, sh.round, th.primary.a(k)),
+            Mark::Tint => ui.c.rect(row, sh.round, th.primary.a(0.22 * k)),
+            Mark::Grey | Mark::Text => ui.c.rect(row, sh.round, th.ink.a(0.1 * k)),
+            Mark::Bar => {
+                ui.c.rect(row, sh.round, th.ink.a(0.1 * k));
+                ui.c.rect(r(row.x, row.cy() - 8. * k, 3., 16. * k), 1.5, th.primary);
+            }
+            Mark::Outline => {
+                ui.c.rect(row, sh.round, th.primary.a(0.25 * k));
+                ui.c.border(row, sh.round, 1., th.primary.a(k));
+            }
+        }
+        let gx = if sh.right { row.right() - 28. } else { row.x + inner + 7. };
+        let glyph = if i.checked { "check" } else { i.icon };
+        if i.checked && !(icons && !sh.right) {
+            ui.glyph(r(row.x + inner + 4., row.y, 17., sh.row), "check", 15., ink);
+        } else if !glyph.is_empty() {
+            ui.glyph(r(gx, row.y, 17., sh.row), glyph, 16., if i.checked { ink } else { ink.a(0.8) });
+        }
+        let end = inner + if icons && sh.right { 34. } else { 10. };
         let hint = if i.hint.is_empty() { 0. } else { ui.width(&i.hint, font(12.)) };
-        let room = row.w - left - 10. - if hint > 0. { hint + 16. } else { 0. };
-        ui.text(r(row.x + left, row.y, room, 26.), &i.label, i.font().color(ink), Al::Left);
+        let room = row.w - left - end - if hint > 0. { hint + 16. } else { 0. };
+        ui.text(r(row.x + left, row.y, room + 1., sh.row), &i.label, i.font().color(ink), Al::Left);
         if hint > 0. {
-            ui.text(r(row.right() - 10. - hint - 2., row.y, hint + 2., 26.), &i.hint, font(12.).color(if sel { ink } else { ui.th.ink.a(0.5) }), Al::Right);
+            ui.text(r(row.right() - end - hint - 2., row.y, hint + 2., sh.row), &i.hint, font(12.).color(if sel { ink } else { th.ink.a(0.5) }), Al::Right);
         }
     }
+    ui.set_clip(None);
 }

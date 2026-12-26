@@ -401,6 +401,9 @@ pub fn draw(ui: &mut Ui, l: &Look, s: &Sample, x: f32, cy: f32) {
         x += 10.;
     }
     let b = r(snap(x), snap(cy - h / 2.), w, h);
+    if l.style == "icon" && th.icons == Icons::Nerd {
+        return ui.nerd(b, crate::nerd::battery(s), 17. * l.scale, fill);
+    }
     let line = th.ink.a(0.5);
     let nub = |ui: &mut Ui, h: f32, gap: f32, c: Col| ui.c.rect(r(b.right() + gap, snap(b.cy() - h / 2.), tip - gap, h), (tip - gap) / 2., c);
     // Number and bolt in the middle of the body

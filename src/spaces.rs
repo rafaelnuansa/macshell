@@ -26,6 +26,9 @@ struct Look {
     empty: bool,
     gap: f32,
     wide: f32,
+    /// Height of the mark, size of the dots
+    high: f32,
+    dot: f32,
     ease: Ease,
 }
 impl Look {
@@ -42,6 +45,8 @@ impl Look {
             empty: a.store.bool("spaces", "empty", true),
             gap: a.store.num("spaces", "gap", 1.) as f32,
             wide: a.store.num("spaces", "wide", 28.) as f32,
+            high: a.store.num("spaces", "height", 24.) as f32,
+            dot: a.store.num("spaces", "dot", 8.) as f32,
             ease: if a.store.bool("spaces", "bounce", true) { Ease::Back } else { Ease::Out },
         }
     }
@@ -61,6 +66,8 @@ impl Look {
         match self.label.as_str() {
             "number" => n.to_string(),
             "roman" => roman(n),
+            "letter" => ((b'A' + (n.max(1) - 1) as u8 % 26) as char).to_string(),
+            "both" => w.name.as_ref().map_or(n.to_string(), |t| format!("{n} {t}")),
             "name" => w.name.clone().unwrap_or(n.to_string()),
             _ => String::new(),
         }
@@ -82,6 +89,28 @@ pub fn list(a: &App, out: &str) -> Vec<Workspace> {
     v.sort_by_key(|w| w.idx);
     v
 }
+/// Those the bar shows. `spaces.least` adds places for ones that do not exist yet, as other
+/// desktops with a fixed number have them; their id is of no workspace.
+fn shown(a: &App, out: &str, look: &Look) -> Vec<Workspace> {
+    let all = list(a, out);
+    let mut v: Vec<Workspace> = all.iter().filter(|w| look.empty || w.active || w.urgent || !a.windows_of(w.id).is_empty()).cloned().collect();
+    let last = all.last().map_or(0, |w| w.idx);
+    let least = a.store.num("spaces", "least", 0.) as u64;
+    v.extend((last + 1..=least).map(|idx| Workspace { id: u64::MAX - idx, idx, output: out.into(), ..Workspace::default() }));
+    v
+}
+/// Button 1 goes there, the others do what `spaces.right` and `spaces.middle` say.
+fn press(a: &mut App, n: u8, ws: &Workspace) {
+    let what = match n { 3 => a.store.str("spaces", "right", "overview"), 2 => a.store.str("spaces", "middle", "none"), _ => "go" };
+    // niri takes one that is not there for the last, empty one.
+    let to = if ws.id > u64::MAX - 100 { serde_json::json!({ "Index": ws.idx }) } else { serde_json::json!({ "Id": ws.id }) };
+    match what {
+        "go" if !ws.active => a.niri("FocusWorkspace", serde_json::json!({ "reference": to })),
+        "overview" => a.niri("ToggleOverview", serde_json::json!(null)),
+        "move" => a.niri("MoveWindowToWorkspace", serde_json::json!({ "window_id": null, "reference": to, "focus": false })),
+        _ => {}
+    }
+}
 /// Scrolling goes to the next workspace, one for each notch.
 pub fn wheel(a: &mut App, out: &str, dy: f32) {
     let s = &mut a.s.spaces;
@@ -91,7 +120,9 @@ pub fn wheel(a: &mut App, out: &str, dy: f32) {
         let d = s.wheel.signum() as i32;
         s.wheel = 0.;
         let l = list(a, out);
-        if let Some(n) = l.iter().position(|w| w.active).and_then(|i| l.get((i as i32 + d) as usize)) {
+        let d = if a.store.bool("spaces", "reverse", false) { -d } else { d };
+        let (n, wrap) = (l.len() as i32, a.store.bool("spaces", "wrap", false));
+        if let Some(n) = l.iter().position(|w| w.active).map(|i| i as i32 + d).map(|i| if wrap { i.rem_euclid(n) } else { i }).and_then(|i| l.get(i as usize)) {
             a.focus_space(n.id);
         }
     }
@@ -99,13 +130,13 @@ pub fn wheel(a: &mut App, out: &str, dy: f32) {
 /// In a bar at the side: a dot or capsule each, under one another from `y`. Returns the height.
 pub fn column(a: &mut App, ui: &mut Ui, y: f32) -> f32 {
     let look = Look::of(a);
-    let spaces: Vec<Workspace> = list(a, &ui.out).into_iter().filter(|w| look.empty || w.active || w.urgent || !a.windows_of(w.id).is_empty()).collect();
+    let spaces = shown(a, &ui.out, &look);
     let mut at = y;
     for ws in spaces {
         let used = !a.windows_of(ws.id).is_empty();
         let b = r(0., at, ui.w, if ws.active { 32. } else { 18. });
-        let (id, active, th) = (ws.id, ws.active, ui.th);
-        let over = ui.press(b, move |a, n| if n == 3 { a.niri("ToggleOverview", serde_json::json!(null)) } else if !active { a.focus_space(id) });
+        let (th, to) = (ui.th, ws.clone());
+        let over = ui.press(b, move |a, n| press(a, n, &to));
         let d = b.mid(if over { 11. } else { 9. }, if ws.active { 26. } else if over { 11. } else { 9. });
         let c = if ws.urgent { th.red } else if ws.active || look.rainbow { look.color(ws.idx, &th) } else { th.ink.a(if used { 0.6 } else { 0.3 }) };
         ui.c.rect(d, if look.shape == "square" { 2. } else { d.w / 2. }, c);
@@ -115,7 +146,7 @@ pub fn column(a: &mut App, ui: &mut Ui, y: f32) -> f32 {
 }
 pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     let look = Look::of(a);
-    let spaces: Vec<Workspace> = list(a, &ui.out).into_iter().filter(|w| look.empty || w.active || w.urgent || !a.windows_of(w.id).is_empty()).collect();
+    let spaces = shown(a, &ui.out, &look);
     let most = a.store.num("spaces", "icons", 3.) as usize;
     let z = icon_size(a);
     a.s.spaces.widths.retain(|k, _| a.s.niri.spaces.iter().any(|w| w.id == *k));
@@ -136,7 +167,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
         let to = match ws.active {
             true => (icons + lw + 12.).max(look.wide),
             false if icons + lw > 0. => icons + lw + 12.,
-            false => 17.,
+            false => (look.dot + 9.).max(17.),
         };
         let t = a.s.spaces.widths.entry(ws.id).or_insert(Tween::still(to));
         t.go(to, 320, look.ease);
@@ -148,25 +179,34 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     let out = ui.out.clone();
     ui.scroll(r(left, 0., total, height()), move |a, dy| if a.store.bool("spaces", "wheel", true) { wheel(a, &out, dy) });
     let mut x = left;
+    if a.store.bool("spaces", "plate", false) && !slots.is_empty() {
+        let h = (look.high + 4.).min(height());
+        ui.c.rect(r(left - 2., (height() - h) / 2., total - look.gap + 4., h), if look.shape == "square" { 7. } else { h / 2. }, ui.th.ink.a(0.1));
+    }
+    let faint = a.store.num("spaces", "dim", 55.) as f32 / 100.;
     for s in slots {
         let b = r(x, 0., s.w, height());
         x += s.w + look.gap;
         let (id, active, th) = (s.ws.id, s.ws.active, ui.th);
+        let to = s.ws.clone();
         let over = ui.press(b, move |a, n| {
             hide(a);
-            if n == 3 { a.niri("ToggleOverview", serde_json::json!(null)) } else if !active { a.focus_space(id) }
+            press(a, n, &to);
         });
         let (cx, o) = (b.cx(), ui.out.clone());
         ui.enter(b, move |a, on| if on { rest(a, &o, id, cx) } else { hide(a) });
         let tint = look.color(s.ws.idx, &th);
         let mut ink = th.ink;
-        let c = b.mid(b.w, 24.);
-        let corner = if look.shape == "square" { 6. } else { 12. };
+        let c = b.mid(b.w, look.high.min(height()));
+        let corner = if look.shape == "square" { 6. } else { c.h / 2. };
         let content = !s.label.is_empty() || (s.most > 0 && !s.wins.is_empty());
         if active {
             match (look.shape.as_str(), look.fill.as_str()) {
                 ("block", _) => {}
                 ("line", _) => ui.c.rect(r(c.x + 3., b.bottom() - 4., c.w - 6., 3.), 1.5, tint),
+                ("top", _) => ui.c.rect(r(c.x + 3., 1., c.w - 6., 3.), 1.5, tint),
+                ("thin", _) if !content => ui.c.rect(b.mid(b.w - 6., look.dot), look.dot / 2., tint),
+                ("thin", _) => ui.c.rect(r(c.x + 3., b.bottom() - 4., c.w - 6., 3.), 1.5, tint),
                 ("plain", _) => ink = tint,
                 (_, "solid") => {
                     ui.c.rect(c, corner, tint);
@@ -178,8 +218,8 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
                     ui.c.border(c, corner, 1., tint.a(0.65));
                 }
             }
-            if !content {
-                ui.c.rect(c.mid(8., 8.), if look.shape == "block" { 1. } else if look.shape == "square" { 2. } else { 4. }, if look.fill == "solid" && ink != th.ink { ink } else { tint });
+            if !content && look.shape != "thin" {
+                ui.c.rect(c.mid(look.dot, look.dot), if look.shape == "block" { 1. } else if look.shape == "square" { 2. } else { look.dot / 2. }, if look.fill == "solid" && ink != th.ink { ink } else { tint });
             }
         } else if content {
             // The colour also marks the others when every workspace has its own.
@@ -189,8 +229,8 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
                 ui.c.rect(c, corner, th.ink.a(0.1));
             }
         } else {
-            let d = if over { 11. } else if s.wins.is_empty() { 7. } else { 8. };
-            let dot = if look.shape == "line" { b.mid(d + 3., 3.) } else { b.mid(d, d) };
+            let d = if over { look.dot + 3. } else if s.wins.is_empty() { look.dot - 1. } else { look.dot };
+            let dot = if matches!(look.shape.as_str(), "line" | "top") { b.mid(d + 3., 3.) } else { b.mid(d, d) };
             let corner = if look.shape == "square" { 2. } else { dot.h / 2. };
             let ink = if look.rainbow { tint } else { th.ink };
             if s.ws.urgent {
@@ -221,7 +261,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
             let wid = w.id;
             let over = ui.press(ib, move |a, _| { hide(a); a.focus_window(wid) });
             let icon = a.s.apps.icon(&w.app_id);
-            let k = if !active { if over { 0.9 } else { 0.55 } } else if s.ws.window == Some(w.id) || over { 1. } else { 0.5 };
+            let k = if !active { if over { 0.9 } else { faint } } else if s.ws.window == Some(w.id) || over { 1. } else { 0.5 };
             let ic = ib.mid(z, z);
             if !ui.icon(ic, &icon, k) {
                 ui.icon(ic, "application-x-executable", k);

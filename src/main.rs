@@ -35,6 +35,8 @@ mod login;
 mod media;
 mod playing;
 mod net;
+mod nerd;
+mod cat;
 mod notes;
 mod notify;
 mod osd;
@@ -93,6 +95,7 @@ pub struct State {
     pub spotlight: spotlight::State,
     pub stats: stats::State,
     pub extras: extras::State,
+    pub cat: cat::State,
     pub switcher: switcher::State,
     pub tray: tray::State,
     pub wallpaper: wallpaper::State,
@@ -148,7 +151,7 @@ pub fn setting_changed(a: &mut App, section: &str) {
             extras::update(a);
             greeter::publish(a);
         }
-        "battery" => greeter::publish(a),
+        "battery" | "login" => greeter::publish(a),
         "stats" => stats::update(a),
         "ai" => ai::changed(a),
         "clipboard" => clip::changed(a),

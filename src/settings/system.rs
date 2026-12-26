@@ -56,7 +56,44 @@ pub fn lock(p: &mut Page) {
     p.group("");
     let text = p.a.store.str("lock", "message", "").to_string();
     p.field("Message", &text, "None", |a, t| a.set("lock", "message", t.trim().into())).reset("lock.message").words("text owner lost").note("On the lock screen and the login screen");
+    p.link("How it looks", "Login Screen", |a| super::go(a, "greeter")).words("style clock picture");
     p.button("Lock the screen now", "Lock", |a| shell(a, &["lock", "lock"]));
+}
+pub fn greeter(p: &mut Page) {
+    use crate::{login, styles::STYLES};
+    p.group("Style");
+    let now = p.a.store.str("login", "style", "theme").to_string();
+    p.switch_by("Like the desktop", now == "theme", |a, on| {
+        let id = if on { "theme" } else { a.theme.style };
+        a.set("login", "style", id.into());
+    }).words("follow style os").note("Changes along with the style in Appearance");
+    let shown = if now == "theme" { p.a.theme.style.to_string() } else { now };
+    p.tiles("Style of the login screen", STYLES.iter().map(|s| s.name.to_string()).collect(), STYLES.iter().position(|s| s.id == shown), (104., 66.), |_, ui, b, i| login::sketch(ui, b, STYLES[i].id), |a, i| a.set("login", "style", STYLES[i].id.into())).words("greeter macos android windows gnome omarchy");
+    p.foot("For the login screen and the lock screen alike.");
+    p.group("Background");
+    p.choice("Picture", "login.back", "wallpaper", &[("wallpaper", "Wallpaper"), ("file", "Another one"), ("color", "Plain colour")]).words("background wallpaper color");
+    let back = p.a.store.str("login", "back", "wallpaper").to_string();
+    if back == "file" {
+        let file = p.a.store.str("login", "file", "").to_string();
+        p.field("File", &file, "/home/…/picture.jpg", |a, t| {
+            let t = t.trim().replacen('~', &crate::sys::home(), 1);
+            if t.is_empty() || std::path::Path::new(&t).is_file() {
+                a.set("login", "file", t.into());
+            } else {
+                crate::osd::toast(a, "There is no such file", &t, true);
+            }
+        }).reset("login.file");
+    }
+    p.slide("Blur", "login.blur", 3., (0., 12., 1.), "").off(back == "color").words("soft");
+    p.slide("Darker", "login.dim", 20., (0., 70., 5.), "%").off(back == "color").words("dim dark brightness");
+    p.group("Content");
+    p.choice("Clock", "login.clock", "theme", &[("theme", "Style"), ("large", "Large"), ("stacked", "Two lines"), ("small", "Small"), ("none", "None")]).words("time date");
+    p.choice("Your picture", "login.picture", "theme", &[("theme", "Style"), ("large", "Large"), ("small", "Small"), ("none", "None")]).words("avatar face");
+    p.choice("Power buttons", "login.power", "theme", &[("theme", "Style"), ("below", "Below"), ("corner", "In the corner")]).words("shut down restart sleep");
+    p.button("Have a look", "Lock", |a| shell(a, &["lock", "lock"])).note("Locks the screen; it needs your password again").words("preview try");
+    if !std::path::Path::new("/var/cache/macshell-greeter").is_dir() {
+        p.foot("macshell is not the login screen of this computer. sudo greeter/install.sh in its source folder makes it that.");
+    }
 }
 
 // ---- niri's config

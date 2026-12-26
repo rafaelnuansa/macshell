@@ -25,6 +25,9 @@ struct Look {
     symbolic: bool,
     menu: Option<String>,
     menu_only: bool,
+    /// What the app calls itself, for the settings: an id that stays, and a name
+    key: String,
+    name: String,
 }
 struct Item {
     id: Id,
@@ -37,6 +40,8 @@ struct Item {
 #[derive(Default)]
 pub struct State {
     items: Vec<Item>,
+    /// Those in the drawer show
+    drawer: bool,
     /// The open menu: its item, all its entries, and the submenus opened so far
     open: Option<Id>,
     tree: Node,
@@ -252,6 +257,10 @@ fn ask(c: &Connection, id: &Id, px: u32) -> Option<Look> {
         names.insert(0, ("AttentionIconName", "AttentionIconPixmap"));
     }
     let mut l = Look { passive: status == "Passive", menu_only: p.get("ItemIsMenu").and_then(|v| bool::try_from(v).ok()) == Some(true), ..Look::default() };
+    (l.key, l.name) = (text(&p, "Id"), text(&p, "Title"));
+    if l.name.is_empty() {
+        l.name = l.key.clone();
+    }
     l.menu = p.get("Menu").and_then(|v| match &**v {
         Value::ObjectPath(o) => Some(o.to_string()),
         Value::Str(s) => Some(s.to_string()),
@@ -326,18 +335,57 @@ fn method(a: &App, id: &Id, name: &'static str, x: i32, failed: fn(&mut App, Id)
 
 // ---- the bar
 const SIZE: f32 = 17.;
-const SLOT: f32 = 26.;
 /// Draws itself in the bar, ending at `right`; returns where it starts.
+/// Id, name and place ("bar", "drawer" or "hidden") of every app that has an icon
+pub fn apps(a: &App) -> Vec<(String, String, &'static str)> {
+    let mut l: Vec<_> = a.s.tray.items.iter().filter_map(|i| i.look.as_ref()).filter(|l| !l.key.is_empty()).map(|l| (l.key.clone(), l.name.clone(), place(a, l))).collect();
+    l.sort_by_key(|x| x.1.to_lowercase());
+    l.dedup_by(|x, y| x.0 == y.0);
+    l
+}
+fn place(a: &App, l: &Look) -> &'static str {
+    match a.store.get("tray", "apps")[&l.key].as_str() {
+        Some("bar") => "bar",
+        Some("drawer") => "drawer",
+        Some("hidden") => "hidden",
+        _ => if a.store.bool("tray", "fold", false) { "drawer" } else { "bar" },
+    }
+}
+pub fn put(a: &mut App, key: &str, to: &str) {
+    let mut m = a.store.get("tray", "apps").as_object().cloned().unwrap_or_default();
+    m.insert(key.into(), to.into());
+    a.set("tray", "apps", m.into());
+    a.redraw("bar");
+}
 pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     let open = menu::is_open(a, "tray");
-    let items: Vec<&Item> = a.s.tray.items.iter().filter(|i| i.look.as_ref().is_some_and(|l| !l.passive)).collect();
+    let (slot, size) = (bar::icon_size(a).max(a.store.num("tray", "size", 17.) as f32) + a.store.num("tray", "gap", 9.) as f32, a.store.num("tray", "size", bar::icon_size(a) as f64) as f32);
+    let mono = a.store.bool("tray", "mono", false);
+    let seen = |want: &str| a.s.tray.items.iter().filter(|i| i.look.as_ref().is_some_and(|l| (!l.passive || a.store.bool("tray", "passive", false)) && place(a, l) == want)).collect::<Vec<&Item>>();
+    let (shown, inside) = (seen("bar"), seen("drawer"));
+    let out = a.s.tray.drawer;
+    // The arrow, then what is in the drawer, then the others
+    let arrow = !inside.is_empty();
+    let items: Vec<&Item> = if out { inside } else { vec![] }.into_iter().chain(shown).collect();
     // At the side they stand under one another, from `right` as the top.
     let side = bar::side().is_some();
-    let count = items.len();
-    let left = if side { right } else { right - SLOT * count as f32 };
+    let count = items.len() + arrow as usize;
+    let left = if side { right } else { right - slot * count as f32 };
+    let width = ui.w;
+    let at = |n: usize| if side { r(0., right + slot * n as f32, width, slot) } else { r(left + slot * n as f32, 0., slot, bar::height()) };
+    if arrow {
+        let cell = at(0);
+        // Windows and Plasma have an arrow that points up, Omarchy one to the side.
+        let glyph = match (side, ui.th.kit == Kit::Fluent, out) { (true, _, false) | (_, true, true) => "expand_more", (true, ..) | (_, true, false) => "expand_less", (_, _, true) => "chevron_right", _ => "chevron_left" };
+        bar::button_in(ui, cell, false, |a, _| {
+            a.s.tray.drawer = !a.s.tray.drawer;
+            a.redraw("bar");
+        });
+        ui.glyph(cell, glyph, 17., ui.th.ink.a(0.8));
+    }
     for (n, i) in items.into_iter().enumerate() {
         let l = i.look.as_ref().unwrap();
-        let cell = if side { r(0., right + SLOT * n as f32, ui.w, SLOT) } else { r(left + SLOT * n as f32, 0., SLOT, bar::height()) };
+        let cell = at(n + arrow as usize);
         let x = cell.x;
         let active = open && a.s.tray.open.as_ref() == Some(&i.id);
         let (id, id2, out, only) = (i.id.clone(), i.id.clone(), ui.out.clone(), l.menu_only);
@@ -367,13 +415,25 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
             let d = (-dy / 48. * 120.) as i32;
             call(a, &id2, move |c, i| c.call_method(Some(i.owner.as_str()), i.path.as_str(), Some(ITEM), "Scroll", &(d, "vertical")), |_, _| {});
         });
-        let b = cell.mid(bar::icon_size(a), bar::icon_size(a));
+        let b = cell.mid(size, size);
         let ink = ui.th.ink;
         if let (true, Some(p)) = (l.symbolic, &l.pixels) {
             let mut p = p.clone();
             p.data_mut().chunks_exact_mut(4).for_each(|c| {
                 let k = |v: f32| (v * c[3] as f32).round() as u8;
                 (c[0], c[1], c[2]) = (k(ink.2), k(ink.1), k(ink.0));
+            });
+            ui.c.image_fit(&p, b, 0., 1.);
+        } else if let Some(p) = mono.then(|| match &l.pixels {
+            Some(p) => Some(p.clone()),
+            None => ui.g.icons.get(&l.icon, (size * ui.c.s).round() as u32, ui.th.light).map(|i| (*i).clone()),
+        }).flatten() {
+            // Only light and dark stay, in the colour of the text.
+            let mut p = p;
+            p.data_mut().chunks_exact_mut(4).for_each(|c| {
+                let grey = (c[0] as f32 * 0.11 + c[1] as f32 * 0.59 + c[2] as f32 * 0.3) / (c[3] as f32).max(1.);
+                let v = c[3] as f32 * (0.45 + 0.55 * grey);
+                (c[0], c[1], c[2], c[3]) = ((v * ink.2) as u8, (v * ink.1) as u8, (v * ink.0) as u8, v as u8);
             });
             ui.c.image_fit(&p, b, 0., 1.);
         } else if !ui.icon(b, &l.icon, 1.) {
@@ -383,7 +443,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
             }
         }
     }
-    if side { SLOT * count as f32 } else { left }
+    if side { slot * count as f32 } else { left }
 }
 
 // ---- menus

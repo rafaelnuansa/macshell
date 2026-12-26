@@ -5,7 +5,9 @@ use smithay_client_toolkit::reexports::calloop::RegistrationToken;
 use std::time::{Duration, Instant};
 
 /// Id, name, glyph, what it does
-pub const ALL: [(&str, &str, &str, &str); 20] = [
+pub const ALL: [(&str, &str, &str, &str); 22] = [
+    ("user", "User Name", "badge", "Who is signed in; click to lock, log out or change your picture"),
+    ("cat", "Bongo Cat", "pets", "Drums along while you type"),
     ("media", "Now Playing", "music_note", "Title of the music; click for cover, controls and lyrics, right click to pause, scroll for the next"),
     ("title", "Window Title", "title", "The active window, in the style you choose; click to centre it"),
     ("weather", "Weather", "partly_cloudy_day", "Temperature outside"),
@@ -51,6 +53,7 @@ pub fn update(a: &mut App) {
         a.s.extras.until = None;
         run(&["notify-send", "-a", "Timer", "-i", "alarm-symbolic", "Time is up"]);
     }
+    crate::cat::update(a);
     if is_on(a, "weather") {
         weather::shown(a);
     }
@@ -185,10 +188,39 @@ fn title(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     }
     x
 }
+/// `user.name` is what it says, `user.picture` whether the picture shows.
+fn user(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
+    thread_local!(static FULL: String = crate::settings::user_name());
+    let full = FULL.with(String::clone);
+    let login = || std::env::var("USER").unwrap_or_default();
+    let text = match a.store.str("user", "name", "full") {
+        "first" => full.split(' ').next().unwrap_or("").to_string(),
+        "login" => login(),
+        "host" => format!("{}@{}", login(), std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim()),
+        "none" => String::new(),
+        _ => full.clone(),
+    };
+    let face = a.store.bool("user", "picture", true) || text.is_empty();
+    let f = if a.store.bool("user", "bold", false) { font(13.).bold() } else { font(13.).medium() };
+    let z = (bar::height() - 12.).min(20.);
+    let tw = if text.is_empty() { 0. } else { ui.width(&text, f).min(a.store.num("extras", "width", 200.) as f32) };
+    let iw = if face { z } else { 0. };
+    let w = 14. + iw + tw + if tw > 0. && iw > 0. { 6. } else { 0. };
+    let (x, out) = (right - w, ui.out.clone());
+    bar::button(ui, x, w, menu::is_open(a, "sys:user"), move |a, n| act(a, "user", n, &out, x));
+    if face {
+        crate::settings::draw_avatar(a, ui, r(x + 7., (bar::height() - z) / 2., z, z), &full);
+    }
+    ui.text(r(right - 7. - tw, 0., tw + 1., bar::height()), &text, f, Al::Left);
+    x
+}
 /// One of them in the bar, ending at `right`; returns where it starts.
 pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32, id: &str) -> f32 {
-    if id == "title" {
-        return title(a, ui, right);
+    match id {
+        "title" => return title(a, ui, right),
+        "user" => return user(a, ui, right),
+        "cat" => return crate::cat::bar_item(a, ui, right),
+        _ => {}
     }
     let Some((icon, text, on)) = look(a, id).filter(|l| !l.0.is_empty() || !l.1.is_empty()) else { return right };
     let Some(id) = ALL.iter().find(|e| e.0 == id).map(|e| e.0) else { return right };
@@ -277,6 +309,14 @@ fn act(a: &mut App, id: &'static str, n: u8, out: &str, x: f32) {
         ("clipboard", _) => shell(a, &["spotlight", "toggleMode", "clipboard"]),
         ("screenshot", _) => shell(a, &["screenshot", "toolbar"]),
         ("notes", _) => shell(a, &["notes", "toggle"]),
+        ("user", _) => {
+            let v = vec![
+                menu::Item { size: 14., ..menu::info(crate::settings::user_name()) }, line(),
+                item("Lock Screen", |a| shell(a, &["lock", "lock"])).icon("lock"), item("Log Out…", |a| crate::dialogs::show(a, "logout")).icon("logout"), line(),
+                item("Picture…", |a| shell(a, &["settings", "open", "about"])).icon("image"), item("Login Screen…", |a| shell(a, &["settings", "open", "greeter"])).icon("login"), item("Settings…", |a| shell(a, &["settings", "open"])).icon("settings"),
+            ];
+            menu::open(a, &owner, out, At::Below(x), v);
+        }
         ("power", _) => {
             let ask = |l: &str, w: &'static str| item(l, move |a| crate::dialogs::show(a, w));
             let v = vec![item("Lock Screen", |a| shell(a, &["lock", "lock"])), item("Sleep", |a| sys::power(a, "suspend")), line(), ask("Restart…", "restart"), ask("Shut Down…", "shutdown"), line(), ask("Log Out…", "logout")];

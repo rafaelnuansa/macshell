@@ -6,6 +6,9 @@ use smithay_client_toolkit::{reexports::calloop::RegistrationToken, shell::wlr_l
 pub const HEIGHT: f32 = 34.;
 thread_local! {
     static NOW: std::cell::Cell<f32> = const { std::cell::Cell::new(HEIGHT) };
+    /// Below the bar, for the round corners it gives the screen
+    static EXTRA: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
+    static HOVER: std::cell::Cell<Hover> = const { std::cell::Cell::new(Hover::Rounded) };
     /// Which edge of the screen, and the free space around it
     static AT: std::cell::Cell<(Edge, f32)> = const { std::cell::Cell::new((Edge::Top, 0.)) };
     /// How wide it is at the side
@@ -20,6 +23,19 @@ pub enum Edge {
     Bottom,
     Left,
     Right,
+}
+/// What an item under the pointer, or whose menu is open, looks like
+#[derive(Clone, Copy, PartialEq)]
+enum Hover {
+    Rounded,
+    Capsule,
+    Square,
+    /// Nearly as high as the bar, as in Windows 11
+    Slab,
+    Full,
+    /// A line at the inner edge, as in Plasma
+    Line,
+    None,
 }
 /// How high the bar is, or one item of a bar at the side: `bar.height` in the settings
 pub fn height() -> f32 {
@@ -54,8 +70,10 @@ pub fn hang(x: f32, gap: f32, pad: f32) -> (Anchor, (i32, i32, i32, i32)) {
     }
     if edge == Edge::Bottom { (Anchor::BOTTOM | Anchor::LEFT, (0, 0, y, x)) } else { (Anchor::TOP | Anchor::LEFT, (y, 0, 0, x)) }
 }
+/// How large the round corners below a bar are that has them
+const CORNER: f32 = 16.;
 fn floats(a: &App) -> bool {
-    a.store.str("bar", "style", "full") != "full"
+    !matches!(a.store.str("bar", "style", "full"), "full" | "notch" | "hug")
 }
 /// How large the app icons in it are
 pub fn icon_size(a: &App) -> f32 {
@@ -105,7 +123,22 @@ pub fn changed(a: &mut App) {
     let h = if matches!(edge, Edge::Left | Edge::Right) { 30. } else { a.store.num("bar", "height", HEIGHT as f64).clamp(26., 48.) as f32 };
     let thick = a.store.num("bar", "width", 48.).clamp(40., 64.) as f32;
     let old = AT.replace(at);
-    let moved = (h != NOW.replace(h)) | (thick != THICK.replace(thick)) | (at != old);
+    let extra = if edge == Edge::Top && a.store.str("bar", "style", "full") == "hug" { CORNER } else { 0. };
+    HOVER.set(match (a.store.str("bar", "hover", "theme"), a.theme.style) {
+        ("rounded", _) => Hover::Rounded,
+        ("capsule", _) => Hover::Capsule,
+        ("square", _) => Hover::Square,
+        ("line", _) => Hover::Line,
+        ("full", _) => Hover::Full,
+        ("none", _) => Hover::None,
+        (_, "ipados" | "material" | "android17" | "chromeos" | "gnome" | "ubuntu") => Hover::Capsule,
+        (_, "fluent") => Hover::Slab,
+        (_, "windows10") => Hover::Full,
+        (_, "plasma") => Hover::Line,
+        (_, "omarchy") => Hover::None,
+        _ => Hover::Rounded,
+    });
+    let moved = (extra != EXTRA.replace(extra)) | (h != NOW.replace(h)) | (thick != THICK.replace(thick)) | (at != old);
     let bars: Vec<u32> = a.wins.iter().filter(|w| w.spec.name == "bar").map(|w| w.id).collect();
     if at.0 != old.0 && !bars.is_empty() {
         // The bar first, so it is the one at the edge when the Dock is there too
@@ -135,7 +168,7 @@ fn spec(out: &str) -> Spec {
         Edge::Left => (Anchor::LEFT | along, (0, 0, 0, m)),
         Edge::Right => (Anchor::RIGHT | along, (0, m, 0, 0)),
     };
-    let (size, zone) = if side().is_some() { ((THICK.get() as u32, 0), THICK.get()) } else { ((0, height() as u32), height()) };
+    let (size, zone) = if side().is_some() { ((THICK.get() as u32, 0), THICK.get()) } else { ((0, (height() + EXTRA.get()) as u32), height()) };
     Spec { layer: Layer::Top, anchor, size, zone: zone as i32, margin, ..Spec::layer("bar", out, view) }
 }
 fn tick(a: &mut App) {
@@ -201,8 +234,21 @@ pub fn button_in(ui: &mut Ui, target: R, active: bool, f: impl Fn(&mut App, u8) 
     let over = ui.press(target, f);
     let (hot, on) = (ui.anim(b, over, 140), ui.anim(r(b.x, b.y - 1., b.w, 1.), active, 140));
     let c = ui.th.ink.a((0.1 * hot).max(0.22 * on));
-    let round = match ui.th.kit { Kit::Material => 13., Kit::Omarchy => 0., _ => 6. };
-    ui.c.rect(b, round, c);
+    let h = target.h;
+    match HOVER.get() {
+        Hover::Rounded => ui.c.rect(b, 6., c),
+        Hover::Capsule => ui.c.rect(b, 13., c),
+        Hover::Square => ui.c.rect(b, 0., c),
+        Hover::Slab => ui.c.rect(target.mid(target.w, (h - 6.).max(24.)), 8., c),
+        Hover::Full => ui.c.rect(target, 0., c),
+        Hover::Line => {
+            ui.c.rect(target, 0., ui.th.ink.a(0.08 * hot.max(on)));
+            let k = hot.max(on);
+            ui.c.rect(r(target.x + target.w / 2. * (1. - k), if at_bottom() { target.y } else { target.bottom() - 2. }, target.w * k, 2.), 0., ui.th.primary);
+        }
+        // Omarchy marks nothing under the pointer; what is open still shows.
+        Hover::None => ui.c.rect(r(b.x + 4., target.bottom() - 2., b.w - 8., 2.), 0., ui.th.ink.a(0.7 * on)),
+    }
     over
 }
 /// While a menu of the bar is open, moving onto another title opens that one.
@@ -236,6 +282,9 @@ fn view(a: &mut App, ui: &mut Ui) {
         (ui.th.primary, ui.th.on) = (ui.th.ink, bg);
     }
     let bg = bg.a(opacity);
+    if a.store.str("look", "icons", "theme") == "theme" && matches!(th.style, "ipados" | "material" | "android17" | "chromeos") {
+        ui.th.icons = Icons::Filled;
+    }
     ui.zoom = a.store.num("bar", "textSize", 100.) as f32 / 100.;
     let out = ui.out.clone();
     ui.scroll(ui.all(), move |a, dy| match a.store.str("bar", "scroll", "none") {
@@ -252,7 +301,8 @@ fn view(a: &mut App, ui: &mut Ui) {
     if self::side().is_some() {
         return upright(a, ui, bg, &style, gap);
     }
-    let side = if style == "full" { 8. } else { 8. + a.store.num("bar", "margin", 6.) as f32 };
+    let h = height();
+    let side = if !floats(a) { 8. } else { 8. + a.store.num("bar", "margin", 6.) as f32 };
 
     // How wide everything is, and from that where it goes
     let mut zones = vec![];
@@ -275,48 +325,92 @@ fn view(a: &mut App, ui: &mut Ui) {
     let [left, center, right] = [zones[0].1, zones[1].1, zones[2].1];
     // The middle makes way for the sides.
     let mid = ((ui.w - center) / 2.).min(ui.w - side - right - 20. - center).max(side + left + 20.);
-    let starts = [side, mid, ui.w - side - right];
+    let mut starts = [side, mid, ui.w - side - right];
+    if style == "compact" {
+        // Everything together in the middle
+        let all: f32 = zones.iter().map(|z| z.1).filter(|w| *w > 0.).map(|w| w + 18.).sum::<f32>() - 18.;
+        let mut x = ((ui.w - all) / 2.).max(side);
+        for (s, z) in starts.iter_mut().zip(&zones) {
+            *s = x;
+            x += if z.1 > 0. { z.1 + 18. } else { 0. };
+        }
+    }
 
     let corner = a.store.num("bar", "corner", 12.) as f32;
+    let edge_line = a.store.str("bar", "edge", "theme").to_string();
     let mut plates = vec![];
     match style.as_str() {
-        "floating" => plates.push(r(side - 8., 0., ui.w - 2. * (side - 8.), ui.h)),
-        "islands" => plates.extend(zones.iter().zip(starts).filter(|z| z.0.1 > 0.).map(|(z, x)| r(x - 6., 0., z.1 + 12., ui.h))),
+        "floating" => plates.push(r(side - 8., 0., ui.w - 2. * (side - 8.), h)),
+        "compact" => {
+            let end = zones.iter().zip(starts).filter(|z| z.0.1 > 0.).map(|(z, x)| x + z.1).fold(starts[0], f32::max);
+            plates.push(r(starts[0] - 8., 0., end - starts[0] + 16., h));
+        }
+        "islands" => plates.extend(zones.iter().zip(starts).filter(|z| z.0.1 > 0.).map(|(z, x)| r(x - 6., 0., z.1 + 12., h))),
         "pills" => for ((l, _), mut x) in zones.iter().zip(starts) {
             for (_, w) in l {
-                plates.push(r(x - 2., 0., w + 4., ui.h));
+                plates.push(r(x - 2., 0., w + 4., h));
                 x += w + gap;
             }
         },
+        "notch" => if center > 0. {
+            // It hangs from the edge of the screen, so only two corners are round.
+            let b = r(starts[1] - 14., 0., center + 28., h);
+            let over = if at_bottom() { 0. } else { -corner - 2. };
+            ui.set_clip(Some((b, 0.)));
+            ui.c.rect(r(b.x, over, b.w, h + corner + 2.), corner, Col::BLACK);
+            ui.set_clip(None);
+        },
         _ => {
-            ui.blur(ui.all(), 0.);
-            ui.c.rect(ui.all(), 0., bg);
-            if a.store.bool("bar", "line", false) {
-                ui.line(0., if at_bottom() { 0. } else { ui.h - 1. }, ui.w);
+            let b = r(0., 0., ui.w, h);
+            ui.blur(b, 0.);
+            ui.c.rect(b, 0., bg);
+            if a.store.bool("bar", "line", false) || edge_line == "accent" {
+                let c = if edge_line == "accent" { ui.th.primary } else { ui.th.ink.a(0.13) };
+                ui.c.rect(r(0., if at_bottom() { 0. } else { h - 1. }, ui.w, 1.), 0., c);
+            }
+            if EXTRA.get() > 0. {
+                for right in [false, true] {
+                    let (x, d) = if right { (ui.w, -1.) } else { (0., 1.) };
+                    let mut p = tiny_skia::PathBuilder::new();
+                    p.move_to(x, h);
+                    p.line_to(x, h + CORNER);
+                    p.quad_to(x, h, x + d * CORNER, h);
+                    p.close();
+                    ui.c.path(&p.finish().unwrap(), bg);
+                }
+                ui.input_only(vec![b]);
             }
         }
     }
+    let (line, color) = match edge_line.as_str() { "none" => (0., Col::CLEAR), "thin" => (1., ui.th.ink.a(0.25)), "accent" => (1.5, ui.th.primary), _ => (th.line, th.edge) };
     for p in &plates {
         if bg.3 > 0. {
             ui.blur(*p, corner);
             ui.c.rect(*p, corner, bg);
-            ui.c.border(*p, corner, th.line, th.edge);
+        }
+        if bg.3 > 0. || edge_line != "theme" {
+            ui.c.border(*p, corner, line, color);
         }
     }
-    if style != "full" {
+    if floats(a) {
         ui.input_only(plates);
     }
-    for ((l, _), mut x) in zones.into_iter().zip(starts) {
+    for (n, ((l, _), mut x)) in zones.into_iter().zip(starts).enumerate() {
+        let old = ui.th;
+        if style == "notch" && n == 1 {
+            (ui.th.ink, ui.th.light) = (Col::WHITE, false);
+        }
         for (id, w) in l {
             one(a, ui, x + w, &id);
             x += w + gap;
         }
+        ui.th = old;
     }
 }
 /// The bar at the left or right: the left items at the top, the right ones at the bottom.
 fn upright(a: &mut App, ui: &mut Ui, bg: Col, style: &str, gap: f32) {
     let corner = a.store.num("bar", "corner", 12.) as f32;
-    if style == "full" {
+    if matches!(style, "full" | "hug" | "notch") {
         ui.blur(ui.all(), 0.);
         ui.c.rect(ui.all(), 0., bg);
     } else {
@@ -458,10 +552,16 @@ fn logo_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     a.s.bar.logo.insert(out.clone(), x);
     let on = menu::is_open(a, "logo");
     let o = out.clone();
-    button(ui, x, 30., on, move |a, n| match (n, menu::is_open(a, "logo")) {
-        (3, _) => crate::ipc::shell(a, &["spotlight", "toggle"]),
-        (_, true) => a.close_popup(),
-        _ => menus::open_logo(a, &o),
+    button(ui, x, 30., on, move |a, n| {
+        // A start button opens the apps, an apple its menu; the right button does the other.
+        let apps = match a.store.str("bar", "launch", "theme") { "apps" => true, "menu" => false, _ => matches!(a.theme.style, "fluent" | "windows10" | "plasma" | "chromeos" | "android17" | "elementary") };
+        if menu::is_open(a, "logo") {
+            a.close_popup();
+        } else if apps == (n == 1) {
+            crate::ipc::shell(a, &["spotlight", "toggleMode", "apps"]);
+        } else {
+            menus::open_logo(a, &o);
+        }
     });
     slide(ui, x, 30., move |a| if !menu::is_open(a, "logo") { menus::open_logo(a, &out) });
     let px = (20. * ui.c.s) as u32;

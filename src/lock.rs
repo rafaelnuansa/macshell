@@ -1,6 +1,6 @@
 //! The lock screen. The compositor keeps everything covered until we say otherwise, also when
 //! this process dies; a marker file makes the next one show the form again.
-use crate::{app::App, ipc::Answer, login::{self, Secret}, ui::*, gfx::*, wallpaper};
+use crate::{app::App, ipc::Answer, login::{self, Secret}, ui::*, gfx::*};
 use smithay_client_toolkit::{
     dispatch2::Dispatch2,
     reexports::client::{Connection, Proxy, QueueHandle},
@@ -183,11 +183,11 @@ fn key(a: &mut App, _: u32, k: &Key) {
     }
 }
 fn view(a: &mut App, ui: &mut Ui) {
-    let picture = wallpaper::path(a);
+    let picture = login::background(a);
     login::scene(a, ui, &picture);
-    let y = login::top(ui);
-    login::avatar(ui, r((ui.w / 2. - 29.).round(), y, 58., 58.), &a.s.lock.name, &a.s.lock.face, 1.);
-    ui.text(r(0., y + 67., ui.w, 18.), &a.s.lock.name, font(14.).semi().color(Col::WHITE), Al::Center);
+    let (y, d) = login::top(a, ui);
+    login::avatar(ui, r((ui.w / 2. - d / 2.).round(), y, d, d), &a.s.lock.name, &a.s.lock.face, 1.);
+    ui.text(r(0., y + d + 8., ui.w, 20.), &a.s.lock.name, font(if d > 70. { 18. } else { 14. }).semi().color(Col::WHITE), Al::Center);
     login::form(a, ui, submit);
 }
 

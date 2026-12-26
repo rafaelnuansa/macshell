@@ -1,5 +1,5 @@
 //! The colour themes, dark and light. Shapes come from the style, in `styles`.
-use crate::{gfx::*, store::Store, ui::{ACCENTS, Kit, Theme}};
+use crate::{gfx::*, store::Store, ui::{ACCENTS, Icons, Kit, Theme}};
 
 /// Window, raised surface, text, accent
 type Colors = (u32, u32, u32, u32);
@@ -97,6 +97,8 @@ pub fn theme(s: &Store, light: bool) -> Theme {
         light,
         calm: s.bool("look", "reduceMotion", false),
         bold: st.id == "android17",
+        style: st.id,
+        icons: match s.str("look", "icons", "theme") { "outline" => Icons::Outline, "filled" => Icons::Filled, "nerd" => Icons::Nerd, _ if st.kit == Kit::Omarchy => Icons::Nerd, _ => Icons::Outline },
         ink,
         primary,
         on: on(primary),

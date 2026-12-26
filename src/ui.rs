@@ -15,6 +15,9 @@ pub struct Theme {
     pub calm: bool, // reduce motion
     /// The large controls of Android
     pub bold: bool,
+    /// Id of the style
+    pub style: &'static str,
+    pub icons: Icons,
     pub ink: Col,
     pub primary: Col,
     /// Text on `primary`
@@ -35,6 +38,14 @@ pub struct Theme {
     pub bar: Col,
     /// Times every corner radius
     pub round: f32,
+}
+/// Which system icons
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Icons {
+    Outline,
+    Filled,
+    /// Nerd Font, as in Omarchy
+    Nerd,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kit {
@@ -235,16 +246,27 @@ impl Ui<'_> {
     }
     /// Material Symbols glyph
     pub fn glyph(&mut self, b: R, name: &str, size: f32, c: Col) {
-        self.c.glyph(&mut self.g.text, b, name, size, false, c);
+        self.any_glyph(b, name, size, self.th.icons == Icons::Filled, c);
     }
     pub fn glyph_filled(&mut self, b: R, name: &str, size: f32, c: Col) {
-        self.c.glyph(&mut self.g.text, b, name, size, true, c);
+        self.any_glyph(b, name, size, true, c);
+    }
+    fn any_glyph(&mut self, b: R, name: &str, size: f32, filled: bool, c: Col) {
+        match crate::nerd::of(name).filter(|_| self.th.icons == Icons::Nerd) {
+            Some(n) => self.nerd(b, n, size, c),
+            None => self.c.glyph(&mut self.g.text, b, name, size, filled, c),
+        }
+    }
+    pub fn nerd(&mut self, b: R, glyph: char, size: f32, c: Col) {
+        // Font Awesome's are drawn larger than the rest.
+        let size = if glyph < '\u{f1000}' && glyph >= '\u{f000}' && (glyph as u32) < 0xf500 { size * 0.8 } else { size };
+        self.c.symbol(&mut self.g.text, b, glyph.encode_utf8(&mut [0; 4]), size, 4, c);
     }
     /// An icon of the icon theme, a path, or "material:name". False when there is none.
     pub fn icon(&mut self, b: R, name: &str, opacity: f32) -> bool {
         if let Some(n) = name.strip_prefix("material:") {
             let c = self.th.ink.a(opacity);
-            self.c.glyph(&mut self.g.text, b, n, b.w, false, c);
+            self.glyph(b, n, b.w, c);
             return true;
         }
         let px = (b.w * self.c.s).round() as u32;

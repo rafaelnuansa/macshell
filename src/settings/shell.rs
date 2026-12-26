@@ -1,6 +1,6 @@
 //! Pages about parts of the shell: menu bar, dock, control center, notifications and so on
 use super::Page;
-use crate::{ai, app::App, bar, extras, dock, gfx::*, ipc::shell, plugins, stats};
+use crate::{ai, app::App, bar, extras, dock, gfx::*, ipc::shell, plugins, stats, ui::Ui};
 use serde_json::json;
 use std::rc::Rc;
 
@@ -8,11 +8,59 @@ use std::rc::Rc;
 fn item_of(all: &[[String; 4]], id: &str) -> (String, String) {
     all.iter().find(|x| x[0] == id).map_or((id.into(), "material:extension".into()), |x| (x[1].clone(), format!("material:{}", x[2])))
 }
+/// Name, style, margin, corner, opacity, colour, edge
+type Variation = (&'static str, &'static str, u32, u32, u32, &'static str, &'static str);
+const VARIATIONS: [Variation; 12] = [
+    ("Glass", "full", 6, 12, 43, "theme", "theme"), ("Clear", "full", 6, 12, 0, "theme", "theme"), ("Solid", "full", 6, 12, 100, "theme", "theme"), ("Black", "full", 6, 12, 100, "black", "theme"),
+    ("Accent", "full", 6, 12, 100, "accent", "theme"), ("Round corners", "hug", 6, 12, 100, "theme", "theme"), ("Floating", "floating", 6, 12, 70, "theme", "theme"), ("Compact", "compact", 6, 17, 85, "theme", "theme"),
+    ("Islands", "islands", 6, 17, 85, "theme", "theme"), ("Pills", "pills", 6, 17, 85, "theme", "theme"), ("Outline", "islands", 6, 10, 25, "theme", "accent"), ("Notch", "notch", 0, 12, 0, "theme", "theme"),
+];
+/// A small screen with that bar
+fn draw_variation(ui: &mut Ui, b: R, v: &Variation) {
+    let th = ui.th;
+    ui.c.gradient(b, 8., th.primary.mix(th.base, 0.45), th.primary.mix(th.base, 0.8));
+    let bg = match v.5 { "black" => Col::BLACK, "accent" => th.primary, _ => th.base }.a(v.4 as f32 / 100.);
+    let ink = match v.5 { "black" => Col::WHITE, "accent" => th.on, _ => th.ink };
+    let m = if matches!(v.1, "full" | "hug" | "notch") { 0. } else { 5. };
+    let (y, h, w) = (b.y + m, 11., b.w);
+    let edge = |ui: &mut Ui, b: R| {
+        ui.c.rect(b, 5.5, bg);
+        if v.6 == "accent" { ui.c.border(b, 5.5, 1.2, th.primary) }
+    };
+    let (l, c, e) = (r(b.x + m + 3., y, 24., h), r(b.cx() - 13., y, 26., h), r(b.right() - m - 33., y, 30., h));
+    match v.1 {
+        "floating" => edge(ui, r(b.x + m, y, w - 2. * m, h)),
+        "compact" => edge(ui, r(b.x + 14., y, w - 28., h)),
+        "islands" => [l, c, e].into_iter().for_each(|b| edge(ui, b)),
+        "pills" => for i in 0..6 { edge(ui, r(b.x + m + 1. + i as f32 * (w - 2. * m) / 6., y, 12., h)) },
+        "notch" => ui.c.rect(r(c.x - 6., b.y, c.w + 12., h + 1.), 4., Col::BLACK),
+        _ => ui.c.rect(r(b.x, b.y, w, h), 0., bg),
+    }
+    if v.1 == "hug" {
+        for x in [b.x, b.right() - 6.] {
+            ui.c.rect(r(x, b.y + h, 6., 3.), 0., bg);
+        }
+    }
+    let inset = if v.1 == "compact" { 14. } else { 0. };
+    for (x, w) in [(l.x + 5. + inset, 12.), (c.x + 6., 14.), (e.x + 10. - inset, 14.)] {
+        ui.c.rect(r(x, y + h / 2. - 1., w, 2.), 1., if v.1 == "notch" && w == 14. && x < e.x { Col::WHITE } else { ink });
+    }
+}
 pub fn bar(p: &mut Page) {
+    p.group("Variation");
+    let s = &p.a.store;
+    let now = VARIATIONS.iter().position(|v| s.str("bar", "style", "full") == v.1 && s.num("bar", "opacity", 43.) == v.4 as f64 && s.str("bar", "color", "theme") == v.5 && s.str("bar", "edge", "theme") == v.6);
+    p.tiles("Variation", VARIATIONS.iter().map(|v| v.0.to_string()).collect(), now, (104., 50.), |_, ui, b, i| draw_variation(ui, b, &VARIATIONS[i]), |a, i| {
+        let v = &VARIATIONS[i];
+        for (k, x) in [("style", json!(v.1)), ("margin", json!(v.2)), ("corner", json!(v.3)), ("opacity", json!(v.4)), ("color", json!(v.5))] {
+            a.store.put("bar", k, x);
+        }
+        a.set("bar", "edge", v.6.into());
+    }).words("style preset glass solid notch islands pills outline hug");
     p.group("Position and shape");
     p.choice("Position", "bar.position", "top", &[("top", "Top"), ("bottom", "Bottom"), ("left", "Left"), ("right", "Right")]).words("place screen edge side vertical");
-    p.choice("Style", "bar.style", "full", &[("full", "Full width"), ("floating", "Floating"), ("islands", "Islands"), ("pills", "Pills")]).words("shape rounded");
-    let full = p.a.store.str("bar", "style", "full") == "full";
+    p.choice("Style", "bar.style", "full", &[("full", "Full width"), ("floating", "Floating"), ("islands", "Islands"), ("pills", "Pills"), ("compact", "Compact"), ("notch", "Notch"), ("hug", "Round screen corners")]).words("shape rounded");
+    let full = matches!(p.a.store.str("bar", "style", "full"), "full" | "hug" | "notch");
     p.slide("Space around it", "bar.margin", 6., (0., 24., 1.), " px").off(full).words("margin gap");
     p.slide("Corners", "bar.corner", 12., (0., 24., 1.), " px").off(full).words("radius round");
     if bar::side().is_some() {
@@ -28,7 +76,10 @@ pub fn bar(p: &mut Page) {
     p.slide("Bar opacity", "bar.opacity", 43., (0., 100., 5.), "%").words("transparency");
     p.choice("Text colour", "bar.ink", "auto", &[("auto", "Automatic"), ("light", "Light"), ("dark", "Dark")]).words("ink icons");
 
+    p.choice("Edge", "bar.edge", "theme", &[("theme", "Style"), ("none", "None"), ("thin", "Thin"), ("accent", "Accent")]).words("border outline");
     p.switch("Line at the edge", "bar.line", false).off(!full).words("border separator");
+    p.choice("Under the pointer", "bar.hover", "theme", &[("theme", "Style"), ("rounded", "Rounded"), ("capsule", "Capsule"), ("square", "Square"), ("full", "Full height"), ("line", "Line"), ("none", "Nothing")]).words("hover highlight items plugins");
+    p.choice("System icons", "look.icons", "theme", &[("theme", "Style"), ("outline", "Outline"), ("filled", "Filled"), ("nerd", "Nerd Font")]).words("glyph omarchy symbols").note("Nerd Font is what Omarchy uses");
     p.group("Text and use");
     p.slide("Text size", "bar.textSize", 100., (85., 120., 5.), "%").words("font larger smaller");
     p.choice("Scrolling on the bar", "bar.scroll", "none", &[("none", "Nothing"), ("spaces", "Workspaces"), ("volume", "Volume"), ("brightness", "Brightness")]).words("mouse wheel").note("Where no item takes it");
@@ -80,7 +131,8 @@ fn screens(p: &mut Page, part: &'static str) {
 }
 /// Name, shape, fill, label, colour, icons on all
 type Preset = (&'static str, &'static str, &'static str, &'static str, &'static str, bool);
-const PRESETS: [Preset; 9] = [
+const PRESETS: [Preset; 13] = [
+    ("Omarchy", "block", "soft", "number", "text", false), ("GNOME", "thin", "solid", "none", "text", false), ("Line on top", "top", "soft", "number", "accent", false), ("Letters", "capsule", "outline", "letter", "accent", false),
     ("Capsule", "capsule", "soft", "none", "accent", false), ("Numbers", "capsule", "solid", "number", "accent", false), ("Blocks", "square", "solid", "number", "text", false),
     ("Underline", "line", "soft", "number", "accent", false), ("Rainbow", "capsule", "solid", "none", "rainbow", false), ("Rainbow numbers", "plain", "soft", "number", "rainbow", false),
     ("All apps", "square", "soft", "none", "accent", true), ("Roman", "plain", "soft", "roman", "accent", false), ("Outline", "capsule", "outline", "name", "accent", false),
@@ -98,9 +150,9 @@ pub fn spaces(p: &mut Page) {
         a.set("spaces", "all", x.5.into());
     }).note("The bar shows it at once").words("style variation");
     p.group("Look");
-    p.choice("Shape", "spaces.shape", "capsule", &[("capsule", "Capsule"), ("square", "Square"), ("line", "Underline"), ("block", "Block"), ("plain", "None")]);
-    p.choice("Fill", "spaces.fill", "soft", &[("soft", "Soft"), ("solid", "Solid"), ("outline", "Outline")]).off(matches!(now[0].as_str(), "line" | "plain" | "block"));
-    p.choice("Label", "spaces.label", "none", &[("none", "None"), ("number", "1 2 3"), ("roman", "I II III"), ("name", "Name")]).words("number text");
+    p.choice("Shape", "spaces.shape", "capsule", &[("capsule", "Capsule"), ("square", "Square"), ("line", "Underline"), ("block", "Block"), ("thin", "Thin pill"), ("top", "Line on top"), ("plain", "None")]);
+    p.choice("Fill", "spaces.fill", "soft", &[("soft", "Soft"), ("solid", "Solid"), ("outline", "Outline")]).off(matches!(now[0].as_str(), "line" | "plain" | "block" | "thin" | "top"));
+    p.choice("Label", "spaces.label", "none", &[("none", "None"), ("number", "1 2 3"), ("roman", "I II III"), ("letter", "A B C"), ("name", "Name"), ("both", "Number and name")]).words("number text");
     let kind = match now[3].as_str() { "accent" => 0, "text" => 1, "rainbow" => 2, _ => 3 };
     p.choice_by("Colour", ["Accent", "Text", "Rainbow", "Own"].map(String::from).to_vec(), Some(kind), |a, i| a.set("spaces", "color", ["accent", "text", "rainbow", "#ff9f0a"][i].into())).or("spaces.color", "accent".into()).words("color");
     if kind == 3 {
@@ -108,15 +160,42 @@ pub fn spaces(p: &mut Page) {
     }
     p.slide("Space between", "spaces.gap", 1., (0., 16., 1.), " px").words("gap");
     p.slide("Width of the active one", "spaces.wide", 28., (17., 80., 1.), " px");
+    p.slide("Height", "spaces.height", 24., (12., 36., 1.), " px").words("size mark");
+    p.slide("Size of the dots", "spaces.dot", 8., (4., 14., 1.), " px").words("circle");
+    p.switch("Plate behind all", "spaces.plate", false).words("background group");
     p.switch("Bouncy animation", "spaces.bounce", true).words("motion");
     p.group("Content");
     p.slide("App icons per workspace", "spaces.icons", 3., (0., 8., 1.), "").note("0 shows none");
     p.switch("Icons on all workspaces", "spaces.all", false).note("Not only on the active one");
+    p.slide("Other icons", "spaces.dim", 55., (20., 100., 5.), "%").words("opacity inactive transparency").note("How strong icons on other workspaces are");
     p.switch("Show empty workspaces", "spaces.empty", true).words("hide");
+    p.slide("Always show at least", "spaces.least", 0., (0., 10., 1.), "").words("persistent fixed number count").note("Places for workspaces that are not there yet; a click opens a new one");
     p.group("Use");
     p.switch("Scroll to change workspace", "spaces.wheel", true).words("mouse wheel");
     p.switch("Window list under the pointer", "spaces.card", true).words("hover popup titles");
-    p.foot("A right click on a workspace opens the overview.");
+    p.switch("Turn the scrolling around", "spaces.reverse", false).words("reverse invert direction wheel");
+    p.switch("From the last to the first", "spaces.wrap", false).words("wrap cycle scroll");
+    let does = [("overview", "Overview"), ("move", "Bring the window there"), ("none", "Nothing")];
+    p.choice("Right click", "spaces.right", "overview", &does).words("mouse button");
+    p.choice("Middle click", "spaces.middle", "none", &does).words("mouse button");
+}
+pub fn tray(p: &mut Page) {
+    p.group("");
+    p.switch("Fold them away", "tray.fold", false).words("drawer hidden arrow overflow collapse").note("Behind an arrow, as in Windows and Omarchy; those set to Bar below stay out");
+    p.slide("Icon size", "tray.size", p.a.store.num("bar", "iconSize", 17.) as f32, (12., 26., 1.), " px");
+    p.slide("Space between", "tray.gap", 9., (2., 24., 1.), " px").words("gap");
+    p.switch("In the colour of the text", "tray.mono", false).words("monochrome grey symbolic").note("One colour for the icons of all apps");
+    p.switch("Also show idle ones", "tray.passive", false).words("passive").note("Icons an app itself would hide for now");
+    let apps = crate::tray::apps(p.a);
+    p.group("Apps");
+    if apps.is_empty() {
+        p.text("No app has an icon now", "");
+    }
+    for (key, name, at) in apps {
+        let at = ["bar", "drawer", "hidden"].iter().position(|x| *x == at);
+        p.choice_by(name, ["Bar", "Folded", "Hidden"].map(String::from).to_vec(), at, move |a, i| crate::tray::put(a, &key, ["bar", "drawer", "hidden"][i]));
+    }
+    p.foot("Apps that run in the background. One that is hidden keeps running.");
 }
 /// Dots and a field for one colour
 pub fn color(p: &mut Page, label: &'static str, now: &str, f: impl Fn(&mut App, String) + Clone + 'static) {
@@ -245,6 +324,10 @@ pub fn dock(p: &mut Page) {
     p.group("Look");
     p.slide("Opacity", "dock.opacity", 45., (0., 100., 5.), "%").words("transparency background").note("0 shows only the icons");
     p.slide("Corners", "dock.corner", 20., (0., 36., 2.), " px").words("radius round");
+    p.choice("Icons", "dock.icons", "theme", &[("theme", "Style"), ("plain", "As they are"), ("circle", "Round")]).words("shape circle android");
+    p.choice("Under the pointer", "dock.hover", "theme", &[("theme", "Style"), ("plate", "Plate"), ("none", "Nothing")]).words("hover highlight");
+    let attached = matches!(p.a.theme.style, "fluent" | "windows10");
+    p.switch("At the very edge", "dock.attach", attached).words("attach taskbar screen gap floating");
     p.choice("Mark of open apps", "dock.mark", "dot", &[("dot", "Dot"), ("line", "Line"), ("none", "None")]).words("indicator running");
     p.group("");
     p.switch("Show running apps", "dock.running", true).note("Also those that are not kept in the Dock");
@@ -379,6 +462,8 @@ fn page_of(id: &str) -> Option<&'static str> {
     Some(match id {
         "stats" => "stats",
         "spaces" => "spaces",
+        "tray" => "tray",
+        "sys:user" => "about",
         "ai" => "ai",
         "battery" => "battery",
         "control" => "control",
@@ -399,8 +484,23 @@ fn options(p: &mut Page, id: &str) {
     let i = id.to_string();
     p.choice_by("Place", ["Left", "Middle", "Right"].map(String::from).to_vec(), zone, move |a, n| plugins::place(a, &i, Some(bar::ZONES[n]))).words("position").under();
     match id {
-        "logo" => drop(p.choice("Icon", "bar.logo", "logo", &[("logo", "Logo"), ("apps", "Grid"), ("menu", "Lines"), ("search", "Search"), ("power", "Power")]).under()),
+        "logo" => {
+            p.choice("A click opens", "bar.launch", "theme", &[("theme", "As in the style"), ("menu", "The menu"), ("apps", "All apps")]).under().note("The right button opens the other one");
+            p.choice("Icon", "bar.logo", "logo", &[("logo", "Logo"), ("apps", "Grid"), ("menu", "Lines"), ("search", "Search"), ("power", "Power")]).under();
+        }
         "menus" => drop(p.choice("Show", "bar.menus", "all", &[("all", "Name and menus"), ("name", "Name only"), ("none", "Nothing")]).under()),
+        "sys:user" => {
+            p.choice("Name", "user.name", "full", &[("full", "Full name"), ("first", "First name"), ("login", "User name"), ("host", "user@computer"), ("none", "Hidden")]).under();
+            p.switch("Picture", "user.picture", true).under();
+            p.switch("Bold", "user.bold", false).under();
+        }
+        "sys:cat" => {
+            p.choice("Fur", "cat.color", "white", &[("white", "White"), ("black", "Black"), ("orange", "Orange"), ("accent", "Accent"), ("text", "Text")]).words("color colour").under();
+            p.slide("Size", "cat.size", 28., (18., 44., 2.), " px").under().note("At most as high as the bar");
+            p.switch("Sleeps after a minute", "cat.sleep", true).under();
+            p.switch("Count the taps", "cat.count", false).under();
+            p.switch("Look the other way", "cat.flip", false).words("mirror").under().note("It hears that the built-in keyboard moves, never which key. Keyboards on USB it does not hear.");
+        }
         "sys:title" => {
             p.choice("Text", "extras.title", "title", &[("title", "Title"), ("app", "App"), ("both", "App – Title"), ("lines", "Two lines")]).under();
             p.choice("Style", "extras.titleLook", "plain", &[("plain", "Plain"), ("bold", "Bold"), ("capsule", "Capsule"), ("outline", "Outline"), ("underline", "Underline")]).under();

@@ -48,13 +48,14 @@ pub fn of(s: &Store) -> &'static Style {
 }
 
 /// What a style arranges. Each style keeps its own values of these while another one is on.
-const KEYS: [&str; 61] = [
+const KEYS: [&str; 73] = [
     "bar.left", "bar.center", "bar.items", "bar.style", "bar.position", "bar.height", "bar.color", "bar.opacity", "bar.ink", "bar.menus", "bar.logo", "bar.gap", "bar.line", "bar.corner", "bar.margin", "bar.iconSize", "bar.textSize",
     "spaces.shape", "spaces.fill", "spaces.label", "spaces.color", "spaces.all", "spaces.empty", "spaces.gap", "spaces.wide", "spaces.icons",
     "clock.format", "battery.style", "battery.percent", "battery.color", "battery.size", "stats.style", "stats.values", "stats.labels", "stats.show", "dock.show",
     "windows.gaps", "windows.ring", "windows.ringColor", "windows.radius", "windows.shadow", "windows.inactive",
     "look.font", "look.transparency", "look.corners", "look.edges", "look.buttons", "notifications.position", "osd.position", "spotlight.list", "spotlight.width", "spotlight.topPercent",
-    "dock.corner", "dock.opacity", "dock.mark",
+    "dock.corner", "dock.opacity", "dock.mark", "dock.magnify", "dock.icons", "dock.attach", "dock.hover",
+    "bar.edge", "bar.hover", "bar.launch", "look.icons", "tray.fold", "spaces.least", "spaces.height", "spaces.dot",
     "look.speed", "look.popup", "look.ease", "windows.opening", "windows.spring", "spaces.bounce",
 ];
 pub const MOTION: [&str; 6] = ["look.speed", "look.popup", "look.ease", "windows.opening", "windows.spring", "spaces.bounce"];
@@ -94,28 +95,33 @@ fn layout(id: &str) -> Value {
             "bar.style": "full", "bar.position": "top", "bar.height": 32, "bar.opacity": 30, "bar.color": "theme", "bar.ink": "auto", "bar.menus": "name",
             "bar.left": ["clock"], "bar.center": ["spaces"], "bar.items": ["tray", "ai", "bluetooth", "wifi", "battery", "control"],
             "spaces.shape": "capsule", "spaces.fill": "solid", "spaces.label": "none", "spaces.color": "accent", "spaces.icons": 0, "spaces.wide": 32, "clock.format": "%H:%M  %a %-d %b",
-            "dock.show": "covered", "dock.corner": 32, "dock.opacity": 60, "dock.mark": "line", "windows.radius": 26, "windows.gaps": 10, "notifications.position": "center",
+            "dock.show": "covered", "dock.corner": 32, "dock.mark": "line", "windows.radius": 26, "windows.gaps": 10, "notifications.position": "center",
+            "dock.magnify": false, "dock.opacity": 75,
         }),
         "chromeos" => json!({
             "bar.style": "full", "bar.position": "bottom", "bar.height": 46, "bar.opacity": 85, "bar.color": "theme", "bar.ink": "auto", "bar.logo": "apps", "bar.iconSize": 22,
             "bar.left": ["logo"], "bar.center": ["spaces"], "bar.items": ["tray", "ai", "wifi", "bluetooth", "battery", "control", "clock"],
             "spaces.shape": "capsule", "spaces.fill": "soft", "spaces.label": "none", "spaces.all": true, "spaces.icons": 6, "clock.format": "%H:%M", "dock.show": "hidden", "windows.radius": 14, "osd.position": "bottom",
+            "dock.magnify": false,
         }),
         "windows10" => json!({
             "bar.style": "full", "bar.position": "bottom", "bar.height": 40, "bar.opacity": 90, "bar.color": "black", "bar.ink": "light", "bar.logo": "apps", "bar.iconSize": 22,
             "bar.left": ["logo", "sys:search", "spaces"], "bar.center": [], "bar.items": ["tray", "ai", "bluetooth", "wifi", "battery", "clock", "control"],
-            "spaces.shape": "line", "spaces.fill": "soft", "spaces.label": "none", "spaces.all": true, "spaces.icons": 6, "dock.show": "hidden", "windows.radius": 0, "windows.gaps": 6, "osd.position": "bottom",
+            "spaces.shape": "line", "spaces.fill": "soft", "spaces.label": "none", "spaces.all": true, "spaces.icons": 6, "dock.show": "hidden", "dock.mark": "line", "dock.corner": 0, "dock.opacity": 90, "windows.radius": 0, "windows.gaps": 6, "osd.position": "bottom",
+            "tray.fold": true, "dock.magnify": false,
         }),
         "plasma" => json!({
             "bar.style": "floating", "bar.position": "bottom", "bar.height": 44, "bar.margin": 8, "bar.corner": 8, "bar.opacity": 85, "bar.color": "theme", "bar.ink": "auto", "bar.logo": "apps", "bar.iconSize": 22,
             "bar.left": ["logo", "spaces"], "bar.center": [], "bar.items": ["tray", "ai", "bluetooth", "wifi", "battery", "control", "clock"],
-            "spaces.shape": "square", "spaces.fill": "outline", "spaces.label": "none", "spaces.all": true, "spaces.icons": 6, "dock.show": "hidden", "windows.radius": 6, "osd.position": "bottom",
+            "spaces.shape": "square", "spaces.fill": "outline", "spaces.label": "none", "spaces.all": true, "spaces.icons": 6, "dock.show": "hidden", "dock.mark": "line", "dock.corner": 14, "dock.opacity": 90, "windows.radius": 6, "osd.position": "bottom",
+            "dock.magnify": false,
         }),
         "ubuntu" => json!({
             "bar.style": "full", "bar.position": "top", "bar.height": 30, "bar.opacity": 100, "bar.color": "black", "bar.ink": "light",
             "bar.left": ["spaces"], "bar.center": ["clock"], "bar.items": ["tray", "ai", "wifi", "bluetooth", "battery", "control"],
             "spaces.shape": "capsule", "spaces.fill": "solid", "spaces.label": "none", "spaces.color": "text", "spaces.all": false, "spaces.icons": 0,
             "dock.show": "always", "dock.corner": 16, "dock.opacity": 80, "dock.mark": "dot", "windows.radius": 12, "osd.position": "bottom", "notifications.position": "center",
+            "dock.magnify": false,
         }),
         "elementary" => json!({
             "bar.style": "full", "bar.position": "top", "bar.height": 30, "bar.opacity": 15, "bar.color": "theme", "bar.ink": "auto", "bar.logo": "apps",
@@ -126,17 +132,20 @@ fn layout(id: &str) -> Value {
         "material" => json!({
             "bar.style": "islands", "bar.position": "top", "bar.height": 34, "bar.corner": 17, "bar.margin": 6, "bar.opacity": 100, "bar.color": "theme", "bar.ink": "auto", "bar.menus": "name",
             "spaces.shape": "capsule", "spaces.fill": "solid", "spaces.label": "none", "spaces.color": "accent", "windows.radius": 20,
+            "dock.corner": 28, "dock.mark": "line", "dock.magnify": false, "dock.opacity": 85,
         }),
         "fluent" => json!({
             "bar.style": "full", "bar.position": "bottom", "bar.height": 44, "bar.opacity": 85, "bar.color": "theme", "bar.ink": "auto", "bar.logo": "apps", "bar.iconSize": 22,
             "bar.left": ["sys:weather"], "bar.center": ["logo", "sys:search", "spaces"], "bar.items": ["tray", "ai", "wifi", "bluetooth", "battery", "control", "clock"],
-            "spaces.shape": "square", "spaces.fill": "soft", "spaces.label": "none", "spaces.all": true, "spaces.icons": 6, "dock.show": "hidden", "windows.radius": 8, "osd.position": "bottom",
+            "spaces.shape": "square", "spaces.fill": "soft", "spaces.label": "none", "spaces.all": true, "spaces.icons": 6, "dock.show": "hidden", "dock.mark": "line", "dock.corner": 14, "dock.opacity": 85, "windows.radius": 8, "osd.position": "bottom",
+            "tray.fold": true, "dock.magnify": false,
         }),
         "gnome" => json!({
             "bar.style": "full", "bar.position": "top", "bar.height": 32, "bar.opacity": 100, "bar.color": "black", "bar.ink": "light",
             "bar.left": ["spaces"], "bar.center": ["clock"], "bar.items": ["stats", "ai", "tray", "wifi", "bluetooth", "battery", "control"],
-            "spaces.shape": "capsule", "spaces.fill": "solid", "spaces.label": "none", "spaces.color": "text", "spaces.all": false, "spaces.icons": 0, "spaces.wide": 34,
+            "spaces.fill": "solid", "spaces.label": "none", "spaces.color": "text", "spaces.all": false, "spaces.icons": 0, "spaces.wide": 34,
             "windows.radius": 12, "osd.position": "bottom", "notifications.position": "center",
+            "dock.corner": 24, "dock.magnify": false, "dock.opacity": 85, "spaces.shape": "thin",
         }),
         // Waybar, Hyprland and Walker as Omarchy sets them up
         "omarchy" => json!({
@@ -148,6 +157,7 @@ fn layout(id: &str) -> Value {
             "windows.gaps": 10, "windows.ring": 2, "windows.ringColor": "accent", "windows.radius": 0, "windows.shadow": false, "windows.inactive": 90,
             "look.font": "", "look.transparency": 25, "look.corners": "theme", "look.edges": "theme", "look.buttons": "theme",
             "notifications.position": "right", "osd.position": "bottom", "spotlight.list": true, "spotlight.width": 640, "spotlight.topPercent": 25,
+            "tray.fold": true, "spaces.least": 5, "dock.magnify": false, "dock.corner": 0, "dock.opacity": 95, "dock.mark": "line",
         }),
         _ => json!({}),
     }

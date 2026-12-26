@@ -291,23 +291,24 @@ fn view(a: &mut App, ui: &mut Ui) {
     if ui.out != a.s.greeter.out {
         return;
     }
-    let y = login::top(ui);
+    let (y, face) = login::top(a, ui);
     let g = &a.s.greeter;
     // The chosen one in the middle of at most seven
     let (n, at) = (g.users.len(), g.user);
     let first = at.saturating_sub(3).min(n.saturating_sub(7));
     let shown = n.min(7);
-    let mut x = ui.w / 2. - shown as f32 * 55.;
+    let cell = (face * 0.8 + 52.).max(110.);
+    let mut x = ui.w / 2. - shown as f32 * cell / 2.;
     for (i, u) in g.users.iter().enumerate().skip(first).take(shown) {
-        let b = r(x, y - 6., 110., 92.);
-        x += 110.;
+        let b = r(x, y - 6., cell, face + 34.);
+        x += cell;
         let on = i == at;
         let over = !on && ui.click(b, move |a| if !a.s.login.busy { choose_user(a, i) });
-        let (d, o) = if on { (58., 1.) } else { (44., if over { 0.9 } else { 0.6 }) };
-        let face = [format!("{dir}/face-{}.png", u.name), format!("/var/lib/AccountsService/icons/{}", u.name)].into_iter().find(|f| Path::new(f).exists()).unwrap_or_default();
-        login::avatar(ui, r(b.cx() - d / 2., y + (58. - d) / 2., d, d), &u.full, &face, o);
-        let w = if n == 1 { ui.w } else { 104. };
-        ui.text(r(b.cx() - w / 2., y + 67., w, 18.), &u.full, if on { font(14.).semi() } else { font(12.) }.color(Col::WHITE.a(o)), Al::Center);
+        let (d, o) = if on { (face, 1.) } else { (face * 0.76, if over { 0.9 } else { 0.6 }) };
+        let file = [format!("{dir}/face-{}.png", u.name), format!("/var/lib/AccountsService/icons/{}", u.name)].into_iter().find(|f| Path::new(f).exists()).unwrap_or_default();
+        login::avatar(ui, r(b.cx() - d / 2., y + (face - d) / 2., d, d), &u.full, &file, o);
+        let w = if n == 1 { ui.w } else { cell - 6. };
+        ui.text(r(b.cx() - w / 2., y + face + 8., w, 20.), &u.full, if on { font(if face > 70. { 18. } else { 14. }).semi() } else { font(12.) }.color(Col::WHITE.a(o)), Al::Center);
     }
     login::form(a, ui, submit);
     if a.s.greeter.sessions.len() > 1 {
@@ -378,8 +379,8 @@ pub fn publish(a: &App) {
         dir = d.into();
     }
     let Some(user) = login::user(unsafe { libc::getuid() }).filter(|_| dir.is_dir() && !a.greeter) else { return };
-    let look = json!({ "clock": { "hours24": a.store.bool("clock", "hours24", true) }, "look": { "style": crate::styles::of(&a.store).id, "theme": a.store.get("look", "theme"), "accent": a.store.get("look", "accent"), "customBase": a.store.get("look", "customBase"), "customInk": a.store.get("look", "customInk"), "corners": a.store.get("look", "corners"), "reduceMotion": a.theme.calm, "font": a.store.get("look", "font") }, "battery": a.store.data["battery"], "lock": { "message": a.store.get("lock", "message") } });
-    let (paper, face) = (crate::wallpaper::path(a), format!("{}/.face", crate::sys::home()));
+    let look = json!({ "clock": { "hours24": a.store.bool("clock", "hours24", true) }, "look": { "style": crate::styles::of(&a.store).id, "theme": a.store.get("look", "theme"), "accent": a.store.get("look", "accent"), "customBase": a.store.get("look", "customBase"), "customInk": a.store.get("look", "customInk"), "corners": a.store.get("look", "corners"), "reduceMotion": a.theme.calm, "font": a.store.get("look", "font"), "icons": a.store.get("look", "icons") }, "login": a.store.data["login"], "battery": a.store.data["battery"], "lock": { "message": a.store.get("lock", "message") } });
+    let (paper, face) = (login::background(a), format!("{}/.face", crate::sys::home()));
     // One after the other: they share temporary files.
     static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     std::thread::spawn(move || {
