@@ -65,7 +65,7 @@ pub fn set_key(a: &mut App, id: &str, key: &str) {
 
 // ---- asking
 /// What it may do. The model ends its answer with one of these in brackets; nothing else is done.
-const DEEDS: &str = "[open APP] opens an app, [settings] opens the settings, [dark] or [light] changes the look, [play] plays or pauses music, [next] is the next song, [louder] or [quieter] changes the volume, [remind MINUTES TEXT] sets a reminder";
+const DEEDS: &str = "[open APP] opens an app, [settings] opens the settings, [dark] or [light] changes the look, [play] plays or pauses music, [next] is the next song, [louder] or [quieter] changes the volume, [remind MINUTES TEXT] sets a reminder, [remember FACT] keeps a lasting fact the user told about themselves";
 #[derive(Debug, PartialEq)]
 pub enum Deed {
     Open(String),
@@ -75,6 +75,7 @@ pub enum Deed {
     Next,
     Volume(bool),
     Remind(u64, String),
+    Remember(String),
 }
 fn deed(s: &str) -> Option<Deed> {
     let (verb, rest) = s.trim().split_once(' ').unwrap_or((s.trim(), ""));
@@ -84,6 +85,7 @@ fn deed(s: &str) -> Option<Deed> {
         ("settings", _) => Deed::Settings,
         ("dark", _) => Deed::Light(false),
         ("light", _) => Deed::Light(true),
+        ("remember", x) if !x.is_empty() => Deed::Remember(x.into()),
         ("play", _) => Deed::Play,
         ("next", _) => Deed::Next,
         ("louder", _) => Deed::Volume(true),
@@ -167,6 +169,7 @@ fn read(text: &str) -> (String, Option<Deed>) {
 pub fn act(a: &mut App, d: Deed) -> Option<String> {
     match d {
         Deed::Open(n) => return Some(crate::chibi::open_app(a, &n)),
+        Deed::Remember(f) => crate::memory::learn(a, &f),
         Deed::Settings => _ = crate::ipc::shell(a, &["settings", "open"]),
         Deed::Light(on) => crate::sys::set_light(a, on),
         Deed::Play => media::play_pause(a),
@@ -189,9 +192,19 @@ fn about(a: &App, name: &str, q: &str) -> String {
     if let Some(w) = &a.s.weather.now {
         s += &format!(" Outside it is {}.", weather::degrees(a, w.temp));
     }
+    if name == "Mochi" {
+        s += " You are like a playful little sister: a homebody who loves snacks, naps and games.";
+    }
+    let m = &a.s.memory;
+    if !m.name.is_empty() {
+        s += &format!(" The user's name is {}.", m.name);
+    }
+    if !m.facts.is_empty() {
+        s += &format!(" You remember about the user: {}.", m.facts.join("; "));
+    }
     // Small models would also do what nobody asked for.
     if service(a).id != "ollama" {
-        s += &format!(" Only when the user asks for one of these, add it at the very end: {DEEDS}.");
+        s += &format!(" Only when it fits what the user just said, add one of these at the very end: {DEEDS}.");
     }
     s + if id(a) || indonesian(q) { " Always answer in Indonesian (Bahasa Indonesia), casual and friendly, without a translation." } else { " Answer in the language of the user." }
 }

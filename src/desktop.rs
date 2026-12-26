@@ -36,6 +36,8 @@ pub struct State {
     folders: HashMap<String, Vec<(String, bool)>>,
     note: String,
     drag: Option<Drag>,
+    /// Where those that walk are now, and the place in the settings they left
+    strolled: HashMap<u64, ((f32, f32), f32)>,
 }
 struct Drag {
     id: u64,
@@ -201,6 +203,33 @@ pub fn in_sight(a: &App, kinds: &[&str]) -> Vec<u64> {
 pub fn place_of(a: &App, id: u64) -> Option<(String, R)> {
     find(a, id).map(|w| (w.out.clone(), r(w.x, w.y, dims(w).0, dims(w).1)))
 }
+/// A way to walk: from where it is to a place on its screen that no other widget has
+pub fn way(a: &App, id: u64, seed: usize) -> Option<(f32, f32)> {
+    let w = find(a, id)?;
+    if a.store.bool("desktop", "fixed", false) || a.s.desktop.drag.is_some() {
+        return None;
+    }
+    let (room, (ww, _)) = (room(a, &w.out), dims(w));
+    let far = 120. + (seed * 97 % 320) as f32;
+    let to = |x: f32| x.min(room.right() - ww).max(room.x);
+    let sides = if seed % 2 == 0 { [w.x + far, w.x - far] } else { [w.x - far, w.x + far] };
+    sides.into_iter().map(to).find(|x| {
+        let there = Widget { x: *x, ..w.clone() };
+        (x - w.x).abs() > 60. && !a.s.desktop.list.iter().any(|o| o.id != id && o.out == w.out && overlap(o, &there))
+    }).map(|x| (w.x, x))
+}
+pub fn step_to(a: &mut App, id: u64, x: f32) {
+    let Some(home) = all(a).iter().find(|w| w.id == id).map(|w| (w.x, w.y)) else { return };
+    let Some(w) = a.s.desktop.list.iter_mut().find(|w| w.id == id) else { return };
+    w.x = x;
+    a.s.desktop.strolled.insert(id, (home, x));
+    if let Some(win) = a.wins.iter().find(|w| w.spec.name == NAME && w.spec.arg == id).map(|w| w.id) {
+        a.place(win, |s| s.margin.3 = (x - PAD) as i32);
+    }
+}
+pub fn face(a: &App, id: u64) -> String {
+    find(a, id).map_or(String::new(), |w| w.arg.clone())
+}
 pub fn who(a: &App, id: u64) -> String {
     find(a, id).map_or(String::new(), |w| chibi::name_of(&w.arg))
 }
@@ -236,6 +265,10 @@ pub fn update(a: &mut App) {
             w.out = first.clone();
         }
         let (o, (ww, wh)) = (a.out(&w.out), dims(w));
+        // Another place in the settings, and the walk is over.
+        if let Some((_, x)) = a.s.desktop.strolled.get(&w.id).filter(|s| s.0 == (w.x, w.y)) {
+            w.x = *x;
+        }
         (w.x, w.y) = (w.x.min(o.w as f32 - ww).max(0.), w.y.min(o.h as f32 - wh).max(0.));
     }
     a.s.desktop.pics.retain(|id, p| l.iter().any(|w| w.id == *id && w.arg == p.of.0));

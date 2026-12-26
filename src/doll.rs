@@ -26,7 +26,8 @@ pub const BUSTS: [Who; 6] = [
     who("mint", "Mint", 0x7fdcc4, 0x7a52c7, 0x39404f, 0, "bun", ""),
 ];
 /// From head to foot
-pub const CHIBIS: [Who; 8] = [
+pub const CHIBIS: [Who; 9] = [
+    who("mochi", "Mochi", 0xc7b2ee, 0x2f9e8f, 0xa9dfcd, 0xffffff, "short", "hoodie"),
     who("aiko", "Aiko", 0x6b4a3a, 0xc9803a, 0xffffff, 0x2c4a86, "pony", "sailor"),
     who("rin", "Rin", 0xf3d27a, 0x3f7fd0, 0x2f2f3c, 0xffffff, "tails", "maid"),
     who("neko", "Neko", 0x4a4660, 0x55b36b, 0xf4b6cc, 0xffffff, "cat", "hoodie"),
@@ -74,6 +75,8 @@ pub enum Pose {
     Sit,
     /// Taken by the pointer
     Held,
+    /// Which foot is up, and whether it goes to the left
+    Walk(bool, bool),
 }
 const EDGE: &str = "stroke-width='2.8' stroke-linejoin='round'";
 const DARK: &str = "#2a2030";
@@ -272,6 +275,10 @@ pub fn chibi(w: &Who, mood: Mood, pose: Pose, music: bool) -> String {
         Pose::Sit => leg("M86 246L78 252") + &leg("M114 246L122 252") + &foot(75., 253., 12., 11.) + &foot(125., 253., 12., 11.),
         Pose::Jump => leg("M91 204L82 226L92 236") + &leg("M109 204L120 224L110 236") + &foot(94., 238., 11., 6.5) + &foot(108., 240., 11., 6.5),
         Pose::Held => leg("M90 204L84 238") + &leg("M110 204L118 236") + &foot(81., 243., 8., 10.) + &foot(121., 241., 8., 10.),
+        Pose::Walk(o, _) => {
+            let (l, r) = if o { (0., 9.) } else { (9., 0.) };
+            leg(&format!("M90 204L{} {}", 88. + l * 0.8, 246. - l)) + &leg(&format!("M110 204L{} {}", 108. + r * 0.8, 246. - r)) + &foot(89. + l, 253. - l, 12., 7.5) + &foot(113. + r, 253. - r, 12., 7.5)
+        }
         _ => leg("M90 204V246") + &leg("M110 204V246") + &foot(87., 253., 12., 7.5) + &foot(113., 253., 12., 7.5),
     };
     // The arm with a hand at its end; wide sleeves hang from it
@@ -283,6 +290,7 @@ pub fn chibi(w: &Who, mood: Mood, pose: Pose, music: bool) -> String {
     let left = match pose { Pose::Jump => arm(84., 154., 54., 164., 38., 130.), Pose::Held => arm(85., 152., 66., 160., 58., 184.), Pose::Sit => arm(85., 152., 72., 172., 86., 188.), _ => arm(85., 152., 70., 166., 66., 186.) };
     let right = match pose {
         Pose::Wave(o) => if o { arm(116., 154., 146., 164., 160., 128.) } else { arm(116., 154., 150., 164., 172., 136.) },
+        Pose::Walk(o, _) => { let k = if o { 0. } else { 12. }; arm(115., 152., 132., 164., 142. - k, 180. + k / 2.) },
         Pose::Jump => arm(116., 154., 146., 164., 162., 130.), Pose::Held => arm(115., 152., 134., 160., 142., 184.), Pose::Sit => arm(115., 152., 128., 172., 114., 188.), _ => arm(115., 152., 130., 166., 134., 186.),
     };
     let (none, up) = (String::new(), matches!(pose, Pose::Wave(_) | Pose::Jump));
@@ -328,6 +336,7 @@ pub fn chibi(w: &Who, mood: Mood, pose: Pose, music: bool) -> String {
     };
     // On the head, in the head's own measure
     let hat = match w.outfit {
+        _ if w.id == "mochi" => format!("<g stroke='{line}' {EDGE}><path d='M66 22C44-8 14 12 20 66C22 88 38 88 42 70C44 50 52 38 70 34Z M134 22C156-8 186 12 180 66C178 88 162 88 158 70C156 50 148 38 130 34Z' fill='{cloth}'/><path d='M36 112C24 52 54 16 100 16C146 16 176 52 164 112C160 88 152 66 134 54Q100 40 66 54C48 66 40 88 36 112Z' fill='{cloth}'/></g><path d='M52 24C36 20 28 40 30 62C34 60 34 48 38 42C42 34 48 30 56 28Z M148 24C164 20 172 40 170 62C166 60 166 48 162 42C158 34 152 30 144 28Z' fill='#ffc4d2'/><path d='M54 50C62 34 78 26 96 25' fill='none' stroke='#fff' stroke-width='5' stroke-linecap='round' opacity='.6'/>"),
         _ if FAMOUS.iter().any(|f| f.id == w.id) => String::new(),
         "maid" => "<path d='M52 46Q60 26 72 34Q82 16 94 28Q106 14 116 28Q128 18 136 36Q148 32 150 50Q100 26 52 46Z' fill='#fff' stroke='#8a8794' stroke-width='3' stroke-linejoin='round'/>".into(),
         "witch" => format!("<path d='M20 52Q100 14 180 52Q168 66 100 56Q32 66 20 52Z M54 44C70 14 84-14 128-22C122-6 134 14 146 44Q100 28 54 44Z' fill='{cloth}' stroke='{line}' {EDGE}/><path d='M56 41Q100 26 145 41L143 31Q100 17 61 31Z' fill='{trim}'/>"),
@@ -346,11 +355,13 @@ pub fn chibi(w: &Who, mood: Mood, pose: Pose, music: bool) -> String {
     let dy = match pose { Pose::Sit => 26, Pose::Held => -4, _ => 0 };
     // Witch hats need the room above.
     let place = "translate(8 18) scale(.92)";
+    // It leans the way it goes, and rocks from foot to foot.
+    let turn = match pose { Pose::Walk(o, left) => format!("{} rotate({} 100 255)", if left { "matrix(-1 0 0 1 200 0)" } else { "" }, if o { 4 } else { 0 }), _ => String::new() };
     // A small body under a big head
     let low = "translate(5 57) scale(.95 .78)";
     let ground = if matches!(pose, Pose::Jump | Pose::Held) { "" } else { "<ellipse cx='100' cy='261' rx='42' ry='6' fill='#000' opacity='.2'/>" };
     let (under, over) = if sit { (String::new(), legs) } else { (legs, String::new()) };
-    format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 -14 200 284'>{ground}<g transform='translate(0 {dy})'><g transform='{place}'>{back}</g><g transform='{low}'>{tail}</g></g><g transform='{low}'>{under}<g transform='translate(0 {})'><path d='M93 134V148H107V134Z' fill='#f7c4b6'/>{left}{body}<path d='M80 142Q100 176 120 142Q122 158 112 166H88Q78 158 80 142Z' fill='#1c1024' opacity='.2'/>{right}</g>{over}</g><g transform='translate(0 {dy})'><g transform='{place}'>{front}<g transform='translate(-18 -13) scale(1.18 1.06)'>{hat}</g></g></g><g transform='{low}'>{left_up}{right_up}</g>{extra}</svg>", dy as f32 / 0.78)
+    format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 -14 200 284'><g transform='{turn}'>{ground}<g transform='translate(0 {dy})'><g transform='{place}'>{back}</g><g transform='{low}'>{tail}</g></g><g transform='{low}'>{under}<g transform='translate(0 {})'><path d='M93 134V148H107V134Z' fill='#f7c4b6'/>{left}{body}<path d='M80 142Q100 176 120 142Q122 158 112 166H88Q78 158 80 142Z' fill='#1c1024' opacity='.2'/>{right}</g>{over}</g><g transform='translate(0 {dy})'><g transform='{place}'>{front}<g transform='translate(-18 -13) scale(1.18 1.06)'>{hat}</g></g></g><g transform='{low}'>{left_up}{right_up}</g></g>{extra}</svg>", dy as f32 / 0.78)
 }
 
 #[cfg(test)]
@@ -363,7 +374,7 @@ mod tests {
                 let p = crate::gfx::svg(bust(w, m, i % 2 == 0).as_bytes(), 100, 112).unwrap();
                 // The face is there, and the corner is clear.
                 assert!(p.pixel(50, 68).unwrap().alpha() == 255 && p.pixel(0, 0).unwrap().alpha() == 0, "{} {m:?}", w.id);
-                for pose in [Pose::Stand, Pose::Wave(true), Pose::Jump, Pose::Sit, Pose::Held] {
+                for pose in [Pose::Stand, Pose::Wave(true), Pose::Jump, Pose::Sit, Pose::Held, Pose::Walk(true, true)] {
                     let p = crate::gfx::svg(chibi(w, m, pose, false).as_bytes(), 100, 142).unwrap();
                     assert!(p.pixel(50, 80).unwrap().alpha() == 255 && p.pixel(0, 0).unwrap().alpha() == 0, "{} {m:?} {pose:?}", w.id);
                 }

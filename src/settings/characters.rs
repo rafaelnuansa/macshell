@@ -16,8 +16,30 @@ pub fn page(p: &mut Page) {
     p.group("How they are");
     p.choice("They speak", "anime.language", "id", &[("id", "Bahasa Indonesia"), ("en", "English")]).words("language bahasa indonesia english");
     p.choice("Talk by themselves", "anime.chatter", "some", &[("off", "Never"), ("some", "Now and then"), ("often", "Often")]).words("anime chibi speak").note("Click one to pat it, or right-click it and choose Talk");
+    p.choice("Take a walk", "anime.walk", "some", &[("off", "Never"), ("some", "Now and then"), ("often", "Often")]).words("walk move stroll").note("Along their screen, clear of other widgets; not while widgets are kept in place");
     p.switch("Sleep at night", "anime.sleep", true).words("anime chibi").note("From 23:00 to 6:00, unless music plays");
 
+    crate::memory::load(p.a);
+    p.group("What they remember");
+    let name = p.a.s.memory.name.clone();
+    p.field("Your name", &name, "How they call you", |a, t| {
+        a.s.memory.name = t.trim().chars().take(40).collect();
+        crate::memory::save(a);
+    }).words("memory learn remember");
+    for (n, f) in p.a.s.memory.facts.clone().into_iter().enumerate() {
+        p.button(f, "Forget", move |a| {
+            if n < a.s.memory.facts.len() {
+                a.s.memory.facts.remove(n);
+            }
+            crate::memory::save(a);
+            a.redraw("settings");
+        });
+    }
+    p.button("Everything, with the talks", "Forget", |a| {
+        crate::memory::forget(a);
+        a.redraw("settings");
+    }).words("memory clear delete");
+    p.foot("Tell them “my name is …”, “I like …” or “remember that …”. It is kept in a file only you can read.");
     p.group("Language model");
     let s = brain::service(p.a);
     let names: Vec<_> = brain::SERVICES.iter().map(|s| (s.id, s.name)).collect();
@@ -52,6 +74,6 @@ pub fn page(p: &mut Page) {
     p.foot(if s.id == "ollama" {
         "Nothing leaves this computer. The model stays in memory for five minutes after an answer."
     } else {
-        "What you type goes to this service, with the time, the weather, the battery and the song that plays. The free use has limits and may be used to improve their models."
+        "What you type goes to this service, with what they remember about you, the time, the weather, the battery and the song that plays. The free use has limits and may be used to improve their models."
     });
 }

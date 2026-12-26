@@ -1,6 +1,6 @@
 //! Small anime characters: they blink, sleep at night, listen along to music, wave, jump and
 //! talk, by themselves and when spoken to. Also the item "sys:anime" of the bar.
-use crate::{app::{App, Spec}, bar, brain::{self, tr}, desktop, doll::{self, Mood, Pose}, extras, gfx::*, media, ui::*, weather};
+use crate::{app::{App, Spec}, bar, brain::{self, tr}, desktop, memory::{self, Lesson}, doll::{self, Mood, Pose}, extras, gfx::*, media, ui::*, weather};
 use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::Keysym as K, shell::wlr_layer::Anchor};
 use std::{collections::HashMap, path::Path, time::Instant};
 
@@ -25,8 +25,10 @@ pub struct State {
     held: Option<Id>,
     /// What is being typed to one
     chat: Option<(Id, Input)>,
-    /// What was said with each, oldest first: (by the user?, text)
-    talks: HashMap<Id, Vec<(bool, String)>>,
+    /// Lines of the talk that are scrolled away below
+    back: usize,
+    /// Who walks: from, to, since when
+    walk: Option<(Id, f32, f32, Instant)>,
     /// Waits for an answer
     busy: Option<Id>,
     /// Characters from the user's own files; None while loading, or when it is no picture
@@ -52,6 +54,10 @@ fn look(a: &App, key: Id) -> (Mood, Pose) {
         Some((Act::Wave, t)) if t < WAVE => (Mood::Happy, Pose::Wave(t / 230 % 2 == 0)),
         Some((Act::Pout, _)) => (Mood::Pout, Pose::Stand),
         _ if c.says.as_ref().is_some_and(|s| s.0 == key) => (Mood::Talk, Pose::Stand),
+        _ if c.walk.is_some_and(|w| w.0 == key) => {
+            let w = c.walk.unwrap();
+            (if c.blink { Mood::Blink } else { Mood::Open }, Pose::Walk(w.3.elapsed().as_millis() / 240 % 2 == 0, w.2 < w.1))
+        }
         _ if asleep(a) => (Mood::Asleep, Pose::Sit),
         _ if c.blink => (if media::active(a).is_some_and(|p| p.playing) { Mood::Happy } else { Mood::Blink }, Pose::Stand),
         _ => (Mood::Open, Pose::Stand),
@@ -163,6 +169,11 @@ fn hello(a: &App) -> &'static str {
         _ => tr(a, "Still awake? Rest soon!", "Belum tidur? Istirahat ya!"),
     }
 }
+fn hello_you(a: &mut App) -> String {
+    memory::load(a);
+    let (h, n) = (hello(a), &a.s.memory.name);
+    if n.is_empty() { h.into() } else { format!("{}, {n}{}", h.trim_end_matches('!'), if h.ends_with('!') { "!" } else { "" }) }
+}
 /// A click: it jumps and says something. Too many of them it does not like.
 pub fn pat(a: &mut App, key: Id) {
     let c = &mut a.s.chibi;
@@ -173,12 +184,13 @@ pub fn pat(a: &mut App, key: Id) {
         return say(a, key, tr(a, "Hey! That's enough!", "Hei! Sudah dong!").into(), Some(Act::Pout));
     }
     let round = c.round;
+    let hi = hello_you(a);
     let l = [
-        hello(a), if key == 0 { tr(a, "You're doing great!", "Kamu hebat!") } else { tr(a, "Right-click me and we can talk!", "Klik kanan aku, kita ngobrol yuk!") },
+        hi.as_str(), if key == 0 { tr(a, "You're doing great!", "Kamu hebat!") } else { tr(a, "Right-click me and we can talk!", "Klik kanan aku, kita ngobrol yuk!") },
         tr(a, "Ganbatte!", "Semangat!"), tr(a, "Drink some water~", "Jangan lupa minum~"), tr(a, "Hehe, that tickles!", "Hihi, geli!"), tr(a, "Time for a short break?", "Istirahat sebentar yuk?"),
         tr(a, "One thing at a time.", "Pelan-pelan saja, satu-satu."), "Nya~",
     ];
-    say(a, key, l[(round - 1) % l.len()].into(), Some(Act::Hop));
+    say(a, key, l[(round - 1) % l.len()].to_string(), Some(Act::Hop));
 }
 /// The pointer came over it
 pub fn greet(a: &mut App, key: Id) {
@@ -218,6 +230,37 @@ pub fn minute(a: &mut App) {
     };
     say(a, l[round % l.len()], text, Some(Act::Wave));
 }
+/// Now and then one of them takes a walk.
+fn stroll(a: &mut App) {
+    // Counted in blinks, some four seconds each
+    let every = match a.store.str("anime", "walk", "some") { "off" => return, "often" => 3, _ => 9 };
+    let round = a.s.chibi.round;
+    if round % every != 0 || a.s.chibi.walk.is_some() || a.s.chibi.chat.is_some() || asleep(a) {
+        return;
+    }
+    let l = desktop::in_sight(a, &["chibi"]);
+    if l.is_empty() {
+        return;
+    }
+    let id = l[round / every % l.len()];
+    if let Some((from, to)) = desktop::way(a, id, round * 31 + id as usize * 7) {
+        a.s.chibi.walk = Some((id, from, to, Instant::now()));
+        step(a);
+    }
+}
+fn step(a: &mut App) {
+    let c = &a.s.chibi;
+    let Some((id, from, to, since)) = c.walk else { return };
+    // Someone talks to it, carries it, or a window came over it.
+    let stop = c.held == Some(id) || c.says.as_ref().is_some_and(|s| s.0 == id) || c.chat.is_some() || a.popup() == "GlobalMenu" || a.theme.calm || !desktop::in_sight(a, &["chibi"]).contains(&id);
+    let gone = since.elapsed().as_secs_f32() * 48.;
+    if stop || gone >= (to - from).abs() {
+        a.s.chibi.walk = None;
+        return redraw(a);
+    }
+    desktop::step_to(a, id, from + gone * (to - from).signum());
+    a.after(33, step);
+}
 /// Blinks while one can be seen
 pub fn update(a: &mut App) {
     let mut t = a.s.chibi.timer.take();
@@ -237,6 +280,7 @@ pub fn update(a: &mut App) {
     a.s.chibi.timer = Some(a.after(wait, |a| {
         (a.s.chibi.timer, a.s.chibi.blink) = (None, !a.s.chibi.blink);
         redraw(a);
+        stroll(a);
         update(a);
     }));
 }
@@ -317,53 +361,54 @@ fn answer(a: &mut App, q: &str) -> Option<String> {
         "tired" => tr(a, "Take a break. You did a lot today, and I'm proud of you.", "Istirahat dulu ya. Kamu sudah kerja keras hari ini, aku bangga!").into(),
         "how" => tr(a, "I'm great! And you?", "Aku baik! Kamu gimana?").into(),
         "bye" => tr(a, "Good night! See you soon.", "Dadah! Sampai ketemu lagi.").into(),
-        "hello" => hello(a).into(),
+        "hello" => hello_you(a),
         _ => return None,
     })
 }
-const WIDE: f32 = 320.;
-const HIGH: f32 = 330.; // of what was said
+const WIDE: f32 = 384.;
+const HIGH: f32 = 300.; // of what was said
+const TOP: f32 = 58.;
 /// Opens the talk, beside it
 pub fn talk(a: &mut App, key: Id) {
     let Some((out, b)) = desktop::place_of(a, key) else { return };
+    memory::load(a);
     let o = a.out(&out);
     let (w, h) = (o.w as f32, o.h as f32);
     let x = if b.right() + WIDE < w { b.right() } else { (b.x - WIDE).max(0.) };
-    // It grows upwards from the feet, as long as all of it has room.
-    let below = (h - b.bottom()).min(h - HIGH - 90.).max(4.);
+    // Up from the feet, as long as all of it has room
+    let below = (h - b.bottom()).min(h - HIGH - TOP - 120.).max(4.);
     let margin = (0, 0, below as i32, x as i32);
-    a.open_popup(Spec { size: (WIDE as u32, 60), anchor: Anchor::BOTTOM | Anchor::LEFT, margin, fade: 100, ..Spec::layer("chat", &out, view).keys(typed) }, 0., Some(|a| a.s.chibi.chat = None));
+    a.open_popup(Spec { size: (WIDE as u32, (HIGH + TOP + 84.) as u32), anchor: Anchor::BOTTOM | Anchor::LEFT, margin, fade: 120, ..Spec::layer("chat", &out, view).keys(typed) }, 0., Some(|a| a.s.chibi.chat = None));
     a.s.chibi.chat = Some((key, Input::default()));
+    a.s.chibi.back = 0;
     say(a, key, tr(a, "I'm listening!", "Aku dengerin!").into(), Some(Act::Wave));
 }
 fn note(a: &mut App, key: Id, mine: bool, text: &str) {
-    let l = a.s.chibi.talks.entry(key).or_default();
-    l.push((mine, text.into()));
-    if l.len() > 30 {
-        l.remove(0);
-    }
+    let who = desktop::who(a, key);
+    memory::note(a, &who, mine, text);
+    a.s.chibi.back = 0;
     a.redraw("chat");
 }
 fn reply(a: &mut App, key: Id, text: String, act: Option<Act>) {
     note(a, key, false, &text);
     say(a, key, text, act);
 }
+/// Sends what is typed
+fn send(a: &mut App) {
+    if a.s.chibi.busy.is_some() {
+        return;
+    }
+    let Some((key, i)) = &mut a.s.chibi.chat else { return };
+    let (key, q) = (*key, i.text.trim().to_string());
+    if !q.is_empty() {
+        i.clear();
+        tell(a, key, &q);
+    }
+}
 fn typed(a: &mut App, _: u32, k: &crate::ui::Key) {
     match k.sym {
         K::Escape => a.close_popup(),
-        K::Return | K::KP_Enter if !k.repeat => {
-            let busy = a.s.chibi.busy.is_some();
-            let Some((key, i)) = &mut a.s.chibi.chat else { return };
-            let (key, q) = (*key, i.text.trim().to_string());
-            if q.is_empty() {
-                return a.close_popup();
-            }
-            if busy {
-                return;
-            }
-            i.clear();
-            tell(a, key, &q);
-        }
+        K::Return | K::KP_Enter if !k.repeat => send(a),
         _ => if let Some((_, i)) = &mut a.s.chibi.chat {
             i.key(k);
         },
@@ -373,6 +418,30 @@ fn tell(a: &mut App, key: Id, q: &str) {
     note(a, key, true, q);
     let name = desktop::who(a, key);
     let act = matches!(topic(q), "love" | "thanks" | "joke").then_some(Act::Hop);
+    if let Some(l) = memory::lesson(q) {
+        let text = match l {
+            Lesson::Name(n) => {
+                a.s.memory.name = n.clone();
+                memory::save(a);
+                format!("{} {n}!", tr(a, "Got it. Nice to meet you,", "Oke, aku ingat. Salam kenal,"))
+            }
+            Lesson::Fact(f) => {
+                memory::learn(a, &f);
+                tr(a, "Got it, I'll remember that!", "Sip, aku ingat ya!").into()
+            }
+            Lesson::Recall => {
+                let m = &a.s.memory;
+                let mut l = if m.name.is_empty() { vec![] } else { vec![format!("{} {}", tr(a, "Your name is", "Namamu"), m.name)] };
+                l.extend(m.facts.iter().rev().take(6).cloned());
+                if l.is_empty() { tr(a, "Not much yet. Tell me about you!", "Belum banyak. Ceritain dong tentang kamu!").into() } else { l.join(". ") + "." }
+            }
+            Lesson::Forget => {
+                memory::forget(a);
+                tr(a, "All forgotten.", "Semua sudah aku lupakan.").into()
+            }
+        };
+        return reply(a, key, text, Some(Act::Hop));
+    }
     if let Some(d) = brain::asked(q) {
         let done = tr(a, "Okay, done!", "Oke, siap!");
         let text = brain::act(a, d).unwrap_or_else(|| done.into());
@@ -384,7 +453,7 @@ fn tell(a: &mut App, key: Id, q: &str) {
         if topic(q) == "weather" {
             weather::shown(a);
         }
-        let talk = a.s.chibi.talks[&key].clone();
+        let talk = a.s.memory.talks.get(&name).cloned().unwrap_or_default();
         return brain::ask(a, &name, &talk, move |a, text| {
             a.s.chibi.busy = None;
             reply(a, key, text, act);
@@ -402,37 +471,106 @@ fn tell(a: &mut App, key: Id, q: &str) {
     reply(a, key, text, act);
 }
 fn view(a: &mut App, ui: &mut Ui) {
-    let Some((key, i)) = &a.s.chibi.chat else { return };
+    let Some(key) = a.s.chibi.chat.as_ref().map(|c| c.0) else { return };
     let th = ui.th;
-    let f = font(13.);
-    let most = WIDE - 96.;
-    // From the last one back, as many as fit
-    let mut l: Vec<(bool, &str, f32, f32)> = vec![];
-    let mut high = 0.;
-    let dots = (a.s.chibi.busy == Some(*key)).then_some((false, "…"));
-    for (mine, t) in dots.into_iter().chain(a.s.chibi.talks.get(key).into_iter().flatten().rev().map(|x| (x.0, x.1.as_str()))) {
-        let (w, h) = ui.measure(t, f, most, 14);
-        if high + h + 20. > HIGH && !l.is_empty() {
-            break;
-        }
-        high += h + 20.;
-        l.push((mine, t, w.min(most) + 1., h));
-    }
-    let pad = if l.is_empty() { 0. } else { 10. };
-    ui.resize(WIDE, high + pad + 40. + 8. + 24.);
     let b = ui.all().inset(12.);
     ui.input_only(vec![b]);
-    ui.c.shadow(b, 18., 10., 3., 0.3);
-    ui.c.rect(b, 18., th.raised.a(1.));
-    ui.c.border(b, 18., th.line, th.edge);
-    let mut y = b.y + pad;
-    for (mine, t, w, h) in l.into_iter().rev() {
-        let q = r(if mine { b.right() - w - 34. } else { b.x + 10. }, y, w + 24., h + 14.);
-        ui.c.rect(q, 14., if mine { th.primary } else { th.ink.a(0.1) });
-        ui.para(q.x + 12., q.y + 7., w, t, f.color(if mine { th.on } else { th.ink }), 14, Al::Left);
-        y += h + 20.;
+    ui.panel(b, 22.);
+    ui.c.rect(b, 22., th.raised.a(0.55));
+    let (name, face) = (desktop::who(a, key), desktop::face(a, key));
+    let busy = a.s.chibi.busy == Some(key);
+
+    // Who it is
+    let p = r(b.x + 12., b.y + 9., 40., 40.);
+    ui.c.rect(p, 20., th.primary.a(0.25));
+    draw(a, ui, p.inset(2.), &face, key, false);
+    ui.text(r(p.right() + 10., b.y + 10., 180., 20.), &name, font(14.).bold(), Al::Left);
+    let state = if busy { tr(a, "typing…", "sedang mengetik…") } else if brain::service(a).id == "off" { tr(a, "here for you", "siap menemani") } else { tr(a, "online, with AI", "online, pakai AI") };
+    ui.c.rect(r(p.right() + 10., b.y + 36., 7., 7.), 3.5, th.green);
+    ui.text(r(p.right() + 22., b.y + 30., 200., 18.), state, font(11.).color(th.ink.a(0.6)), Al::Left);
+    let mut x = b.right() - 40.;
+    let who = name.clone();
+    let acts: [(&str, Box<dyn Fn(&mut App)>); 2] = [("close", Box::new(|a| a.close_popup())), ("delete", Box::new(move |a| {
+        a.s.memory.talks.remove(&who);
+        memory::save(a);
+        a.redraw("chat");
+    }))];
+    for (glyph, f) in acts {
+        let q = r(x, b.y + 15., 28., 28.);
+        if ui.click(q, f) {
+            ui.c.rect(q, 14., th.ink.a(0.12));
+        }
+        ui.glyph(q, glyph, 17., th.ink.a(0.7));
+        x -= 32.;
     }
-    ui.input(r(b.x + 8., b.bottom() - 40., b.w - 16., 32.), i, tr(a, "Say something…", "Tulis sesuatu…"), true, |_| {});
+    ui.c.rect(r(b.x, b.y + TOP, b.w, 1.), 0., th.ink.a(0.1));
+
+    // What was said, from the last one up
+    let field = r(b.x + 12., b.bottom() - 46., b.w - 62., 34.);
+    let area = r(b.x, b.y + TOP + 1., b.w, field.y - b.y - TOP - 9.);
+    let talk = a.s.memory.talks.get(&name).cloned().unwrap_or_default();
+    let most = talk.len().saturating_sub(1);
+    ui.scroll(area, move |a, dy| {
+        let c = &mut a.s.chibi;
+        c.back = if dy < 0. { (c.back + 1).min(most) } else { c.back.saturating_sub(1) };
+        a.redraw("chat");
+    });
+    let (f, wide) = (font(13.), b.w - 110.);
+    ui.set_clip(Some((area, 0.)));
+    let mut y = area.bottom();
+    if busy {
+        let q = r(b.x + 46., y - 32., 54., 28.);
+        ui.c.rect(q, 14., th.ink.a(0.1));
+        for i in 0..3 {
+            ui.c.rect(r(q.x + 14. + i as f32 * 10., q.cy() - 3., 6., 6.), 3., th.ink.a(0.3 + 0.2 * i as f32));
+        }
+        y -= 38.;
+    }
+    let l: Vec<_> = talk.iter().rev().skip(a.s.chibi.back).collect();
+    for (n, (mine, t)) in l.iter().enumerate() {
+        let (w, h) = ui.measure(t, f, wide, 20);
+        let w = w.min(wide) + 1.;
+        y -= h + 16.;
+        let q = r(if *mine { b.right() - w - 38. } else { b.x + 46. }, y, w + 26., h + 14.);
+        ui.c.rect(q, 16., if *mine { th.primary } else { th.ink.a(0.1) });
+        // The last of several in a row has the face, and the corner that points to who said it.
+        if n == 0 || l[n - 1].0 != *mine {
+            if !mine {
+                let p = r(b.x + 12., q.bottom() - 28., 28., 28.);
+                ui.c.rect(p, 14., th.primary.a(0.2));
+                draw(a, ui, p.inset(1.), &face, u64::MAX, false);
+            }
+        }
+        ui.para(q.x + 13., q.y + 7., w, t, f.color(if *mine { th.on } else { th.ink }), 20, Al::Left);
+        y -= if l.get(n + 1).is_some_and(|x| x.0 == *mine) { 3. } else { 9. };
+        if y < area.y {
+            break;
+        }
+    }
+    ui.set_clip(None);
+    if talk.is_empty() && !busy {
+        ui.text(r(b.x, area.y + 26., b.w, 20.), tr(a, "What shall we talk about?", "Mau ngobrol apa?"), font(14.).medium(), Al::Center);
+        let l = if brain::id(a) { ["Halo!", "Jam berapa sekarang?", "Gimana cuacanya?", "Ingatkan aku 10 menit lagi untuk minum", "Apa yang kamu ingat?"] } else { ["Hello!", "What time is it?", "How is the weather?", "Remind me in 10 minutes to drink", "What do you remember?"] };
+        let mut y = area.y + 60.;
+        for t in l {
+            let w = ui.width(t, font(12.)) + 28.;
+            let q = r(b.cx() - w / 2., y, w, 28.);
+            let over = ui.click(q, move |a| tell(a, key, t));
+            ui.c.rect(q, 14., th.primary.a(if over { 0.35 } else { 0.18 }));
+            ui.text(q, t, font(12.), Al::Center);
+            y += 35.;
+        }
+    }
+
+    // What to say
+    let Some((_, i)) = &a.s.chibi.chat else { return };
+    ui.c.rect(field, 17., th.ink.a(0.09));
+    ui.input_text(r(field.x + 14., field.y, field.w - 28., field.h), i, tr(a, "Say something…", "Tulis sesuatu…"), font(13.), true);
+    let q = r(b.right() - 46., field.y, 34., 34.);
+    let ready = !busy && !i.text.trim().is_empty();
+    ui.click(q, send);
+    ui.c.rect(q, 17., th.primary.a(if ready { 1. } else { 0.3 }));
+    ui.glyph(q, "send", 17., th.on);
 }
 
 #[cfg(test)]

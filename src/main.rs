@@ -38,6 +38,7 @@ mod keys;
 mod lock;
 mod login;
 mod media;
+mod memory;
 mod playbar;
 mod playing;
 mod net;
@@ -84,6 +85,7 @@ pub struct State {
     pub bright: bright::State,
     pub center: center::State,
     pub chibi: chibi::State,
+    pub memory: memory::State,
     pub desktop: desktop::State,
     pub clip: clip::State,
     pub control: control::State,
