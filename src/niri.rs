@@ -196,6 +196,10 @@ impl App {
         self.niri("Spawn", json!({ "command": c }));
     }
     pub fn focus_window(&mut self, id: u64) {
+        // One that is put away comes here; going there would show all of them.
+        if crate::scratch::parked(self).contains(&id) {
+            return crate::scratch::bring(self, id);
+        }
         self.niri("FocusWindow", json!({ "id": id }));
     }
     pub fn close_window(&mut self, id: u64) {

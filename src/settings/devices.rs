@@ -242,6 +242,9 @@ pub fn sound(p: &mut Page) {
     p.group("Bar");
     let on = crate::bar::items(p.a).iter().any(|i| i == "sys:volume");
     p.switch_by("Icon in the bar", on, |a, on| crate::bar::put(a, "sys:volume", on.then_some("items"))).words("audio volume plugin").note("Click it for devices and apps, scroll for the volume, right click to mute");
+    let text = crate::extras::texts(p.a, "volume");
+    p.switch_by("Percentage in the bar", text, |a, on| crate::extras::set_text(a, "volume", on)).off(!on).words("audio volume number text hide show");
+    p.switch("Percentages in the panel", "sound.numbers", true).words("audio volume number text hide show");
 }
 
 const SAMPLES: [Sample; 6] = [

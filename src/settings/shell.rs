@@ -125,6 +125,7 @@ pub fn bar(p: &mut Page) {
     p.link("Icons", "Icons", |a| super::go(a, "icons")).words("glyph omarchy symbols nerd white accent colour");
     p.group("Text and use");
     p.slide("Text size", "bar.textSize", 100., (85., 120., 5.), "%").words("font larger smaller");
+    p.switch("Minimized windows", "bar.minimized", true).words("minimize hidden restore scratchpad").note("Their icons at the right; click one to get it back");
     p.choice("Scrolling on the bar", "bar.scroll", "none", &[("none", "Nothing"), ("spaces", "Workspaces"), ("volume", "Volume"), ("brightness", "Brightness")]).words("mouse wheel").note("Where no item takes it");
     screens(p, "bar");
 
@@ -623,15 +624,9 @@ fn options(p: &mut Page, id: &str) {
     }
     if let Some(x) = id.strip_prefix("sys:").filter(|x| extras::has_text(x)) {
         let x = x.to_string();
-        let hidden: Vec<String> = p.a.store.get("extras", "icons").as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
-        p.switch_by("Show text", !hidden.contains(&x), move |a, text| {
-            let mut l = hidden.clone();
-            l.retain(|i| *i != x);
-            if !text {
-                l.push(x.clone());
-            }
-            a.set("extras", "icons", json!(l));
-        }).under();
+        let on = extras::texts(p.a, &x);
+        let label = if matches!(x.as_str(), "volume" | "brightness") { "Show the percentage" } else { "Show text" };
+        p.switch_by(label, on, move |a, on| extras::set_text(a, &x, on)).under();
     }
     if let Some(n) = id.strip_prefix("plugin:").map(String::from) {
         let running = p.a.s.plugins.list.iter().any(|x| x.name == n && x.running);

@@ -87,9 +87,21 @@ fn long(s: u64) -> String {
         (d, h, _) => format!("{d}d {h}h"),
     }
 }
+/// `extras.icons` lists those that show only their icon.
+pub fn texts(a: &App, id: &str) -> bool {
+    a.store.get("extras", "icons").as_array().is_none_or(|l| !l.iter().any(|i| i == id))
+}
+pub fn set_text(a: &mut App, id: &str, on: bool) {
+    let mut l: Vec<serde_json::Value> = a.store.get("extras", "icons").as_array().cloned().unwrap_or_default();
+    l.retain(|i| i != id);
+    if !on {
+        l.push(id.into());
+    }
+    a.set("extras", "icons", l.into());
+}
 pub fn hidden(a: &App, id: &str) -> bool {
     // A bar at the side has no room beside the icon.
-    bar::side().is_some() || a.store.get("extras", "icons").as_array().is_some_and(|l| l.iter().any(|i| i == id))
+    bar::side().is_some() || !texts(a, id)
 }
 /// A turn of the wheel is another song.
 pub fn song_wheel(a: &mut App, dy: f32) {

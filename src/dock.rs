@@ -259,7 +259,9 @@ fn menu_for(a: &mut App, key: &str) -> Vec<Item> {
         save_pins(a, p);
     })]);
     add(if wins.is_empty() { vec![open] } else {
-        vec![item("Show All Windows", |a| a.niri("ToggleOverview", json!(null))), item("Quit", move |a| wins.iter().for_each(|w| a.close_window(w.id)))]
+        let away = crate::scratch::parked(a);
+        let here: Vec<u64> = wins.iter().map(|w| w.id).filter(|w| !away.contains(w)).collect();
+        vec![item("Minimize", move |a| here.iter().for_each(|w| crate::scratch::minimize(a, *w))).off(wins.iter().all(|w| away.contains(&w.id))), item("Show All Windows", |a| a.niri("ToggleOverview", json!(null))), item("Quit", move |a| wins.iter().for_each(|w| a.close_window(w.id)))]
     });
     v
 }

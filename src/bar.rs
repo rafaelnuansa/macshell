@@ -315,7 +315,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     let mut zones = vec![];
     for z in ZONES {
         let mut l = vec![];
-        for id in zone(a, z) {
+        for id in shown(a, z) {
             let n = ui.hits.len();
             ui.c.mute = true;
             let w = ui.w - one(a, ui, ui.w, &id);
@@ -432,7 +432,7 @@ fn upright(a: &mut App, ui: &mut Ui, bg: Col, style: &str, gap: f32) {
     let mut zones = vec![];
     for z in ZONES {
         let mut l = vec![];
-        for id in zone(a, z) {
+        for id in shown(a, z) {
             let n = ui.hits.len();
             ui.c.mute = true;
             let h = cell(a, ui, &id, 0.);
@@ -565,7 +565,10 @@ fn item(a: &mut App, ui: &mut Ui, right: f32, id: &str) -> f32 {
         _ => match (id.strip_prefix("plugin:"), id.strip_prefix("sys:")) {
             (Some(p), _) => crate::plugins::bar_item(a, ui, right, p),
             (_, Some(p)) => crate::extras::bar_item(a, ui, right, p),
-            _ => right,
+            _ => match id.strip_prefix("min:").and_then(|n| n.parse().ok()) {
+                Some(n) => crate::scratch::bar_item(a, ui, right, n),
+                None => right,
+            },
         },
     }
 }
@@ -647,6 +650,12 @@ pub fn zone(a: &App, zone: &str) -> Vec<String> {
         Some(l) => l.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
         None => ITEMS.iter().enumerate().filter(|(i, _)| match zone { "left" => *i < 2, "center" => false, _ => *i >= 2 }).flat_map(|(_, i)| if i.0 == "wifi" { [&NEW[..], &["wifi"]].concat() } else { vec![i.0] }).map(String::from).collect(),
     }
+}
+/// What is drawn there: minimized windows come first at the right.
+fn shown(a: &App, z: &str) -> Vec<String> {
+    let mut l = if z == "items" { crate::scratch::bar_items(a) } else { vec![] };
+    l.extend(zone(a, z));
+    l
 }
 /// In the bar from the start, but younger than some people's settings
 const NEW: [&str; 2] = ["sys:keyboard", "sys:volume"];

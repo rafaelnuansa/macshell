@@ -161,7 +161,7 @@ fn build(a: &mut App, out: &str, title: &str) -> Vec<Item> {
             let mut v = vec![];
             if kd != Kind::Desktop {
                 v = vec![
-                    act("Maximize", "MaximizeColumn", "Mod+F", win), act("Center", "CenterColumn", "Mod+C", win), act("Toggle Floating", "ToggleWindowFloating", "Mod+Shift+T", win), line(),
+                    item("Minimize", move |a| crate::scratch::minimize(a, win)), act("Maximize", "MaximizeColumn", "Mod+F", win), act("Center", "CenterColumn", "Mod+C", win), act("Toggle Floating", "ToggleWindowFloating", "Mod+Shift+T", win), line(),
                     act("Move to Workspace Above", "MoveColumnToWorkspaceUp", "", win), act("Move to Workspace Below", "MoveColumnToWorkspaceDown", "", win), line(),
                 ];
             }

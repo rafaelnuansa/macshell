@@ -230,8 +230,7 @@ impl Ui<'_> {
                 crate::window_closing(a, name);
                 a.close(win);
             }
-            // Out of the way: the scratchpad is what niri has in place of minimizing.
-            1 => crate::ipc::shell(a, &["scratchpad", "move"]),
+            1 => crate::ipc::shell(a, &["scratchpad", "minimize"]),
             _ => a.niri("FullscreenWindow", serde_json::Value::Null),
         })
     }
