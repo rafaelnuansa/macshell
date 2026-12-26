@@ -75,72 +75,137 @@ pub enum Pose {
     /// Taken by the pointer
     Held,
 }
-const EDGE: &str = "stroke-width='3' stroke-linejoin='round'";
+const EDGE: &str = "stroke-width='2.8' stroke-linejoin='round'";
 const DARK: &str = "#2a2030";
+
+/// Spikes around the head: where each points (degrees, 0 is up, clockwise) and how far it goes
+fn burst(tips: &[(f32, f32)]) -> String {
+    let at = |deg: f32, far: f32| { let a = deg.to_radians(); (100. + a.sin() * far, 88. - a.cos() * far) };
+    let mut d = String::new();
+    for (i, (deg, far)) in tips.iter().enumerate() {
+        let before = if i == 0 { deg - 16. } else { (tips[i - 1].0 + deg) / 2. };
+        let after = tips.get(i + 1).map_or(deg + 16., |t| (t.0 + deg) / 2.);
+        let (b, t, e) = (at(before, 78.), at(*deg, *far), at(after, 78.));
+        // Full on one side and hollow on the other, as a lock of hair falls
+        let (c1, c2) = (at(before + (deg - before) * 0.45, 78. + (far - 78.) * 0.62), at(deg + (after - deg) * 0.3, 78. + (far - 78.) * 0.2));
+        d += &format!("{}{:.1} {:.1}Q{:.1} {:.1} {:.1} {:.1}Q{:.1} {:.1} {:.1} {:.1}", if i == 0 { "M" } else { "L" }, b.0, b.1, c1.0, c1.1, t.0, t.1, c2.0, c2.1, e.0, e.1);
+    }
+    d + "L150 150L50 150Z"
+}
+/// The hair before the face: its outline, the shaded locks, and the lines between them
+fn fringe(kind: &str) -> [&'static str; 3] {
+    match kind {
+        "spiky" | "crop" => [
+            "M32 114C18 52 54 16 100 16C146 16 182 52 168 114C163 105 159 95 157 84C155 97 149 106 140 112C142 99 139 86 132 74C128 89 121 99 110 106C112 93 109 81 102 71C98 87 89 99 76 106C80 93 77 83 72 74C68 89 60 101 49 107C51 97 49 90 46 84C44 97 39 107 32 114Z",
+            "M132 74C128 89 121 99 110 106C120 90 124 74 122 56Z M102 71C98 87 89 99 76 106C88 90 94 72 92 54Z M72 74C68 89 60 101 49 107C59 92 65 76 66 58Z M157 84C155 97 149 106 140 112C149 97 151 82 148 64Z",
+            "M132 74C130 62 126 50 120 40M102 71C101 58 99 46 96 36M72 74C73 62 76 50 82 40M157 84C155 70 150 56 142 46",
+        ],
+        "goku" => [
+            "M34 112C22 52 56 20 100 20C144 20 178 52 166 112C161 98 155 84 148 71C145 83 139 90 129 92C130 81 126 72 120 64C116 84 107 99 91 106C96 91 94 78 88 67C84 81 76 91 65 94C66 83 62 76 58 70C50 84 41 98 34 112Z",
+            "M120 64C116 84 107 99 91 106C104 90 110 70 108 48Z M88 67C84 81 76 91 65 94C76 81 80 66 80 50Z M148 71C145 83 139 90 129 92C137 80 140 66 138 50Z",
+            "M120 64C118 54 114 44 110 36M88 67C87 56 88 46 90 38M148 71C144 58 138 48 130 40",
+        ],
+        "duck" => [
+            "M28 116C12 50 50 10 100 10C150 10 188 50 172 116C171 134 166 148 157 158C158 134 154 108 141 86C126 76 113 70 103 58C95 72 78 80 59 86C46 108 42 134 43 158C34 148 29 134 28 116Z",
+            "M141 86C126 76 113 70 103 58C116 62 134 66 146 70C158 92 164 126 157 158C158 134 154 108 141 86Z M59 86C46 108 42 134 43 158C38 128 42 98 52 76Z",
+            "M103 58C103 42 102 28 100 14M80 66C84 50 88 36 92 24M124 64C120 50 114 36 108 24",
+        ],
+        "silver" | "gojo" => [
+            "M36 102C26 52 56 22 100 22C144 22 174 52 164 102C160 88 153 77 143 69C135 77 126 76 117 65C110 77 99 80 90 69C81 79 70 79 61 69C49 76 41 89 36 102Z",
+            "M143 69C135 77 126 76 117 65C124 66 134 60 138 46Z M90 69C81 79 70 79 61 69C72 70 82 62 86 46Z",
+            "M117 65C117 52 118 42 122 32M90 69C88 56 86 44 86 34M143 69C143 58 142 48 138 40M61 69C61 58 63 50 68 42",
+        ],
+        _ => [
+            "M28 118C12 50 50 10 101 10C152 10 189 50 172 118C172 133 167 146 159 155C159 136 155 115 148 97C146 106 140 113 131 117C134 102 131 87 124 73C120 93 109 108 93 115C98 99 97 86 92 73C84 93 71 106 57 111C60 100 58 91 54 83C48 104 44 133 42 155C33 146 28 133 28 118Z",
+            "M124 73C120 93 109 108 93 115C107 97 114 76 112 50Z M92 73C84 93 71 106 57 111C71 95 80 75 82 52Z M148 97C146 106 140 113 131 117C141 101 143 82 139 58Z M54 83C48 104 44 133 42 155C36 130 40 96 50 66Z",
+            "M124 73C122 54 116 36 107 20M92 73C92 54 95 36 101 20M54 83C54 64 62 44 76 28M148 97C149 76 143 50 130 32",
+        ],
+    }
+}
+/// An eye whose outer corner is at the right; `boy`: lower, and without the long lash
+fn eye_open(c: Col, boy: bool) -> String {
+    let h = |c: Col| format!("#{:06x}", c.to_hex());
+    let (dark, light) = (h(c.mix(Col::BLACK, 0.55)), h(c.mix(Col::WHITE, 0.5)));
+    let lash = if boy { "M-18-3C-14-18 12-20 18-5L19 1C12-12-10-12-16 2Z" } else { "M-18 0C-16-21 12-24 18-7L25-11C24-4 21-1 18 4C14-13-11-14-15 4Z" };
+    let low = if boy { 0.84 } else { 1. };
+    format!("<g transform='scale(1 {low})'><path d='M-16 2C-16-19 17-19 17 2C17 21-15 21-16 2Z' fill='#fff'/><ellipse cx='1' cy='1' rx='13' ry='17.5' fill='{dark}'/><ellipse cx='1' cy='5' rx='11.5' ry='13' fill='{}'/><ellipse cx='1' cy='11' rx='8.5' ry='6.5' fill='{light}'/><ellipse cx='1' cy='0' rx='5.5' ry='8' fill='#1b1420'/><path d='M-12-6C-9-14 11-14 14-6C8-9-6-9-12-6Z' fill='#1b1420' opacity='.45'/><circle cx='-4.5' cy='-7' r='5.2' fill='#fff'/><circle cx='6.5' cy='8.5' r='2.7' fill='#fff'/><circle cx='-5' cy='11' r='1.5' fill='#fff' opacity='.9'/></g><path d='{lash}' fill='{DARK}'/><path d='M7 {}Q13 {} 16 {}' fill='none' stroke='{DARK}' stroke-width='1.8' stroke-linecap='round'/>", h(c), 19. * low, 18. * low, 13. * low)
+}
+const BOYS: [&str; 9] = ["sora", "ren", "luffy", "zoro", "naruto", "sasuke", "kakashi", "goku", "tanjiro"];
 
 /// What is behind the body, and what is before it: hair and ears, then face and fringe
 fn head(w: &Who, mood: Mood, music: bool) -> (String, String) {
     let h = |c: Col| format!("#{:06x}", c.to_hex());
     let (hair, eye) = (Col::hex(w.hair), Col::hex(w.eyes));
-    let (dark, light, line) = (h(hair.mix(Col::BLACK, 0.2)), h(hair.mix(Col::WHITE, 0.4)), h(hair.mix(Col::BLACK, 0.62)));
+    // Shade and light lean to blue and to white; black hair would lose its shape in pure black.
+    let (dark, deep) = (h(hair.mix(Col::hex(0x2a1c4a), 0.28)), h(hair.mix(Col::hex(0x2a1c4a), 0.42)));
+    let (light, line) = (h(hair.mix(Col::WHITE, 0.62)), h(hair.mix(Col::hex(0x1c1024), 0.74)));
     let (hair, cloth) = (h(hair), h(Col::hex(if w.outfit.is_empty() { w.cloth } else { w.trim })));
+    let pen = "stroke-width='2.6' stroke-linejoin='round'";
+    let twice = |d: &str| format!("<g>{d}</g><g transform='matrix(-1 0 0 1 200 0)'>{d}</g>");
+    let bob = "<path d='M26 88C8 128 10 158 26 176C32 174 36 170 38 166C42 174 52 180 62 178C68 174 72 168 74 160H126C128 168 132 174 138 178C148 180 158 174 162 166C164 170 168 174 174 176C190 158 192 128 174 88Z'/>";
+    let bob = if BOYS.contains(&w.id) { "<path d='M30 88C20 120 24 146 36 164C42 160 45 156 47 150C50 158 54 163 60 166H140C146 163 150 158 153 150C155 156 158 160 164 164C176 146 180 120 170 88Z'/>" } else { bob };
+    // The ground of them in the shade, the tips in the light
+    let spikes = |l: &[(f32, f32)]| format!("<path fill='{hair}' d='{}'/><ellipse cx='100' cy='92' rx='79' ry='76' fill='{dark}' stroke='none' opacity='.8'/>", burst(l));
     let back = match w.head {
-        "tails" => format!("<path d='M44 66C8 60-4 112 12 176C16 190 24 196 28 188C36 164 36 128 54 100Z M156 66C192 60 204 112 188 176C184 190 176 196 172 188C164 164 164 128 146 100Z'/><circle cx='40' cy='72' r='9' fill='{cloth}'/><circle cx='160' cy='72' r='9' fill='{cloth}'/>"),
-        "pony" => format!("<path d='M150 40C196 30 206 96 184 150C180 164 170 166 168 156C172 120 166 90 140 70Z'/><path d='M38 96C32 126 36 150 50 160L150 160C164 150 168 126 162 96Z'/><circle cx='150' cy='46' r='10' fill='{cloth}'/>"),
-        "hime" => "<path d='M34 90C24 140 24 190 30 226L64 230L136 230L170 226C176 190 176 140 166 90Z'/>".into(),
-        "long" | "fox" => "<path d='M34 96C26 140 22 176 34 206C60 214 140 214 166 206C178 176 174 140 166 96Z'/>".into(),
-        "bun" => "<circle cx='52' cy='36' r='22'/><circle cx='148' cy='36' r='22'/><path d='M38 96C34 124 36 146 46 158L154 158C164 146 166 124 162 96Z'/>".into(),
-        // Spikes take the colour of the fringe, or they would look like a shadow.
-        "spiky" => format!("<path fill='{hair}' d='M30 120L14 96L34 88L14 58L42 60L38 26L68 38L80 4L100 28L124 2L134 36L164 24L160 60L188 56L168 88L188 98L168 120Q100 150 30 120Z'/>"),
-        "duck" => format!("<path fill='{hair}' d='M40 122L18 112L36 98L8 84L36 74L14 46L46 54L48 22L74 38L100 12L126 36L152 20L152 54L186 44L166 76L194 86L166 98L182 114L160 124Z'/>"),
-        "goku" => format!("<path fill='{hair}' d='M44 108L4 96L36 78L0 46L42 48L30 6L72 30L84-14L110 22L144-12L140 30L184 8L162 50L200 56L166 78L194 102L156 108Z'/>"),
-        "silver" => format!("<path fill='{hair}' d='M38 106L22 82L40 72L32 40L60 46L72 8L92 32L124-8L128 28L170 0L156 38L194 32L166 64L186 86L162 106Z'/>"),
-        "gojo" => format!("<path fill='{hair}' d='M42 102L26 72L44 66L34 28L64 40L70 2L94 28L108-6L124 28L150 4L146 40L174 30L158 68L174 78L158 102Z'/>"),
-        "crop" => format!("<path fill='{hair}' d='M40 112L28 90L38 78L32 56L48 52L52 30L72 34L84 16L102 26L120 14L132 32L150 30L152 52L168 58L162 78L172 92L160 112Z'/>"),
-        "miku" => "<path d='M44 58C-6 56-10 150 2 240C22 244 34 204 38 164C42 130 48 112 56 96Z M156 58C206 56 210 150 198 240C178 244 166 204 162 164C158 130 152 112 144 96Z'/><g fill='#2b2f36' stroke='#e0457b' stroke-width='4'><rect x='30' y='54' width='18' height='26' rx='4'/><rect x='152' y='54' width='18' height='26' rx='4'/></g>".into(),
-        _ => "<path d='M38 96C32 126 36 150 50 160L150 160C164 150 168 126 162 96Z'/>".into(),
+        "tails" => bob.to_string() + &twice(&format!("<path fill='{hair}' d='M46 56C16 48-8 94-2 188C5 183 9 176 11 168C14 186 22 198 32 204C32 190 34 180 38 172C44 140 46 112 58 82Z'/><path fill='{dark}' stroke='none' d='M46 62C28 92 24 140 31 198C22 190 16 178 13 160C10 120 22 84 46 62Z'/><circle cx='45' cy='66' r='9' fill='{cloth}'/>")),
+        "miku" => twice(&format!("<path fill='{hair}' d='M44 54C8 40-10 100-4 252C6 246 12 238 14 228C18 240 26 250 36 254C34 220 40 180 46 150C50 124 52 104 58 82Z'/><path fill='{dark}' stroke='none' d='M44 60C24 96 22 170 34 248C24 240 18 230 15 214C8 150 14 92 44 60Z'/><rect x='32' y='50' width='17' height='26' rx='4' fill='#2b2f36' stroke='#e0457b'/>")),
+        "pony" => format!("{bob}<path fill='{hair}' d='M146 34C186 14 212 66 198 128C194 150 188 166 176 178C176 166 174 158 170 152C166 164 160 170 152 174C162 134 160 92 136 62Z'/><path fill='{dark}' stroke='none' d='M150 50C176 74 182 120 171 150C166 162 160 169 153 173C163 134 162 90 150 50Z'/><circle cx='149' cy='44' r='9' fill='{cloth}'/>"),
+        "hime" | "long" | "fox" => "<path d='M26 86C6 134 0 194 12 246C22 241 29 233 33 223C35 238 43 249 54 254C60 243 63 232 63 218H137C137 232 140 243 146 254C157 249 165 238 167 223C171 233 178 241 188 246C200 194 194 134 174 86Z'/>".into(),
+        "bun" => bob.to_string() + &twice(&format!("<circle cx='42' cy='28' r='24' fill='{hair}'/><path d='M26 24C32 14 46 12 54 20M30 38C38 44 50 42 56 34' fill='none' stroke-width='1.8'/>")),
+        "spiky" => spikes(&[(-122., 97.), (-98., 104.), (-74., 106.), (-50., 114.), (-28., 110.), (-6., 116.), (18., 112.), (40., 118.), (62., 109.), (86., 105.), (112., 98.)]),
+        "duck" => spikes(&[(-124., 97.), (-102., 103.), (-80., 104.), (-60., 110.), (-40., 100.), (38., 103.), (58., 112.), (80., 105.), (102., 103.), (124., 97.)]),
+        "goku" => spikes(&[(-112., 102.), (-84., 102.), (-56., 121.), (-26., 118.), (4., 110.), (34., 128.), (62., 115.), (90., 102.), (114., 100.)]),
+        "silver" => spikes(&[(-104., 94.), (-82., 100.), (-58., 106.), (-34., 108.), (-10., 114.), (14., 122.), (36., 128.), (58., 117.), (82., 104.), (104., 95.)]),
+        "gojo" => spikes(&[(-88., 93.), (-64., 103.), (-44., 112.), (-26., 116.), (-8., 122.), (10., 120.), (28., 118.), (48., 111.), (68., 102.), (92., 93.)]),
+        "crop" => spikes(&[(-114., 88.), (-92., 92.), (-70., 93.), (-50., 95.), (-30., 94.), (-10., 97.), (10., 95.), (30., 97.), (50., 94.), (70., 94.), (92., 92.), (114., 88.)]),
+        _ => bob.into(),
     };
     let ears = match w.head {
         "cat" | "fox" => {
-            let y = if w.head == "fox" { 0 } else { 10 };
-            format!("<path d='M42 74L38 {y}L86 36Z M158 74L162 {y}L114 36Z' fill='{hair}' stroke='{line}' {EDGE}/><path d='M50 58L47 {}L72 40Z M150 58L153 {}L128 40Z' fill='#ffc3cf'/>", y + 19, y + 19)
+            let y = if w.head == "fox" { -16 } else { -4 };
+            twice(&format!("<path d='M28 66C24 40 24 16 30 {y}C52 2 72 14 84 30Z' fill='{hair}' stroke='{line}' {pen}/><path d='M38 50C35 34 35 22 38 {}C52 16 62 24 70 34Z' fill='#ffb9c6'/><path d='M44 52L40 34L54 44L54 30L64 40Z' fill='{light}' opacity='.8'/>", y + 16))
         }
         _ => String::new(),
     };
-    let arc = |x: i32, d: &str| format!("<path d='{d}' transform='translate({x} 0)' fill='none' stroke='{DARK}' stroke-width='4.5' stroke-linecap='round'/>");
-    let eye = |x: i32| match mood {
-        Mood::Open | Mood::Talk | Mood::Pout => {
-            // An angry brow for the pout
-            let brow = if mood == Mood::Pout { arc(x, if x < 100 { "M-13 94L9 101" } else { "M13 94L-9 101" }) } else { String::new() };
-            format!("<ellipse cx='{x}' cy='124' rx='13' ry='17' fill='#fff'/><ellipse cx='{x}' cy='125' rx='11.5' ry='15.5' fill='{}'/><ellipse cx='{x}' cy='131' rx='9' ry='9' fill='{}'/><ellipse cx='{x}' cy='123' rx='5' ry='7.5' fill='#1d1826'/><circle cx='{}' cy='117' r='4.6' fill='#fff'/><circle cx='{}' cy='132' r='2.4' fill='#fff'/>{}{brow}", h(eye.mix(Col::BLACK, 0.3)), h(eye.mix(Col::WHITE, 0.25)), x - 4, x + 4, arc(x, "M-14 117Q0 98 14 117"))
-        }
-        Mood::Wow => format!("<circle cx='{x}' cy='124' r='15' fill='#fff' stroke='{DARK}' stroke-width='3.5'/><circle cx='{x}' cy='124' r='5.5' fill='{}'/>", h(eye.mix(Col::BLACK, 0.4))),
-        Mood::Happy => arc(x, "M-12 130Q0 108 12 130"),
-        _ => arc(x, "M-12 122Q0 136 12 122"),
+    let boy = BOYS.contains(&w.id);
+    // Drawn for the right one; the left is its mirror, with the light on the same side.
+    let arc = |d: &str| format!("<path d='{d}' fill='none' stroke='{DARK}' stroke-width='4' stroke-linecap='round'/>");
+    let one = |left: bool| {
+        let shut = "M-15-2Q0 13 16-3M14 1L19 5M9 4L12 9";
+        let e = match mood {
+            _ if w.id == "zoro" && !left => arc("M-14 2Q0 10 14 2"),
+            Mood::Open | Mood::Talk | Mood::Pout => eye_open(eye, boy),
+            Mood::Wow => format!("<circle r='16' fill='#fff' stroke='{DARK}' stroke-width='3'/><circle r='5' fill='{}'/>", h(eye.mix(Col::BLACK, 0.4))),
+            Mood::Happy => arc("M-15 6Q0-16 16 5"),
+            _ => arc(shut),
+        };
+        let brow = match mood { Mood::Pout => "M-15-27L13-34", Mood::Wow | Mood::Happy => "M-11-35Q3-41 14-34", _ => "M-12-30Q3-36 15-29" };
+        let brow = format!("<path d='{brow}' fill='none' stroke='{line}' stroke-width='{}' stroke-linecap='round'/>", if boy { 3.4 } else { 2.2 });
+        let (x, flip) = if left { (68, -1) } else { (132, 1) };
+        (format!("<g transform='translate({x} 121) scale({flip} 1)'>{e}</g>"), format!("<g transform='translate({x} 121) scale({flip} 1)' opacity='.75'>{brow}</g>"))
     };
+    let (l, r) = (one(true), one(false));
     let mouth = match mood {
-        Mood::Happy | Mood::Talk => "<path d='M90 146Q100 166 110 146Z' fill='#d8455c' stroke='#7c2436' stroke-width='2.5' stroke-linejoin='round'/>",
-        Mood::Asleep => "<ellipse cx='100' cy='151' rx='4' ry='3' fill='#b3485a'/>",
-        Mood::Wow => "<ellipse cx='100' cy='153' rx='6' ry='8' fill='#b3485a' stroke='#7c2436' stroke-width='2.5'/>",
-        Mood::Pout => "<path d='M91 153Q100 144 109 153' fill='none' stroke='#8a3a48' stroke-width='3.5' stroke-linecap='round'/>",
-        _ => "<path d='M92 148Q96 153 100 148Q104 153 108 148' fill='none' stroke='#8a3a48' stroke-width='3' stroke-linecap='round'/>",
+        Mood::Happy | Mood::Talk => "<path d='M90 143Q100 147 110 143C110 153 106 159 100 159C94 159 90 153 90 143Z' fill='#b5394c' stroke='#6b2a30' stroke-width='2' stroke-linejoin='round'/><path d='M94 155Q100 150 106 155Q100 160 94 155Z' fill='#ff8f9c'/>".into(),
+        Mood::Asleep => "<ellipse cx='100' cy='149' rx='4' ry='3.4' fill='#b3485a' stroke='#6b2a30' stroke-width='1.6'/>".into(),
+        Mood::Wow => "<ellipse cx='100' cy='150' rx='5.5' ry='7' fill='#b5394c' stroke='#6b2a30' stroke-width='2'/>".into(),
+        _ => format!("<path d='{}' fill='none' stroke='#6b2a30' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/>", if mood == Mood::Pout { "M92 151Q100 143 108 151" } else if boy { "M92 146Q100 151 108 146" } else { "M90 145Q95 151 100 146Q105 151 110 145" }),
     };
-    let fringe = match w.head {
-        "spiky" | "crop" => "M40 106C34 60 60 32 100 32C140 32 166 60 160 106L151 78L140 92L128 68L114 88L100 64L86 88L72 68L60 92L49 78Z",
-        "goku" => "M40 106C34 56 64 34 100 34C136 34 166 56 160 106L148 74L138 84L124 62L112 100L92 64L82 86L64 66L52 84Z",
-        "duck" => "M38 136C26 60 60 26 100 26C140 26 174 60 162 136L149 110L146 78L122 54L104 90L86 54L58 76L51 110Z",
-        "silver" | "gojo" => "M42 102C36 56 62 34 100 34C138 34 164 56 158 102L148 72L130 66L112 78L96 62L76 78L58 68Z",
-        _ => "M38 124C24 36 68 20 100 20C132 20 176 36 162 124C158 112 154 98 149 88C146 98 138 104 128 107C131 97 129 86 125 78C116 93 98 104 78 107C86 97 89 88 89 80C78 94 62 100 52 102C46 108 42 114 38 124Z",
-    };
+    let phones = if music { "<path d='M24 100C10-14 190-14 176 100' fill='none' stroke='#2b2b34' stroke-width='9'/><g fill='#ff5c8a' stroke='#2b2b34' stroke-width='3'><rect x='12' y='92' width='24' height='46' rx='11'/><rect x='164' y='92' width='24' height='46' rx='11'/></g>" } else { "" };
+    let sleep = if mood == Mood::Asleep { "<path d='M168 26h14l-14 16h14M188 2h10l-10 12h10' fill='none' stroke='#8fa8ff' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/>" } else { "" };
+    let blush = if matches!(mood, Mood::Happy | Mood::Pout) { ".75" } else { ".5" };
+    let [front, shade, strands] = fringe(w.head);
     let (mask, marks) = marks(w.id);
-    let phones = if music { "<path d='M36 104C30 6 170 6 164 104' fill='none' stroke='#2b2b34' stroke-width='9'/><rect x='24' y='92' width='22' height='42' rx='10' fill='#ff5c8a' stroke='#2b2b34' stroke-width='3'/><rect x='154' y='92' width='22' height='42' rx='10' fill='#ff5c8a' stroke='#2b2b34' stroke-width='3'/>" } else { "" };
-    let sleep = if mood == Mood::Asleep { "<path d='M160 40h16l-16 18h16M182 14h12l-12 14h12' fill='none' stroke='#8fa8ff' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round'/>" } else { "" };
-    let blush = if matches!(mood, Mood::Happy | Mood::Pout) { ".8" } else { ".55" };
-    (format!("<g fill='{dark}' stroke='{line}' stroke-width='3'>{back}</g>{ears}"),
-    format!("<path d='M46 98C44 146 72 170 100 172C128 170 156 146 154 98C150 50 50 50 46 98Z' fill='#ffe6d8' stroke='{line}' stroke-width='3'/>\
-<ellipse cx='62' cy='144' rx='10' ry='5.5' fill='#ff8fa3' opacity='{blush}'/><ellipse cx='138' cy='144' rx='10' ry='5.5' fill='#ff8fa3' opacity='{blush}'/>{}{}{mouth}{mask}\
-<path d='{fringe}' fill='{hair}' stroke='{line}' {EDGE}/>\
-<path d='M62 50Q82 34 108 36' fill='none' stroke='{light}' stroke-width='7' stroke-linecap='round' opacity='.8'/>{marks}{phones}{sleep}", eye(74), if w.id == "zoro" { arc(126, "M-12 124Q0 134 12 124") } else { eye(126) }))
+    let ahoge = if matches!(w.head, "short" | "long" | "bun" | "pony" | "cat") && !matches!(w.id, "luffy" | "luna" | "nami") { format!("<path d='M96 14C90-4 104-18 122-13C111-9 107 0 110 13Z' fill='{hair}' stroke='{line}' {pen}/>") } else { String::new() };
+    let face = "M38 88C33 114 36 137 55 152C71 164 88 168 100 168C112 168 129 164 145 152C164 137 167 114 162 88C152 40 48 40 38 88Z";
+    (format!("<g fill='{dark}' stroke='{line}' {pen}>{back}</g>{ears}"),
+    format!("<clipPath id='f'><path d='{face}'/></clipPath><path d='{face}' fill='#fff0e6' stroke='#7a4a48' stroke-width='2.6'/>\
+<g clip-path='url(#f)'><path d='{front}' transform='translate(0 8)' fill='#f7c4b6'/><path d='M40 140C60 168 140 168 160 140V172H40Z' fill='#fbd9cb' opacity='.7'/></g>\
+<g opacity='{blush}'><ellipse cx='52' cy='145' rx='12' ry='6.5' fill='#ff9aa8'/><ellipse cx='148' cy='145' rx='12' ry='6.5' fill='#ff9aa8'/></g><path d='M47 147l3-5M53 148l3-5M142 148l3-5M148 147l3-5' stroke='#e8687c' stroke-width='1.6' stroke-linecap='round' opacity='.8'/>\
+{}{}{mouth}<g transform='translate(-5 -5) scale(1.05 1.01)'>{mask}</g>{ahoge}\
+<path d='{front}' fill='{hair}' stroke='{line}' {pen}/><path d='{shade}' fill='{deep}' opacity='.55'/><path d='{strands}' fill='none' stroke='{line}' stroke-width='1.7' stroke-linecap='round' opacity='.6'/>\
+<path d='M42 62C48 44 60 33 76 28C69 36 65 44 63 54C59 48 57 60 53 53C51 60 46 56 42 62Z M88 25C102 21 118 24 130 31C123 32 120 37 119 45C114 38 111 46 107 37C102 44 97 32 88 34Z' fill='{light}' opacity='.75'/>\
+{}{}<g transform='translate(-18 -13) scale(1.18 1.06)'>{marks}</g>{phones}{sleep}", l.0, r.0, l.1, r.1))
 }
 /// What one is known by: under the fringe, and over it
 fn marks(id: &str) -> (&'static str, &'static str) {
@@ -166,15 +231,15 @@ pub fn bust(w: &Who, mood: Mood, music: bool) -> String {
     let (back, front) = head(w, mood, music);
     let line = format!("#{:06x}", Col::hex(w.hair).mix(Col::BLACK, 0.62).to_hex());
     let (cloth, cloth_dark) = (Col::hex(w.cloth).to_hex(), Col::hex(w.cloth).mix(Col::BLACK, 0.22).to_hex());
-    format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 224'>{back}\
-<path d='M54 224C54 186 74 172 100 172C126 172 146 186 146 224Z' fill='#{cloth:06x}' stroke='{line}' stroke-width='3'/><path d='M80 176L100 200L120 176L112 170H88Z' fill='#{cloth_dark:06x}'/><path d='M88 164V174Q100 186 112 174V164Z' fill='#f6cdb8'/>\
-{front}</svg>")
+    format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 224'><g transform='translate(11 19) scale(.89)'>{back}</g>\
+<path d='M54 224C54 186 74 172 100 172C126 172 146 186 146 224Z' fill='#{cloth:06x}' stroke='{line}' stroke-width='3'/><path d='M80 176L100 200L120 176L112 170H88Z' fill='#{cloth_dark:06x}'/><path d='M88 164V174Q100 186 112 174V164Z' fill='#f7c4b6'/>\
+<g transform='translate(11 19) scale(.89)'>{front}</g></svg>")
 }
 /// 200 by 284, standing on the lower edge
 pub fn chibi(w: &Who, mood: Mood, pose: Pose, music: bool) -> String {
     let c = |h: u32| format!("#{h:06x}");
     let shade = |h: u32, k: f32| c(Col::hex(h).mix(Col::BLACK, k).to_hex());
-    let (cloth, trim, line, skin) = (c(w.cloth), c(w.trim), shade(w.hair, 0.66), "#ffe0d0".to_string());
+    let (cloth, trim, line, skin) = (c(w.cloth), c(w.trim), c(Col::hex(w.hair).mix(Col::hex(0x1c1024), 0.76).to_hex()), "#ffe9dd".to_string());
     let deep = shade(w.cloth, 0.14);
     let (back, front) = head(w, mood, music);
     let sit = pose == Pose::Sit;
@@ -215,11 +280,14 @@ pub fn chibi(w: &Who, mood: Mood, pose: Pose, music: bool) -> String {
         let wide = if robe { format!("<path d='M{x} {}L{hx} {}L{} {}Q{cx} {} {x} {}Z' fill='{sleeve}' stroke='{line}' {EDGE}/>", y - 6., hy - 6., hx + (hx - 100.).signum() * 2., hy + 20., cy + 26., y + 12.) } else { String::new() };
         hand + &wide + &limb(&format!("M{x} {y}Q{cx} {cy} {} {}", hx + (x - hx) * 0.18, hy + (y - hy) * 0.18), &sleeve, 10.)
     };
-    let left = match pose { Pose::Jump => arm(85., 152., 62., 146., 48., 126.), Pose::Held => arm(85., 152., 66., 160., 58., 184.), Pose::Sit => arm(85., 152., 72., 172., 86., 188.), _ => arm(85., 152., 70., 166., 66., 186.) };
+    let left = match pose { Pose::Jump => arm(84., 154., 54., 164., 38., 130.), Pose::Held => arm(85., 152., 66., 160., 58., 184.), Pose::Sit => arm(85., 152., 72., 172., 86., 188.), _ => arm(85., 152., 70., 166., 66., 186.) };
     let right = match pose {
-        Pose::Wave(o) => if o { arm(115., 152., 140., 152., 150., 124.) } else { arm(115., 152., 142., 154., 160., 134.) },
-        Pose::Jump => arm(115., 152., 138., 146., 152., 126.), Pose::Held => arm(115., 152., 134., 160., 142., 184.), Pose::Sit => arm(115., 152., 128., 172., 114., 188.), _ => arm(115., 152., 130., 166., 134., 186.),
+        Pose::Wave(o) => if o { arm(116., 154., 146., 164., 160., 128.) } else { arm(116., 154., 150., 164., 172., 136.) },
+        Pose::Jump => arm(116., 154., 146., 164., 162., 130.), Pose::Held => arm(115., 152., 134., 160., 142., 184.), Pose::Sit => arm(115., 152., 128., 172., 114., 188.), _ => arm(115., 152., 130., 166., 134., 186.),
     };
+    let (none, up) = (String::new(), matches!(pose, Pose::Wave(_) | Pose::Jump));
+    let (left, left_up) = if pose == Pose::Jump { (none.clone(), left) } else { (left, none.clone()) };
+    let (right, right_up) = if up { (none, right) } else { (right, none) };
     let top = format!("<path d='M82 140C80 158 79 172 76 188H124C121 172 120 158 118 140Q100 150 82 140Z' fill='{cloth}' stroke='{line}' {EDGE}/>");
     let skirt = |f: &str, hem: &str| format!("<path d='M78 180L60 210Q100 224 140 210L122 180Q100 188 78 180Z' fill='{f}' stroke='{line}' {EDGE}/>{hem}");
     let pleats = "<path d='M88 186L80 214M100 187V217M112 186L120 214' fill='none' stroke='#000' stroke-opacity='.22' stroke-width='2.5'/>";
@@ -275,12 +343,14 @@ pub fn chibi(w: &Who, mood: Mood, pose: Pose, music: bool) -> String {
         Mood::Pout => "<path d='M158 34q8 2 8-8M178 26q-8 0-6 8M178 46q-8-2-8 8M160 50q8 0 8-6' fill='none' stroke='#ff4d5e' stroke-width='4' stroke-linecap='round'/>".into(),
         _ => String::new(),
     };
-    let dy = match pose { Pose::Sit => 38, Pose::Held => -4, _ => 0 };
+    let dy = match pose { Pose::Sit => 26, Pose::Held => -4, _ => 0 };
     // Witch hats need the room above.
-    let place = "translate(20 6) scale(.8)";
+    let place = "translate(8 18) scale(.92)";
+    // A small body under a big head
+    let low = "translate(5 57) scale(.95 .78)";
     let ground = if matches!(pose, Pose::Jump | Pose::Held) { "" } else { "<ellipse cx='100' cy='261' rx='42' ry='6' fill='#000' opacity='.2'/>" };
     let (under, over) = if sit { (String::new(), legs) } else { (legs, String::new()) };
-    format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 -14 200 284'>{ground}<g transform='translate(0 {dy})'><g transform='{place}'>{back}</g>{tail}</g>{under}<g transform='translate(0 {dy})'><path d='M93 134V148H107V134Z' fill='#f6cdb8'/>{left}{body}{right}<g transform='{place}'>{front}{hat}</g></g>{over}{extra}</svg>")
+    format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 -14 200 284'>{ground}<g transform='translate(0 {dy})'><g transform='{place}'>{back}</g><g transform='{low}'>{tail}</g></g><g transform='{low}'>{under}<g transform='translate(0 {})'><path d='M93 134V148H107V134Z' fill='#f7c4b6'/>{left}{body}<path d='M80 142Q100 176 120 142Q122 158 112 166H88Q78 158 80 142Z' fill='#1c1024' opacity='.2'/>{right}</g>{over}</g><g transform='translate(0 {dy})'><g transform='{place}'>{front}<g transform='translate(-18 -13) scale(1.18 1.06)'>{hat}</g></g></g><g transform='{low}'>{left_up}{right_up}</g>{extra}</svg>", dy as f32 / 0.78)
 }
 
 #[cfg(test)]

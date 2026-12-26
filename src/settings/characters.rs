@@ -14,6 +14,7 @@ pub fn page(p: &mut Page) {
     p.button("Own picture", "Choose…", |a| super::ask(a, false, |a, path| desk::add(a, "chibi", &path))).note("Any other character; best a PNG without background").words("anime png image file");
     p.link("Those on the desktop", "Desktop", |a| super::go(a, "desktop")).note("Who they are, and when they show");
     p.group("How they are");
+    p.choice("They speak", "anime.language", "id", &[("id", "Bahasa Indonesia"), ("en", "English")]).words("language bahasa indonesia english");
     p.choice("Talk by themselves", "anime.chatter", "some", &[("off", "Never"), ("some", "Now and then"), ("often", "Often")]).words("anime chibi speak").note("Click one to pat it, or right-click it and choose Talk");
     p.switch("Sleep at night", "anime.sleep", true).words("anime chibi").note("From 23:00 to 6:00, unless music plays");
 
@@ -46,7 +47,7 @@ pub fn page(p: &mut Page) {
     }
     p.button("Try it", "Ask", |a: &mut App| {
         crate::osd::toast(a, "Asking…", "", false);
-        brain::ask(a, "Aiko", &[(true, "Say hello in one short sentence.".into())], |a, t| crate::notify::own(a, "Aiko", &t));
+        brain::ask(a, "Aiko", &[(true, brain::tr(a, "Say hello in one short sentence.", "Sapa aku dalam satu kalimat pendek.").into())], |a, t| crate::notify::own(a, "Aiko", &t));
     }).words("ai test");
     p.foot(if s.id == "ollama" {
         "Nothing leaves this computer. The model stays in memory for five minutes after an answer."

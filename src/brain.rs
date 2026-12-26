@@ -133,6 +133,13 @@ pub fn asked(q: &str) -> Option<Deed> {
         _ => return None,
     })
 }
+/// They speak Indonesian unless English is chosen.
+pub fn id(a: &App) -> bool {
+    a.store.str("anime", "language", "id") == "id"
+}
+pub fn tr(a: &App, en: &'static str, indonesian: &'static str) -> &'static str {
+    if id(a) { indonesian } else { en }
+}
 /// Small models answer in English unless told which language it is.
 pub fn indonesian(q: &str) -> bool {
     const COMMON: [&str; 38] = ["aku", "saya", "kamu", "yang", "apa", "siapa", "dong", "ini", "itu", "mau", "gimana", "bagaimana", "kenapa", "tidak", "gak", "nggak", "bisa", "halo", "lagi", "jam", "berapa", "ada", "dan", "untuk", "buka", "tolong", "ingatkan", "selamat", "terima", "makasih", "ganti", "ubah", "lagu", "putar", "bukain", "suara", "cuaca", "kabar"];
@@ -166,7 +173,7 @@ pub fn act(a: &mut App, d: Deed) -> Option<String> {
         Deed::Next => media::next(a),
         Deed::Volume(up) => crate::audio::step(a, if up { 0.1 } else { -0.1 }),
         // shortcut: gone when the shell starts again; keep them in a file if that is missed
-        Deed::Remind(n, text) => _ = a.after(n * 60_000, move |a| crate::notify::own(a, "Reminder", &text)),
+        Deed::Remind(n, text) => _ = a.after(n * 60_000, move |a| crate::notify::own(a, tr(a, "Reminder", "Pengingat"), &text)),
     }
     None
 }
@@ -186,7 +193,7 @@ fn about(a: &App, name: &str, q: &str) -> String {
     if service(a).id != "ollama" {
         s += &format!(" Only when the user asks for one of these, add it at the very end: {DEEDS}.");
     }
-    s + if indonesian(q) { " Always answer in Indonesian (Bahasa Indonesia), casual and friendly, without a translation." } else { " Answer in the language of the user." }
+    s + if id(a) || indonesian(q) { " Always answer in Indonesian (Bahasa Indonesia), casual and friendly, without a translation." } else { " Answer in the language of the user." }
 }
 /// Sends the talk so far, (own words?, text), and gives the answer to `done`.
 pub fn ask(a: &mut App, name: &str, talk: &[(bool, String)], done: impl FnOnce(&mut App, String) + Send + 'static) {
@@ -194,7 +201,7 @@ pub fn ask(a: &mut App, name: &str, talk: &[(bool, String)], done: impl FnOnce(&
     let own = a.store.str("anime", "url", "").trim().trim_end_matches('/').to_string();
     let url = if s.id == "own" { own } else { s.url.into() };
     if !url.starts_with("http://") && !url.starts_with("https://") {
-        return done(a, "I have no address to ask. See Settings, Characters.".into());
+        return done(a, tr(a, "I have no address to ask. See Settings, Characters.", "Alamat AI-nya belum diisi. Lihat Settings, Characters.").into());
     }
     let mut l = vec![json!({ "role": "system", "content": about(a, name, talk.last().map_or("", |t| t.1.as_str())) })];
     l.extend(talk.iter().rev().take(9).rev().map(|(mine, t)| json!({ "role": if *mine { "user" } else { "assistant" }, "content": t })));
@@ -207,7 +214,7 @@ pub fn ask(a: &mut App, name: &str, talk: &[(bool, String)], done: impl FnOnce(&
     }
     let key = Some(key_file(a, s.id)).filter(|p| p.exists());
     if key.is_none() && !s.site.is_empty() {
-        return done(a, "I need a key for that first. See Settings, Characters.".into());
+        return done(a, tr(a, "I need a key for that first. See Settings, Characters.", "Aku butuh kunci API dulu. Lihat Settings, Characters.").into());
     }
     let here = s.id == "ollama";
     a.bg(move || post(&format!("{url}/chat/completions"), key, &body), move |a, r| {
@@ -215,19 +222,19 @@ pub fn ask(a: &mut App, name: &str, talk: &[(bool, String)], done: impl FnOnce(&
             Ok(t) => {
                 let (t, d) = read(&t);
                 let d = d.filter(|_| !here);
-                let nothing = if d.is_some() { "Done!" } else { "I lost my thread. Say that again?" };
+                let nothing = if d.is_some() { tr(a, "Done!", "Beres!") } else { tr(a, "I lost my thread. Say that again?", "Aku tadi melamun. Ulangi dong?") };
                 if let Some(d) = d {
                     act(a, d);
                 }
                 if t.is_empty() { nothing.into() } else { t }
             }
-            Err(0) if here => "Ollama is not running. See Settings, Characters.".into(),
-            Err(0) => "I can't reach the service. Are we online?".into(),
+            Err(0) if here => tr(a, "Ollama is not running. See Settings, Characters.", "Ollama belum jalan. Lihat Settings, Characters.").into(),
+            Err(0) => tr(a, "I can't reach the service. Are we online?", "Layanannya tidak bisa dihubungi. Internetnya nyala?").into(),
             // Gemini calls a wrong key a bad request.
-            Err(n) if matches!(n, 401 | 403) || n == 400 && s.id == "gemini" => "My key does not work. See Settings, Characters.".into(),
-            Err(404) if here => "I don't have this model yet. See Settings, Characters.".into(),
-            Err(429) => "I used up my free questions. Let's wait a little.".into(),
-            Err(n) => format!("The service gave error {n}."),
+            Err(n) if matches!(n, 401 | 403) || n == 400 && s.id == "gemini" => tr(a, "My key does not work. See Settings, Characters.", "Kunci API-nya tidak berlaku. Lihat Settings, Characters.").into(),
+            Err(404) if here => tr(a, "I don't have this model yet. See Settings, Characters.", "Modelnya belum diunduh. Lihat Settings, Characters.").into(),
+            Err(429) => tr(a, "I used up my free questions. Let's wait a little.", "Jatah gratisnya habis. Tunggu sebentar ya.").into(),
+            Err(n) => format!("{} {n}.", tr(a, "The service gave error", "Layanannya memberi kesalahan")),
         };
         done(a, text);
     });

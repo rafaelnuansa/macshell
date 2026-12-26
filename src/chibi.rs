@@ -1,6 +1,6 @@
 //! Small anime characters: they blink, sleep at night, listen along to music, wave, jump and
 //! talk, by themselves and when spoken to. Also the item "sys:anime" of the bar.
-use crate::{app::{App, Spec}, bar, brain, desktop, doll::{self, Mood, Pose}, extras, gfx::*, media, ui::*, weather};
+use crate::{app::{App, Spec}, bar, brain::{self, tr}, desktop, doll::{self, Mood, Pose}, extras, gfx::*, media, ui::*, weather};
 use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::Keysym as K, shell::wlr_layer::Anchor};
 use std::{collections::HashMap, path::Path, time::Instant};
 
@@ -154,8 +154,14 @@ fn say(a: &mut App, key: Id, text: String, act: Option<Act>) {
     }));
     redraw(a);
 }
-fn hello() -> &'static str {
-    match bar::time("%H", None).parse().unwrap_or(12) { 5..=10 => "Good morning!", 11..=17 => "Good afternoon!", 18..=22 => "Good evening!", _ => "Still awake? Rest soon!" }
+fn hello(a: &App) -> &'static str {
+    match bar::time("%H", None).parse().unwrap_or(12) {
+        5..=10 => tr(a, "Good morning!", "Selamat pagi!"),
+        11..=14 => tr(a, "Good afternoon!", "Selamat siang!"),
+        15..=17 => tr(a, "Good afternoon!", "Selamat sore!"),
+        18..=22 => tr(a, "Good evening!", "Selamat malam!"),
+        _ => tr(a, "Still awake? Rest soon!", "Belum tidur? Istirahat ya!"),
+    }
 }
 /// A click: it jumps and says something. Too many of them it does not like.
 pub fn pat(a: &mut App, key: Id) {
@@ -164,10 +170,14 @@ pub fn pat(a: &mut App, key: Id) {
     let n = c.pats.filter(|p| p.0 == key && p.2.elapsed().as_millis() < 1200).map_or(1, |p| p.1 + 1);
     c.pats = Some((key, n, Instant::now()));
     if n > 4 {
-        return say(a, key, "Hey! That's enough!".into(), Some(Act::Pout));
+        return say(a, key, tr(a, "Hey! That's enough!", "Hei! Sudah dong!").into(), Some(Act::Pout));
     }
     let round = c.round;
-    let l = [hello(), if key == 0 { "You're doing great!" } else { "Right-click me and we can talk!" }, "Ganbatte!", "Drink some water~", "Hehe, that tickles!", "Time for a short break?", "One thing at a time.", "Nya~"];
+    let l = [
+        hello(a), if key == 0 { tr(a, "You're doing great!", "Kamu hebat!") } else { tr(a, "Right-click me and we can talk!", "Klik kanan aku, kita ngobrol yuk!") },
+        tr(a, "Ganbatte!", "Semangat!"), tr(a, "Drink some water~", "Jangan lupa minum~"), tr(a, "Hehe, that tickles!", "Hihi, geli!"), tr(a, "Time for a short break?", "Istirahat sebentar yuk?"),
+        tr(a, "One thing at a time.", "Pelan-pelan saja, satu-satu."), "Nya~",
+    ];
     say(a, key, l[(round - 1) % l.len()].into(), Some(Act::Hop));
 }
 /// The pointer came over it
@@ -181,7 +191,7 @@ pub fn greet(a: &mut App, key: Id) {
 /// It is carried to another place, or put down.
 pub fn hold(a: &mut App, key: Id, on: bool) {
     a.s.chibi.held = on.then_some(key);
-    say(a, key, if on { "Whoa, where are we going?" } else { "I like it here!" }.into(), (!on).then_some(Act::Hop));
+    say(a, key, if on { tr(a, "Whoa, where are we going?", "Eh, kita mau ke mana?") } else { tr(a, "I like it here!", "Aku suka di sini!") }.into(), (!on).then_some(Act::Hop));
 }
 /// With each new minute: now and then one of those in sight says something.
 pub fn minute(a: &mut App) {
@@ -200,11 +210,11 @@ pub fn minute(a: &mut App) {
     let round = a.s.chibi.round;
     let b = &a.s.battery;
     let text = match round % 4 {
-        _ if b.present && !b.plugged && b.level <= 20 => format!("Only {}% left. Where is the charger?", b.level),
-        0 => answer(a, "music").filter(|_| media::active(a).is_some_and(|p| p.playing)).unwrap_or_else(|| "It's so quiet. Some music?".into()),
-        1 => "Don't forget to stretch!".into(),
-        2 => format!("It's {} already!", bar::time("%H:%M", None)),
-        _ => "How is it going?".into(),
+        _ if b.present && !b.plugged && b.level <= 20 => format!("{} {}%. {}", tr(a, "Battery at", "Baterai tinggal"), b.level, tr(a, "Where is the charger?", "Charger-nya mana?")),
+        0 => answer(a, "music").filter(|_| media::active(a).is_some_and(|p| p.playing)).unwrap_or_else(|| tr(a, "It's so quiet. Some music?", "Sepi nih. Putar musik yuk?").into()),
+        1 => tr(a, "Don't forget to stretch!", "Jangan lupa peregangan ya!").into(),
+        2 => format!("{} {}!", tr(a, "Already", "Sudah jam"), bar::time("%H:%M", None)),
+        _ => tr(a, "How is it going?", "Gimana, lancar?").into(),
     };
     say(a, l[round % l.len()], text, Some(Act::Wave));
 }
@@ -268,8 +278,9 @@ pub fn open_app(a: &mut App, name: &str) -> String {
     match e {
         Some(e) => {
             a.launch(&e, None);
-            format!("Here comes {}!", e.name)
+            if brain::id(a) { format!("Siap, {} dibuka!", e.name) } else { format!("Here comes {}!", e.name) }
         }
+        None if brain::id(a) => format!("Aku tidak menemukan aplikasi {name}."),
         None => format!("I can't find an app called {name}."),
     }
 }
@@ -277,29 +288,36 @@ pub fn open_app(a: &mut App, name: &str) -> String {
 fn answer(a: &mut App, q: &str) -> Option<String> {
     let b = &a.s.battery;
     Some(match topic(q) {
-        "time" => format!("It's {}.", bar::time("%H:%M", None)),
+        "time" => format!("{} {}.", tr(a, "It's", "Sekarang jam"), bar::time("%H:%M", None)),
+        "date" if brain::id(a) => {
+            // The system may have no Indonesian locale.
+            let n = |f: &str| bar::time(f, None).parse::<usize>().unwrap_or(0);
+            let day = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"][n("%w") % 7];
+            let month = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"][(n("%m") + 11) % 12];
+            format!("Hari ini {day}, {} {month}.", n("%d"))
+        }
         "date" => format!("It's {}.", bar::time("%A, %-d %B", None)),
-        "battery" if !b.present => "This computer has no battery.".into(),
-        "battery" => format!("{}%{}", b.level, if b.plugged { ", and it's plugged in." } else if b.level <= 20 { ". It needs the charger!" } else { ". That will do for now." }),
+        "battery" if !b.present => tr(a, "This computer has no battery.", "Komputer ini tidak punya baterai.").into(),
+        "battery" => format!("{}%{}", b.level, if b.plugged { tr(a, ", and it's plugged in.", ", dan sedang dicolok.") } else if b.level <= 20 { tr(a, ". It needs the charger!", ". Cepat dicas!") } else { tr(a, ". That will do for now.", ". Masih aman.") }),
         "weather" => match &a.s.weather.now {
-            Some(w) => format!("{} in {}.", weather::degrees(a, w.temp), w.city),
+            Some(w) => format!("{} {} {}.", weather::degrees(a, w.temp), tr(a, "in", "di"), w.city),
             None => {
                 weather::shown(a);
-                "Let me look outside. Ask me again in a moment!".into()
+                tr(a, "Let me look outside. Ask me again in a moment!", "Aku lihat ke luar dulu ya. Tanya lagi sebentar lagi!").into()
             }
         },
         "music" => match media::active(a) {
             Some(p) if p.playing && p.artist.is_empty() => format!("♪ {}", p.title),
-            Some(p) if p.playing => format!("♪ {} by {}", p.title, p.artist),
-            _ => "Nothing is playing.".into(),
+            Some(p) if p.playing => format!("♪ {} {} {}", p.title, tr(a, "by", "dari"), p.artist),
+            _ => tr(a, "Nothing is playing.", "Tidak ada lagu yang diputar.").into(),
         },
-        "joke" => "Why do programmers like the dark? Light attracts bugs!".into(),
-        "love" => "Ehehe… you make me blush!".into(),
-        "thanks" => "You're welcome!".into(),
-        "tired" => "Take a break. You did a lot today, and I'm proud of you.".into(),
-        "how" => "I'm great! And you?".into(),
-        "bye" => "Good night! See you soon.".into(),
-        "hello" => hello().into(),
+        "joke" => tr(a, "Why do programmers like the dark? Light attracts bugs!", "Kenapa programmer suka gelap? Soalnya terang mengundang bug!").into(),
+        "love" => tr(a, "Ehehe… you make me blush!", "Ehehe… aku jadi malu!").into(),
+        "thanks" => tr(a, "You're welcome!", "Sama-sama!").into(),
+        "tired" => tr(a, "Take a break. You did a lot today, and I'm proud of you.", "Istirahat dulu ya. Kamu sudah kerja keras hari ini, aku bangga!").into(),
+        "how" => tr(a, "I'm great! And you?", "Aku baik! Kamu gimana?").into(),
+        "bye" => tr(a, "Good night! See you soon.", "Dadah! Sampai ketemu lagi.").into(),
+        "hello" => hello(a).into(),
         _ => return None,
     })
 }
@@ -316,7 +334,7 @@ pub fn talk(a: &mut App, key: Id) {
     let margin = (0, 0, below as i32, x as i32);
     a.open_popup(Spec { size: (WIDE as u32, 60), anchor: Anchor::BOTTOM | Anchor::LEFT, margin, fade: 100, ..Spec::layer("chat", &out, view).keys(typed) }, 0., Some(|a| a.s.chibi.chat = None));
     a.s.chibi.chat = Some((key, Input::default()));
-    say(a, key, "I'm listening!".into(), Some(Act::Wave));
+    say(a, key, tr(a, "I'm listening!", "Aku dengerin!").into(), Some(Act::Wave));
 }
 fn note(a: &mut App, key: Id, mine: bool, text: &str) {
     let l = a.s.chibi.talks.entry(key).or_default();
@@ -356,13 +374,13 @@ fn tell(a: &mut App, key: Id, q: &str) {
     let name = desktop::who(a, key);
     let act = matches!(topic(q), "love" | "thanks" | "joke").then_some(Act::Hop);
     if let Some(d) = brain::asked(q) {
-        let done = if brain::indonesian(q) { "Oke, siap!" } else { "Okay, done!" };
+        let done = tr(a, "Okay, done!", "Oke, siap!");
         let text = brain::act(a, d).unwrap_or_else(|| done.into());
         return reply(a, key, text, Some(Act::Hop));
     }
     if brain::service(a).id != "off" {
         a.s.chibi.busy = Some(key);
-        say(a, key, "Hmm, let me think…".into(), None);
+        say(a, key, tr(a, "Hmm, let me think…", "Hmm, aku pikir dulu…").into(), None);
         if topic(q) == "weather" {
             weather::shown(a);
         }
@@ -374,8 +392,12 @@ fn tell(a: &mut App, key: Id, q: &str) {
     }
     a.s.chibi.round += 1;
     let odd = a.s.chibi.round % 2 == 0;
-    let text = if topic(q) == "name" { format!("I'm {name}! Nice to meet you.") } else {
-        answer(a, q).unwrap_or_else(|| if odd { "Hmm, I don't know that yet. With a language model I could, see Settings, Characters." } else { "Ask me about the time, the weather, music or the battery, or say “open Files”." }.into())
+    let text = if topic(q) == "name" { format!("{} {name}! {}", tr(a, "I'm", "Aku"), tr(a, "Nice to meet you.", "Salam kenal ya.")) } else {
+        answer(a, q).unwrap_or_else(|| if odd {
+            tr(a, "Hmm, I don't know that yet. With a language model I could, see Settings, Characters.", "Hmm, aku belum tahu. Dengan AI aku bisa, nyalakan di Settings, Characters.")
+        } else {
+            tr(a, "Ask me about the time, the weather, music or the battery, or say “open Files”.", "Tanya aku soal jam, cuaca, musik, atau baterai, atau bilang “buka Files”.")
+        }.into())
     };
     reply(a, key, text, act);
 }
@@ -410,7 +432,7 @@ fn view(a: &mut App, ui: &mut Ui) {
         ui.para(q.x + 12., q.y + 7., w, t, f.color(if mine { th.on } else { th.ink }), 14, Al::Left);
         y += h + 20.;
     }
-    ui.input(r(b.x + 8., b.bottom() - 40., b.w - 16., 32.), i, "Say something…", true, |_| {});
+    ui.input(r(b.x + 8., b.bottom() - 40., b.w - 16., 32.), i, tr(a, "Say something…", "Tulis sesuatu…"), true, |_| {});
 }
 
 #[cfg(test)]
@@ -418,7 +440,7 @@ mod tests {
     use super::*;
     #[test]
     fn understands() {
-        for (q, t) in [("What time is it?", "time"), ("jam berapa sekarang", "time"), ("Is it going to rain", "weather"), ("Halo!", "hello"), ("which", ""), ("", "")] {
+        for (q, t) in [("What time is it?", "time"), ("jam berapa sekarang", "time"), ("Is it going to rain", "weather"), ("Halo!", "hello"), ("hari apa ini", "date"), ("selamat malam", "hello"), ("which", ""), ("", "")] {
             assert_eq!(topic(q), t, "{q}");
         }
     }
