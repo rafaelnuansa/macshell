@@ -57,6 +57,7 @@ pub fn update(a: &mut App) {
     }
     crate::cat::update(a);
     crate::keys::update(a);
+    crate::playing::changed(a);
     crate::chibi::update(a);
     if is_on(a, "weather") {
         weather::shown(a);
@@ -86,16 +87,24 @@ fn long(s: u64) -> String {
         (d, h, _) => format!("{d}d {h}h"),
     }
 }
+pub fn hidden(a: &App, id: &str) -> bool {
+    a.store.get("extras", "icons").as_array().is_some_and(|l| l.iter().any(|i| i == id))
+}
+/// A turn of the wheel is another song.
+pub fn song_wheel(a: &mut App, dy: f32) {
+    let w = &mut a.s.extras.wheel;
+    *w += dy;
+    if w.abs() >= 48. {
+        let next = *w > 0.;
+        *w = 0.;
+        if next { media::next(a) } else { media::previous(a) }
+    }
+}
 /// Glyph, text, and whether it is switched on; None hides it
 fn look(a: &mut App, id: &str) -> Option<(&'static str, String, bool)> {
     let glyph = ALL.iter().find(|e| e.0 == id)?.2;
     let mut on = false;
     let (icon, text) = match id {
-        "media" => {
-            let p = media::active(a)?;
-            let t = if p.artist.is_empty() { p.title.clone() } else { format!("{} – {}", p.title, p.artist) };
-            (if p.playing { "music_note" } else { "pause" }, t)
-        }
         "weather" => {
             let n = a.s.weather.now.as_ref()?;
             (weather::icon(n.code, n.day), weather::degrees(a, n.temp))
@@ -132,8 +141,7 @@ fn look(a: &mut App, id: &str) -> Option<(&'static str, String, bool)> {
         }
         _ => (glyph, String::new()),
     };
-    let hidden = a.store.get("extras", "icons").as_array().is_some_and(|l| l.iter().any(|i| i == id));
-    Some((icon, if hidden && has_text(id) { String::new() } else { text }, on))
+    Some((icon, if hidden(a, id) && has_text(id) { String::new() } else { text }, on))
 }
 /// The title without the name of the app that many put at its end
 fn short<'a>(title: &'a str, app: &str) -> &'a str {
@@ -224,6 +232,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32, id: &str) -> f32 {
     match id {
         "title" => return title(a, ui, right),
         "user" => return user(a, ui, right),
+        "media" => return crate::playbar::bar_item(a, ui, right),
         "cat" => return crate::cat::bar_item(a, ui, right),
         "anime" => return crate::chibi::bar_item(a, ui, right),
         _ => {}
@@ -237,26 +246,17 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32, id: &str) -> f32 {
     let w = 14. + iw + tw + if tw > 0. && iw > 0. { 5. } else { 0. };
     let (x, out) = (right - w, ui.out.clone());
     let owner = format!("sys:{id}");
-    bar::button(ui, x, w, menu::is_open(a, &owner) || (id == "media" && a.popup() == crate::playing::NAME) || (id == "volume" && crate::control::is_alone(a, "sound")), move |a, n| if (id, n) == ("volume", 1) {
+    bar::button(ui, x, w, menu::is_open(a, &owner) || (id == "volume" && crate::control::is_alone(a, "sound")), move |a, n| if (id, n) == ("volume", 1) {
         crate::control::sound_click(a, &out, right)
     } else {
         act(a, id, n, &out, x)
     });
-    if matches!(id, "volume" | "brightness" | "media") {
+    if matches!(id, "volume" | "brightness") {
         ui.scroll(r(x, 0., w, bar::height()), move |a, dy| match id {
             "volume" => audio::step(a, -dy / 48. * 0.02),
-            "brightness" => {
+            _ => {
                 let v = (a.s.bright.level - dy / 48. * 0.02).clamp(0.01, 1.);
                 bright::set(a, v, true);
-            }
-            _ => {
-                let w = &mut a.s.extras.wheel;
-                *w += dy;
-                if w.abs() >= 48. {
-                    let next = *w > 0.;
-                    *w = 0.;
-                    if next { media::next(a) } else { media::previous(a) }
-                }
             }
         });
     }
@@ -271,8 +271,6 @@ fn act(a: &mut App, id: &'static str, n: u8, out: &str, x: f32) {
         return a.close_popup();
     }
     match (id, n) {
-        ("media", 1) => crate::playing::toggle(a, out, Some(x)),
-        ("media", _) => media::play_pause(a),
         ("title", _) => a.niri("CenterColumn", serde_json::json!(null)),
         ("weather", _) => shell(a, &["notifications", "toggle"]),
         ("keyboard", 3) => crate::keys::toggle_screen(a),

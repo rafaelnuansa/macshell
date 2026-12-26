@@ -343,6 +343,26 @@ fn set_volume(a: &mut App, v: f32) {
 fn shown(a: &App, id: &str) -> bool {
     a.store.get("control", "tiles").as_array().is_none_or(|l| l.iter().any(|t| t == id))
 }
+/// Layouts of the first page
+pub const LOOKS: [(&str, &str); 4] = [("cards", "Cards"), ("tiles", "Wide tiles"), ("buttons", "Buttons"), ("circles", "Circles")];
+fn look(a: &App) -> &'static str {
+    let own = a.store.str("control", "look", "theme");
+    LOOKS.iter().find(|l| l.0 == own).map_or(match a.theme.style {
+        "android17" | "material" | "chromeos" | "gnome" | "ubuntu" | "elementary" => "tiles",
+        "fluent" | "windows10" | "plasma" => "buttons",
+        _ => "cards",
+    }, |l| l.0)
+}
+/// Columns, and the height of one with the space below it
+fn grid(look: &str) -> (usize, f32) {
+    match look { "tiles" => (2, 60.), "buttons" => (3, 76.), _ => (4, 80.) }
+}
+fn player_height(art: bool) -> f32 {
+    if art { 118. } else { 64. }
+}
+fn art(a: &App) -> bool {
+    a.store.str("control", "player", "row") == "art"
+}
 fn main_height(a: &App) -> f32 {
     let (on, n) = (|id| shown(a, id), |l: &[&str]| l.iter().filter(|i| shown(a, i)).count() as f32);
     let left = n(&["wifi", "bluetooth", "power"]);
@@ -351,14 +371,18 @@ fn main_height(a: &App) -> f32 {
     let gap = if focus > 0. && squares > 0. { GAP } else { 0. };
     let top = (if left > 0. { 14. + 42. * left } else { 0. }).max(focus + gap + squares);
     let mut h = if top > 0. { top + GAP } else { 0. };
-    for (is, size) in [(on("display") && a.s.bright.present, 66.), (on("sound"), 66.), (on("media"), 64.)] {
+    let look = look(a);
+    if look != "cards" {
+        let (cols, row) = grid(look);
+        h = toggles(a).len().div_ceil(cols) as f32 * row;
+    }
+    for (is, size) in [(on("display") && a.s.bright.present, 66.), (on("sound"), 66.), (on("media"), player_height(art(a)))] {
         h += if is { size + GAP } else { 0. };
     }
-    h + 62.
+    if look == "cards" { h + 62. } else { h - GAP }
 }
-fn main(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
-    let th = ui.th;
-    let bottom = y + main_height(a);
+/// Every switch, in their order; those switched off in the settings are left out.
+fn toggles(a: &App) -> Vec<Toggle> {
     let n = &a.s.net;
     let status = if !n.wifi_on { "Off".into() } else if n.ssid.is_empty() { "Not Connected".into() } else { n.ssid.clone() };
     let wifi = Toggle { id: "Wi-Fi", icon: if n.wifi_on { "wifi" } else { "wifi_off" }, status, on: n.wifi_on, page: "wifi", flip: |a| net::set_wifi(a, !a.s.net.wifi_on) };
@@ -379,7 +403,89 @@ fn main(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
         _ => ("balance", "Automatic"),
     };
     let power = Toggle { id: "Power Mode", icon, status: status.into(), on: !matches!(p, "" | "balanced"), page: "", flip: next_profile };
-    let list: Vec<Toggle> = [("wifi", wifi), ("bluetooth", bt), ("power", power)].into_iter().filter(|t| shown(a, t.0)).map(|t| t.1).collect();
+    let plain = |id, icon, on, flip| Toggle { id, icon, status: if on { "On" } else { "Off" }.into(), on, page: "", flip };
+    let once = |id, icon, flip| Toggle { id, icon, status: String::new(), on: false, page: "", flip };
+    let focus = a.store.bool("notifications", "focus", false);
+    let focus = Toggle { id: "Focus", icon: "bedtime", status: if focus { "Do Not Disturb" } else { "Off" }.into(), on: focus, page: "", flip: |a| {
+        let on = !a.store.bool("notifications", "focus", false);
+        a.set("notifications", "focus", on.into());
+    } };
+    [
+        ("wifi", wifi), ("bluetooth", bt), ("power", power), ("focus", focus),
+        ("dark", plain("Dark Mode", "contrast", !a.theme.light, |a| sys::set_light(a, !a.theme.light))),
+        ("night", plain("Night Shift", "wb_twilight", a.s.sys.night.is_some(), |a| {
+            sys::set_night(a, a.s.sys.night.is_none());
+            a.redraw(NAME);
+        })),
+        ("awake", plain("Keep Awake", "coffee", a.s.sys.awake, |a| sys::set_awake(a, !a.s.sys.awake))),
+        ("screenshot", once("Screenshot", "screenshot_region", |a| leave_to(a, &["screenshot", "toolbar"]))),
+        ("", once("Lock", "lock", |a| leave_to(a, &["lock", "lock"]))),
+        ("", once("Settings", "settings", |a| leave_to(a, &["settings", "toggle"]))),
+    ].into_iter().filter(|t| t.0.is_empty() || shown(a, t.0)).map(|t| t.1).collect()
+}
+/// All switches alike, in 2, 3 or 4 columns; returns where they end.
+fn switches(a: &mut App, ui: &mut Ui, x: f32, y: f32, look: &str) -> f32 {
+    let th = ui.th;
+    let (cols, row) = grid(look);
+    let w = (IN - 8. * (cols - 1) as f32) / cols as f32;
+    let list = toggles(a);
+    let rows = list.len().div_ceil(cols);
+    for (i, t) in list.into_iter().enumerate() {
+        let b = r(x + (i % cols) as f32 * (w + 8.), y + (i / cols) as f32 * row, w, row);
+        let k = tint(a, ui, t.id, t.on);
+        let (page, flip) = (t.page, t.flip);
+        let fill = |over: bool| th.ink.a(if over { 0.2 } else { 0.12 }).mix(th.primary, k);
+        let ink = th.ink.mix(th.on, k);
+        if look == "tiles" {
+            let b = r(b.x, b.y, b.w, 52.);
+            let over = ui.click(b, flip);
+            let s = if over && ui.held(b) { b.inset(1.5) } else { b };
+            // Android and GNOME: round while off, squarer when on
+            ui.c.rect(s, if th.bold { 26. - 10. * k } else { 26. }, fill(over));
+            ui.glyph(r(b.x + 12., b.y, 22., b.h), t.icon, 20., ink);
+            let tw = b.w - 42. - if page.is_empty() { 8. } else { 30. };
+            let two = !t.status.is_empty();
+            ui.text(r(b.x + 42., b.y + if two { 9. } else { 17. }, tw, 18.), t.id, font(12.5).semi().color(ink), Al::Left);
+            ui.text(r(b.x + 42., b.y + 27., tw, 14.), &t.status, font(10.5).color(ink.a(0.7)), Al::Left);
+            if !page.is_empty() {
+                let q = r(b.right() - 30., b.y, 30., b.h);
+                let over = ui.click(q, move |a| go(a, page));
+                ui.glyph(q, "chevron_right", 16., ink.a(if over { 1. } else { 0.6 }));
+            }
+            continue;
+        }
+        let round = look == "circles";
+        let c = if round { r(b.cx() - 24., b.y, 48., 48.) } else { r(b.x, b.y, b.w, 44.) };
+        let split = !page.is_empty() && !round;
+        let part = if split { r(c.x, c.y, c.w - 32., c.h) } else { c };
+        let over = ui.click(part, flip);
+        ui.c.rect(if over && ui.held(part) { c.inset(1.5) } else { c }, if round { 24. } else { 8. }, fill(over));
+        if !round {
+            ui.c.border(c, 8., 1., th.ink.a(0.08));
+        }
+        ui.glyph(part, t.icon, if round { 22. } else { 19. }, ink);
+        if split {
+            let q = r(part.right(), c.y, 32., c.h);
+            let over = ui.click(q, move |a| go(a, page));
+            ui.c.rect(r(q.x, q.y + 8., 1., q.h - 16.), 0., ink.a(0.2));
+            ui.glyph(q, "chevron_right", 16., ink.a(if over { 1. } else { 0.7 }));
+        }
+        let l = r(b.x - 3., c.bottom() + 4., b.w + 6., 15.);
+        let over = !page.is_empty() && ui.click(l, move |a| go(a, page));
+        let name = if matches!(t.page, "wifi" | "bluetooth") && t.on && !matches!(t.status.as_str(), "On" | "Not Connected") { &t.status } else { t.id };
+        ui.text(l, name, font(10.5).medium().color(th.ink.a(if over { 1. } else { 0.8 })), Al::Center);
+    }
+    y + rows as f32 * row
+}
+fn main(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
+    let bottom = y + main_height(a);
+    let look = look(a);
+    if look != "cards" {
+        y = switches(a, ui, x, y, look);
+        return sliders(a, ui, x, y);
+    }
+    let mut list = toggles(a);
+    let mut rest = list.split_off(list.iter().take_while(|t| matches!(t.id, "Wi-Fi" | "Bluetooth" | "Power Mode")).count());
     let x2 = if list.is_empty() { x } else { x + HALF + GAP };
     let left = if list.is_empty() { 0. } else { 14. + 42. * list.len() as f32 };
     if left > 0. {
@@ -390,32 +496,28 @@ fn main(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
     }
 
     let mut right = 0.;
-    if shown(a, "focus") {
-    ui.card(r(x2, y, HALF, 65.), 16.);
-    let focus = a.store.bool("notifications", "focus", false);
-    toggle(a, ui, x2 + 11., y + 15.5, HALF - 20., Toggle { id: "Focus", icon: "bedtime", status: if focus { "Do Not Disturb" } else { "Off" }.into(), on: focus, page: "", flip: |a| {
-        let on = !a.store.bool("notifications", "focus", false);
-        a.set("notifications", "focus", on.into());
-    } });
-    right = 65. + GAP;
+    if rest.first().is_some_and(|t| t.id == "Focus") {
+        ui.card(r(x2, y, HALF, 65.), 16.);
+        toggle(a, ui, x2 + 11., y + 15.5, HALF - 20., rest.remove(0));
+        right = 65. + GAP;
     }
     let mut sx = x2;
-    if shown(a, "dark") {
-    square(a, ui, r(sx, y + right, QUARTER, 65.), "Dark Mode", "contrast", !th.light, |a| sys::set_light(a, !a.theme.light));
-    sx += QUARTER + GAP;
+    while rest.first().is_some_and(|t| matches!(t.id, "Dark Mode" | "Night Shift")) {
+        let t = rest.remove(0);
+        square(a, ui, r(sx, y + right, QUARTER, 65.), t.id, t.icon, t.on, t.flip);
+        sx += QUARTER + GAP;
     }
-    if shown(a, "night") {
-    let night = a.s.sys.night.is_some();
-    square(a, ui, r(sx, y + right, QUARTER, 65.), "Night Shift", "wb_twilight", night, |a| {
-        sys::set_night(a, a.s.sys.night.is_none());
-        a.redraw(NAME);
-    });
-    }
-    if shown(a, "dark") || shown(a, "night") {
+    if sx > x2 {
         right += 65. + GAP;
     }
     y += left.max(right - GAP).max(0.) + if left.max(right) > 0. { GAP } else { 0. };
 
+    sliders(a, ui, x, y);
+    for (n, t) in rest.into_iter().enumerate() {
+        square(a, ui, r(x + n as f32 * (QUARTER + GAP), bottom - 62., QUARTER, 62.), t.id, t.icon, t.on, t.flip);
+    }
+}
+fn sliders(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
     if shown(a, "display") && a.s.bright.present {
         slider(ui, y, "Display", "light_mode", a.s.bright.level, "", |a, v| bright::set(a, v, false), None);
         y += 76.;
@@ -426,25 +528,15 @@ fn main(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
     y += 76.;
     }
     if shown(a, "media") {
-        player(a, ui, r(x, y, IN, 64.));
+        let art = art(a);
+        player(a, ui, r(x, y, IN, player_height(art)), art);
     }
-
-    let mut n = -1.;
-    let mut at = || {
-        n += 1.;
-        r(x + n * (QUARTER + GAP), bottom - 62., QUARTER, 62.)
-    };
-    let awake = a.s.sys.awake;
-    if shown(a, "awake") {
-        square(a, ui, at(), "Keep Awake", "coffee", awake, |a| sys::set_awake(a, !a.s.sys.awake));
-    }
-    if shown(a, "screenshot") {
-        square(a, ui, at(), "Screenshot", "screenshot_region", false, |a| leave_to(a, &["screenshot", "toolbar"]));
-    }
-    square(a, ui, at(), "Lock", "lock", false, |a| leave_to(a, &["lock", "lock"]));
-    square(a, ui, at(), "Settings", "settings", false, |a| leave_to(a, &["settings", "toggle"]));
 }
-fn player(a: &mut App, ui: &mut Ui, b: R) {
+/// What plays in a card; `art`: larger, in the colours of the cover
+pub fn player(a: &mut App, ui: &mut Ui, b: R, art: bool) {
+    if art {
+        return large_player(a, ui, b);
+    }
     let th = ui.th;
     ui.card(b, 16.);
     let p = media::active(a);
@@ -470,6 +562,24 @@ fn player(a: &mut App, ui: &mut Ui, b: R) {
         let held = ok && ui.click(k, f) && ui.held(k);
         ui.glyph_filled(k, icon, if held { size * 0.85 } else { size }, th.ink.a(if ok { 1. } else { 0.3 }));
     }
+}
+
+fn large_player(a: &mut App, ui: &mut Ui, b: R) {
+    let old = ui.th;
+    crate::playing::glow(a, ui, b, 16.);
+    let th = ui.th;
+    ui.click(b, |a| { a.close_popup(); crate::playing::toggle(a, "", None) });
+    let p = media::active(a).cloned().unwrap_or_default();
+    crate::playing::cover(a, ui, r(b.x + 12., b.y + 12., 56., 56.), 10.);
+    let (tx, tw) = (b.x + 80., b.w - 92.);
+    ui.text(r(tx, b.y + 20., tw, 19.), if p.title.is_empty() { "Not Playing" } else { &p.title }, font(14.).bold(), Al::Left);
+    ui.text(r(tx, b.y + 40., tw, 16.), &p.artist, font(12.).color(th.dim()), Al::Left);
+    let y = b.y + 74.;
+    let keys: [(&str, f32, bool, fn(&mut App)); 3] = [("fast_rewind", 22., p.can_previous, media::previous), (if p.playing { "pause" } else { "play_arrow" }, 30., !p.title.is_empty(), media::play_pause), ("fast_forward", 22., p.can_next, media::next)];
+    for (i, (icon, size, ok, f)) in keys.into_iter().enumerate() {
+        ui.icon_button(r(b.cx() - 57. + 40. * i as f32, y, 34., 34.), icon, size, ok, f);
+    }
+    ui.th = old;
 }
 
 // ---- lists

@@ -1,5 +1,5 @@
 //! The notification center: history per app, a calendar and the weather
-use crate::{app::{App, Spec, output}, bar, gfx::*, ipc::Answer, notify::{self, Data}, ui::*, weather};
+use crate::{app::{App, Spec, output}, bar, gfx::*, media, ipc::Answer, notify::{self, Data}, ui::*, weather};
 use serde_json::Value;
 use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::Keysym as K, shell::wlr_layer::Anchor};
 use std::{collections::{HashMap, HashSet}, rc::Rc};
@@ -51,6 +51,9 @@ fn open(a: &mut App) {
     (c.win, c.shift, c.scroll, c.grown) = (win, Some(Tween::new(1., 0., 320, Ease::Out)), 0., 0);
     c.unfolded.clear();
     notify::hide_banners(a);
+    if wants_art(a) {
+        media::want_art(a);
+    }
     tick(a);
     if a.s.center.locale.is_none() {
         a.bg(locale, |a, l| {
@@ -102,11 +105,30 @@ fn view(a: &mut App, ui: &mut Ui) {
         chip(ui, x + COLUMN, y + 13., 24., "Clear All", notify::clear);
     }
     y += 36.;
+    let cards = |a: &mut App, ui: &mut Ui, mut y: f32| {
+        let player = a.store.str("calendar", "player", "off").to_string();
+        if player != "off" && media::active(a).is_some() {
+            let b = r(x, y, COLUMN, if player == "art" { 118. } else { 64. });
+            notify::tile(ui, b, false);
+            crate::control::player(a, ui, b, player == "art");
+            y = b.bottom() + 10.;
+        }
+        if a.store.bool("calendar", "show", true) {
+            y = calendar(a, ui, x, y) + 10.;
+        }
+        if a.store.bool("calendar", "weather", true) { weather_card(a, ui, x, y) + 10. } else { y }
+    };
+    let above = a.store.str("calendar", "place", "below") == "above";
+    if above {
+        y = cards(a, ui, y);
+    }
     for (key, items) in groups {
         y = stack(a, ui, x, y, key, items) + 10.;
     }
-    y = calendar(a, ui, x, y) + 10.;
-    y = weather_card(a, ui, x, y);
+    if !above {
+        y = cards(a, ui, y);
+    }
+    y -= 10.;
 
     let c = &mut a.s.center;
     c.height = y + c.scroll + 12.;
@@ -275,6 +297,30 @@ fn span(a: &App) -> (i64, i64, i64) {
 }
 
 // ---- calendar
+pub const STYLES: [(&str, &str); 3] = [("month", "Month"), ("big", "Large date"), ("week", "Week")];
+fn style(a: &App) -> &'static str {
+    let own = a.store.str("calendar", "style", "theme");
+    STYLES.iter().find(|s| s.0 == own).map_or(if matches!(a.theme.style, "android17" | "material") { "big" } else { "month" }, |s| s.0)
+}
+pub fn wants_art(a: &App) -> bool {
+    a.popup() == "notifications" && a.store.str("calendar", "player", "off") != "off"
+}
+/// Week of the year, by its Thursday as ISO 8601 has it
+fn week_number(day: i64, year: i64) -> i64 {
+    let thursday = day - (weekday(day) + 6) % 7 + 3;
+    let start = [year + 1, year, year - 1].map(|y| day_number(y, 1, 1)).into_iter().find(|s| *s <= thursday).unwrap_or(thursday);
+    (thursday - start) / 7 + 1
+}
+/// The week view: a week further, into the next month when it is there
+fn turn_week(a: &mut App, step: i64) {
+    if step == 0 {
+        return go(a, 0);
+    }
+    a.s.center.selected += step * 7;
+    let ((_, first, next), sel) = (span(a), a.s.center.selected);
+    if sel < first { go(a, -1) } else if sel >= next { go(a, 1) }
+    a.redraw("notifications");
+}
 /// Other months; 0 is today
 fn go(a: &mut App, step: i64) {
     if step == 0 {
@@ -295,11 +341,18 @@ fn go(a: &mut App, step: i64) {
 }
 fn calendar(a: &mut App, ui: &mut Ui, x: f32, y: f32) -> f32 {
     let th = ui.th;
-    let (grid, first, next) = span(a);
-    let rows = (next - grid + 6) / 7;
+    let (mut grid, first, next) = span(a);
+    let mut rows = (next - grid + 6) / 7;
     let sel = a.s.center.selected;
+    let style = style(a);
+    if style == "week" {
+        (grid, rows) = (sel - (weekday(sel) - week_start(a)).rem_euclid(7), 1);
+    }
+    let big = if style == "big" { 72. } else { 0. };
+    let numbers = if a.store.bool("calendar", "numbers", false) { 26. } else { 0. };
+    let today_look = a.store.str("calendar", "today", "circle").to_string();
     let shown = a.s.center.events.get(&sel).map_or(0, |e| e.len().min(5)) as f32;
-    let b = r(x, y, COLUMN, 26. + 24. + 6. + 20. + rows as f32 * 32. + shown * 40.);
+    let b = r(x, y, COLUMN, big + 26. + 24. + 6. + 20. + rows as f32 * 32. + shown * 40.);
     if b.y > ui.h {
         return b.bottom();
     }
@@ -308,18 +361,35 @@ fn calendar(a: &mut App, ui: &mut Ui, x: f32, y: f32) -> f32 {
     let (l, w) = (b.x + 14., b.w - 28.);
     let mut top = b.y + 13.;
     let (year, month) = a.s.center.month;
+    if big > 0. {
+        // The day that is chosen, in large
+        let d = if sel >= first && sel < next { sel } else { first };
+        ui.c.rect(r(b.x + 8., b.y + 8., b.w - 16., 70.), 14., th.primary.a(0.16));
+        ui.text(r(l + 8., b.y + 8., 80., 70.), &(d - first + 1).to_string(), font(46.).bold().color(th.primary), Al::Left);
+        let name = bar::time("%A", Some(d * 86_400 + 43_200));
+        ui.text(r(l + 78., b.y + 22., w - 80., 22.), &name, font(16.).semi(), Al::Left);
+        let n = a.s.center.events.get(&d).map_or(0, |e| e.len());
+        let note = if n > 0 { format!("{n} event{}", if n == 1 { "" } else { "s" }) } else { format!("Week {}", week_number(d, year)) };
+        ui.text(r(l + 78., b.y + 44., w - 80., 17.), &note, font(12.).color(th.dim()), Al::Left);
+        top += big;
+    }
     ui.text(r(l + 4., top, 200., 24.), &format!("{} {year}", MONTHS[month as usize - 1]), font(15.).bold().color(th.primary), Al::Left);
     for (i, (icon, step)) in [("chevron_left", -1), ("today", 0), ("chevron_right", 1)].into_iter().enumerate() {
         let q = r(l + w - 84. + 28. * i as f32, top, 28., 24.);
-        let over = ui.click(q, move |a| go(a, step));
+        let over = ui.click(q, move |a| if style == "week" { turn_week(a, step) } else { go(a, step) });
         ui.glyph(q, icon, if step == 0 { 16. } else { 20. }, th.ink.a(if over { 1. } else { 0.6 }));
     }
     top += 30.;
-    let (cell, today) = (w / 7., date(None));
+    let (cell, today) = ((w - numbers) / 7., date(None));
+    let l0 = l;
+    let l = l + numbers;
     for i in 0..7 {
         ui.text(r(l + cell * i as f32, top, cell, 20.), &WEEK[weekday(grid + i) as usize][..1], font(11.).bold().color(th.ink.a(0.55)), Al::Center);
     }
     top += 20.;
+    for i in (0..rows).filter(|_| numbers > 0.) {
+        ui.text(r(l0, top + i as f32 * 32., 22., 32.), &week_number(grid + i * 7 + 3, year).to_string(), font(10.5).color(th.ink.a(0.4)), Al::Center);
+    }
     for i in 0..rows * 7 {
         let d = grid + i;
         let q = r(l + cell * (i % 7) as f32, top + (i / 7) as f32 * 32., cell, 32.);
@@ -334,16 +404,20 @@ fn calendar(a: &mut App, ui: &mut Ui, x: f32, y: f32) -> f32 {
         } else { d - next + 1 };
         let now = d == today;
         if now || d == sel || over {
-            ui.c.rect(q.mid(28., 28.), 14., if now { th.primary } else { th.ink.a(0.14) });
+            let m = q.mid(28., 28.);
+            let round = if today_look == "square" { 7. } else { 14. };
+            if now && today_look == "ring" { ui.c.border(m, 14., 2., th.primary) } else { ui.c.rect(m, round, if now { th.primary } else { th.ink.a(0.14) }) }
         }
         let k = if !inside { 0.25 } else if weekday(d) % 6 == 0 && !now { 0.6 } else { 1. };
-        let c = if now { th.on } else { th.ink }.a(k);
+        let on = now && today_look != "ring";
+        let c = if on { th.on } else { th.ink }.a(k);
         ui.text(q, &number.to_string(), if now { font(13.).bold() } else { font(13.) }.color(c), Al::Center);
         if a.s.center.events.contains_key(&d) {
-            ui.c.rect(r(q.cx() - 2., q.y + 25., 4., 4.), 2., if now { th.on } else { th.primary });
+            ui.c.rect(r(q.cx() - 2., q.y + 25., 4., 4.), 2., if on { th.on } else { th.primary });
         }
     }
     top += rows as f32 * 32. + 6.;
+    let l = l0;
     let h24 = a.store.bool("clock", "hours24", true);
     for e in a.s.center.events.get(&sel).into_iter().flatten().take(5) {
         ui.c.rect(r(l + 4., top + 3., 3., 28.), 1.5, th.primary);
@@ -428,4 +502,15 @@ pub fn weather_card(a: &mut App, ui: &mut Ui, x: f32, y: f32) -> f32 {
         crate::ipc::shell(a, &["settings", "open", "weather"]);
     });
     b.bottom()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn weeks() {
+        for ((y, m, d), n) in [((2026, 1, 1), 1), ((2027, 1, 1), 53), ((2026, 12, 26), 52), ((2024, 12, 30), 1), ((2026, 6, 15), 25)] {
+            assert_eq!(week_number(day_number(y, m, d), y), n, "{y}-{m}-{d}");
+        }
+    }
 }

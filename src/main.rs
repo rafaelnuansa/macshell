@@ -36,6 +36,7 @@ mod keys;
 mod lock;
 mod login;
 mod media;
+mod playbar;
 mod playing;
 mod net;
 mod nerd;
@@ -89,6 +90,7 @@ pub struct State {
     pub lock: lock::State,
     pub login: login::State,
     pub media: media::State,
+    pub playbar: playbar::State,
     pub playing: playing::State,
     pub net: net::State,
     pub notes: notes::State,
@@ -162,6 +164,7 @@ pub fn setting_changed(a: &mut App, section: &str) {
         "battery" | "login" => greeter::publish(a),
         "stats" => stats::update(a),
         "ai" => ai::changed(a),
+        "media" => playing::changed(a),
         "clipboard" => clip::changed(a),
         "lock" => {
             lock::settings_changed(a);

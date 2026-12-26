@@ -43,7 +43,7 @@ impl Def {
         Def { parent: Some(parent), ..self }
     }
 }
-pub static PAGES: [Def; 34] = [
+pub static PAGES: [Def; 35] = [
     page("appearance", "Appearance", "contrast", "dark light accent colour color theme themes font corners nord dracula gruvbox catppuccin material", look::appearance).load(look::load_themes).head("Desktop"),
     page("wallpaper", "Wallpaper", "wallpaper", "background picture desktop", pictures::build).load(pictures::load),
     page("apptheme", "App Themes", "palette", "gtk icons cursor pointer font text size buttons colours apps alacritty", apptheme::page).load(apptheme::load),
@@ -56,6 +56,7 @@ pub static PAGES: [Def; 34] = [
     page("ai", "AI Usage", "smart_toy", "claude copilot opencode codex openrouter deepseek limits tokens provider", shell::ai).load(|a, on| if on { crate::ai::find_own(a); crate::ai::changed(a) }).under("plugins"),
     page("control", "Control Center", "toggle_on", "tiles modules", shell::control).under("plugins"),
     page("media", "Now Playing", "music_note", "music lyrics cover song player spotify", shell::media).under("plugins"),
+    page("calendar", "Calendar", "calendar_month", "date week month clock events now playing", shell::calendar).under("plugins"),
     page("desktop", "Desktop", "wallpaper", "widgets right click menu folder app anime clock photo gif", shell::desktop),
     page("dock", "Dock", "dock_to_bottom", "icons size hide pins", shell::dock),
     page("windows", "Compositor", "web_asset", "niri windows rules floating gaps corners blur shadow animations overview", system::windows).load(system::load_compositor),

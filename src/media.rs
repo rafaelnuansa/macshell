@@ -32,6 +32,8 @@ pub struct State {
     pub players: Vec<Player>,
     /// Cover of the active player; only loaded while something shows it
     pub art: Option<Img>,
+    /// The same for places of icon size, where the large one would look torn
+    pub small: Option<Img>,
     art_of: String,
     /// Where the active player was, in microseconds, and when
     at: Option<(i64, Instant)>,
@@ -54,13 +56,14 @@ pub fn start(a: &mut App) {
         if let Some(p) = active(a).filter(|p| p.playing) {
             a.s.media.last = p.bus.clone();
         }
-        if a.popup() == "controlCenter" || crate::desktop::seen(a, "music") {
+        if a.popup() == "controlCenter" || crate::desktop::seen(a, "music") || crate::center::wants_art(a) || crate::playbar::wants_art(a) {
             want_art(a);
         }
         crate::playing::changed(a);
         a.redraw("bar");
         crate::desktop::redraw(a, &["music", "anime"]);
         a.redraw("controlCenter");
+        a.redraw("notifications");
         a.redraw("lock");
     });
     for rule in [
@@ -71,7 +74,7 @@ pub fn start(a: &mut App) {
         dbus::watch(&c, &a.tx, &rule, move |_, _| w.send(1).is_ok());
     }
     // Someone moved in the song with another program.
-    dbus::watch(&c, &a.tx, &format!("type='signal',interface='{PLAYER}',member='Seeked',path='{PATH}'"), |tx, _| tx.send(|a| if a.popup() == crate::playing::NAME { read_position(a) }));
+    dbus::watch(&c, &a.tx, &format!("type='signal',interface='{PLAYER}',member='Seeked',path='{PATH}'"), |tx, _| tx.send(|a| if crate::playing::live(a) { read_position(a) }));
     let _ = wish.send(1);
 }
 fn read(c: &Connection) -> Option<Vec<Player>> {
@@ -108,18 +111,20 @@ pub fn want_art(a: &mut App) {
         return;
     }
     a.s.media.art_of = url.clone();
-    a.s.media.art = None;
+    (a.s.media.art, a.s.media.small) = (None, None);
     let u = url.clone();
     a.bg(move || fetch(&u), move |a, img| {
         if a.s.media.art_of == url {
-            a.s.media.art = img.map(Img::new);
+            (a.s.media.art, a.s.media.small) = img.map(|(l, s)| (Img::new(l), Img::new(s))).unzip();
             a.redraw("controlCenter");
             crate::desktop::redraw(a, &["music"]);
+            a.redraw("bar");
+            a.redraw("notifications");
             a.redraw(crate::playing::NAME);
         }
     });
 }
-fn fetch(url: &str) -> Option<tiny_skia::Pixmap> {
+fn fetch(url: &str) -> Option<(tiny_skia::Pixmap, tiny_skia::Pixmap)> {
     let data = if let Some(p) = url.strip_prefix("file://") {
         std::fs::read(plain(p)).ok()?
     } else if url.starts_with("https://") || url.starts_with("http://") {
@@ -127,7 +132,7 @@ fn fetch(url: &str) -> Option<tiny_skia::Pixmap> {
     } else {
         return None;
     };
-    decode(&data, 208, 208, true) // twice the size it has in Now Playing
+    Some((decode(&data, 320, 320, true)?, decode(&data, 64, 64, true)?)) // as large as Now Playing shows it
 }
 /// Without the %20 of URLs
 pub fn plain(s: &str) -> std::ffi::OsString {

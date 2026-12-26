@@ -313,9 +313,45 @@ pub fn media(p: &mut Page) {
     let on = bar::items(p.a).iter().any(|i| i == "sys:media");
     p.group("");
     p.switch_by("Show in the bar", on, |a, on| bar::put(a, "sys:media", on.then_some("items"))).icon("music_note").note("Click for cover, controls and lyrics, right click to pause, scroll for the next");
-    p.switch("Look for lyrics online", "media.lyrics", true).words("words text karaoke").note("Sends title and artist to lrclib.net, only while Now Playing is open");
+    p.custom("Preview", |_, _| 58., |a, ui, b| {
+        let s = b.inset(8.);
+        super::devices::strip(ui, s, 8.);
+        crate::playbar::preview(a, ui, s.inset(4.));
+    });
+    p.choice("Style in the bar", "media.bar", "icon", &crate::playbar::STYLES).words("cover ring capsule controls");
+    tone(p, "Colour", "media.color", &[], "text");
+    let or = p.a.store.num("extras", "width", 200.) as f32;
+    p.slide("Widest", "media.width", or, (80., 700., 20.), " px").words("width long title lyrics");
+    p.group("Lyrics in the bar");
+    p.switch("Sing along", "media.words", false).words("lyrics words karaoke text").note("The line that is sung takes the place of the title");
+    let off = !p.a.store.bool("media", "words", false);
+    p.switch("Karaoke", "media.karaoke", true).off(off).words("lyrics animation fill").note("The words light up as they are sung");
+    p.switch("Bold", "media.bold", false).off(off).words("lyrics");
+    p.choice("Width", "media.fit", "adapt", &[("adapt", "Fits each line"), ("fixed", "Always the same")]).off(off).words("lyrics adaptive");
+    p.choice("Long lines", "media.long", "scroll", &[("scroll", "Move along"), ("shrink", "Get smaller"), ("cut", "Are cut")]).off(off).words("lyrics scroll marquee");
+    p.foot("Needs lyrics with times. When a line begins is known, not when each word does, so the light moves evenly through it.");
+    p.group("Window");
+    let now = p.a.store.str("media", "style", "theme").to_string();
+    let at = crate::playing::STYLES.iter().position(|s| s.0 == now);
+    p.tiles("Layout", crate::playing::STYLES.iter().map(|s| s.1.to_string()).collect(), at, (100., 72.), |_, ui, b, i| crate::playing::miniature(ui, b, crate::playing::STYLES[i].0), |a, i| a.set("media", "style", crate::playing::STYLES[i].0.into())).reset("media.style").words("now playing style poster glow record");
+    p.foot("Until you choose one it follows the style of the system.");
+    p.switch("Look for lyrics online", "media.lyrics", true).words("words text karaoke").note("Sends title and artist to lrclib.net, only while Now Playing is open or the bar sings along");
     p.button("Now Playing", "Open", |a| shell(a, &["media", "toggle"]));
     p.foot("Also opens from Control Center: click the title there. Lyrics that come with the music, or in an .lrc file beside it, are used first.");
+}
+/// What the clock opens
+pub fn calendar(p: &mut Page) {
+    p.group("Calendar");
+    p.switch("Show the calendar", "calendar.show", true);
+    p.choice("Style", "calendar.style", "theme", &[("theme", "As in the style"), ("month", "Month"), ("big", "Large date"), ("week", "Week")]).words("layout");
+    p.choice("Today", "calendar.today", "circle", &[("circle", "Circle"), ("square", "Square"), ("ring", "Ring")]).words("mark");
+    p.switch("Week numbers", "calendar.numbers", false).words("iso");
+    p.choice("Place", "calendar.place", "below", &[("above", "Above notifications"), ("below", "Below them")]).words("order");
+    p.group("With it");
+    p.choice("Now Playing", "calendar.player", "off", &[("off", "Off"), ("row", "Row"), ("art", "In colours of the cover")]).words("music player media");
+    p.switch("Weather", "calendar.weather", true);
+    p.link("Clock and weather", super::def("weather").map_or("", |d| d.name), |a| super::go(a, "weather")).words("time hours seconds");
+    p.button("Calendar", "Open", |a| shell(a, &["notifications", "toggle"]));
 }
 pub fn ai(p: &mut Page) {
     let on = ai::shown(p.a);
@@ -427,6 +463,9 @@ pub fn control(p: &mut Page) {
         Some(l) => l.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
         None => TILES.iter().map(|t| t.0.into()).collect(),
     };
+    p.group("Layout");
+    p.choice("Switches", "control.look", "theme", &[("theme", "As in the style"), ("cards", "Cards"), ("tiles", "Wide tiles"), ("buttons", "Buttons"), ("circles", "Circles")]).words("style layout");
+    p.choice("Now Playing", "control.player", "row", &[("row", "Row"), ("art", "In colours of the cover")]).words("music player media");
     p.group("Controls");
     for (id, name, icon) in TILES {
         let l = on.clone();
@@ -531,7 +570,9 @@ fn page_of(id: &str) -> Option<&'static str> {
         "ai" => "ai",
         "battery" => "battery",
         "control" => "control",
-        "clock" | "sys:weather" => "weather",
+        "sys:media" => "media",
+        "clock" => "calendar",
+        "sys:weather" => "weather",
         "sys:volume" | "sys:mic" => "sound",
         "sys:keyboard" => "keyboard",
         "sys:brightness" | "sys:night" => "display",
