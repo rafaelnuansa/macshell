@@ -319,10 +319,25 @@ pub fn media(p: &mut Page) {
         super::devices::strip(ui, s, 8.);
         crate::playbar::preview(a, ui, s.inset(4.));
     });
-    p.choice("Style in the bar", "media.bar", "icon", &crate::playbar::STYLES).words("cover ring capsule controls");
+    use crate::{playbar, wave};
+    p.choice_by("Ready-made", playbar::COMBOS.iter().map(|c| c.0.to_string()).collect(), playbar::combo_at(p.a), playbar::choose).words("combination preset visualizer buttons").note("Sets everything below at once");
+    p.choice("Style in the bar", "media.bar", "icon", &playbar::STYLES).words("cover ring capsule controls");
+    let text = crate::extras::texts(p.a, "media");
+    p.switch_by("Title", text, |a, on| crate::extras::set_text(a, "media", on)).words("text name hide show");
+    let own = p.a.store.str("media", "bar", "icon") == "controls";
+    p.choice("Buttons after it", "media.keys", "off", &[("off", "None"), ("play", "Play"), ("all", "All three")]).off(own).words("controls previous next pause");
     tone(p, "Colour", "media.color", &[], "text");
     let or = p.a.store.num("extras", "width", 200.) as f32;
     p.slide("Widest", "media.width", or, (80., 700., 20.), " px").words("width long title lyrics");
+    p.group("Visualizer");
+    let have = wave::installed();
+    p.choice("Look", "media.wave", "off", &wave::STYLES).off(!have).words("visualizer spectrum equalizer bars wave cava");
+    let off = p.a.store.str("media", "wave", "off") == "off" || !have;
+    p.choice("Place", "media.waveAt", "after", &[("before", "Before the title"), ("after", "After it"), ("behind", "Behind it")]).off(off).words("visualizer");
+    let behind = p.a.store.str("media", "waveAt", "after") == "behind";
+    p.slide("Width", "media.waveWidth", 44., (24., 160., 4.), " px").off(off || behind).words("visualizer");
+    tone(p, "Visualizer colour", "media.waveColor", &[], "accent");
+    p.foot(if have { "Moves with what the computer plays, and only while music plays. Takes a little more power." } else { "Needs the package cava." });
     p.group("Lyrics in the bar");
     p.switch("Sing along", "media.words", false).words("lyrics words karaoke text").note("The line that is sung takes the place of the title");
     let off = !p.a.store.bool("media", "words", false);
@@ -336,9 +351,20 @@ pub fn media(p: &mut Page) {
     let at = crate::playing::STYLES.iter().position(|s| s.0 == now);
     p.tiles("Layout", crate::playing::STYLES.iter().map(|s| s.1.to_string()).collect(), at, (100., 72.), |_, ui, b, i| crate::playing::miniature(ui, b, crate::playing::STYLES[i].0), |a, i| a.set("media", "style", crate::playing::STYLES[i].0.into())).reset("media.style").words("now playing style poster glow record");
     p.foot("Until you choose one it follows the style of the system.");
+    side(p, "media", ["media.place", "media.shape", "media.wide", "media.glass", "media.dim"]);
     p.switch("Look for lyrics online", "media.lyrics", true).words("words text karaoke").note("Sends title and artist to lrclib.net, only while Now Playing is open or the bar sings along");
     p.button("Now Playing", "Open", |a| shell(a, &["media", "toggle"]));
     p.foot("Also opens from Control Center: click the title there. Lyrics that come with the music, or in an .lrc file beside it, are used first.");
+}
+/// Popup on the bar, or a panel at the side of the screen
+fn side(p: &mut Page, part: &str, [place, shape, wide, glass, dim]: [&'static str; 5]) {
+    p.choice("Opens", place, "bar", &[("bar", "On the bar"), ("left", "At the left"), ("right", "At the right")]).words("offcanvas sidebar panel drawer side popup");
+    let off = crate::panel::place(p.a, part).is_none();
+    p.choice("Shape", shape, "float", &[("float", "Floating"), ("edge", "At the edge")]).off(off).under().words("offcanvas sidebar");
+    p.slide("Width", wide, 360., (320., 520., 10.), " px").off(off).under().words("offcanvas sidebar");
+    let now = (p.a.theme.glass.3 * 100.).round();
+    p.slide("Opacity", glass, now, (20., 100., 5.), "%").off(off).under().words("offcanvas transparency");
+    p.slide("Darken the rest", dim, 0., (0., 70., 5.), "%").off(off).under().words("offcanvas backdrop dim");
 }
 /// What the clock opens
 pub fn calendar(p: &mut Page) {
@@ -421,14 +447,17 @@ pub fn dock(p: &mut Page) {
         p.pick("Goes away after", "dock.leave", 2.5, &[(0.5, "0.5 s"), (1., "1 s"), (2.5, "2.5 s"), (5., "5 s")]).words("hide delay");
     }
     p.group("Look");
+    let now = dock::style(p.a).to_string();
+    p.tiles("Style", dock::STYLES.iter().map(|s| s.1.to_string()).collect(), dock::STYLES.iter().position(|s| s.0 == now), (100., 60.), |_, ui, b, i| dock::miniature(ui, b, dock::STYLES[i].0), |a, i| a.set("dock", "style", dock::STYLES[i].0.into())).reset("dock.style").words("full width taskbar islands notch floating layout");
+    p.choice("Apps", "dock.align", "center", &[("left", "At the left"), ("center", "In the middle")]).off(now != "full").note("At the left they don't grow under the pointer").words("alignment full width taskbar");
     p.slide("Opacity", "dock.opacity", 45., (0., 100., 5.), "%").words("transparency background").note("0 shows only the icons");
     p.slide("Corners", "dock.corner", 20., (0., 36., 2.), " px").words("radius round");
     p.choice("Icons", "dock.icons", "theme", &[("theme", "Style"), ("plain", "As they are"), ("circle", "Round"), ("mono", "One colour"), ("nerd", "Nerd Font")]).words("shape circle android nerd white mono");
     let flat = matches!(p.a.store.str("dock", "icons", "theme"), "mono" | "nerd");
     p.choice("Colour of the icons", "dock.tint", "text", &TINTS).off(!flat).words("white accent color");
     p.choice("Under the pointer", "dock.hover", "theme", &[("theme", "Style"), ("plate", "Plate"), ("none", "Nothing")]).words("hover highlight");
-    let attached = matches!(p.a.theme.style, "fluent" | "windows10");
-    p.switch("At the very edge", "dock.attach", attached).words("attach taskbar screen gap floating");
+    let attached = now == "full" || matches!(p.a.theme.style, "fluent" | "windows10");
+    p.switch("At the very edge", "dock.attach", attached).off(now == "notch").words("attach taskbar screen gap floating");
     p.choice("Mark of open apps", "dock.mark", "dot", &[("dot", "Dot"), ("line", "Line"), ("none", "None")]).words("indicator running");
     p.group("");
     p.switch("Show running apps", "dock.running", true).note("Also those that are not kept in the Dock");
@@ -467,6 +496,9 @@ pub fn control(p: &mut Page) {
     p.group("Layout");
     p.choice("Switches", "control.look", "theme", &[("theme", "As in the style"), ("cards", "Cards"), ("tiles", "Wide tiles"), ("buttons", "Buttons"), ("circles", "Circles")]).words("style layout");
     p.choice("Now Playing", "control.player", "row", &[("row", "Row"), ("art", "In colours of the cover")]).words("music player media");
+    side(p, "control", ["control.place", "control.shape", "control.wide", "control.glass", "control.dim"]);
+    let popup = crate::panel::place(p.a, "control").is_none();
+    p.switch("Devices and apps below", "control.mixer", true).off(popup).under().words("sound mixer volume offcanvas");
     p.group("Controls");
     for (id, name, icon) in TILES {
         let l = on.clone();

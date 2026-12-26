@@ -46,6 +46,8 @@ mod notify;
 mod osd;
 mod plugins;
 mod polkit;
+mod panel;
+mod wave;
 mod scratch;
 mod settings;
 mod shot;
@@ -93,6 +95,7 @@ pub struct State {
     pub media: media::State,
     pub playbar: playbar::State,
     pub playing: playing::State,
+    pub wave: wave::State,
     pub net: net::State,
     pub notes: notes::State,
     pub notify: notify::State,

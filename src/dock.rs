@@ -40,13 +40,61 @@ fn special(key: &str) -> Option<(&'static str, &'static str)> {
         _ => None,
     }
 }
+/// Shapes of the plate behind the icons
+pub const STYLES: [(&str, &str); 5] = [("float", "Floating"), ("full", "Full width"), ("notch", "Notch"), ("islands", "Islands"), ("tiles", "Tiles")];
+pub fn style(a: &App) -> &'static str {
+    let own = a.store.str("dock", "style", "float");
+    STYLES.iter().find(|s| s.0 == own).map_or("float", |s| s.0)
+}
 /// Distance to the screen edge; the taskbar of Windows has none.
 fn floor(a: &App) -> f32 {
-    if a.store.bool("dock", "attach", matches!(a.theme.style, "fluent" | "windows10")) { 0. } else { 6. }
+    let style = style(a);
+    if style == "notch" || a.store.bool("dock", "attach", style == "full" || matches!(a.theme.style, "fluent" | "windows10")) { 0. } else { 6. }
+}
+/// A notch hangs on the edge with hollow corners at its foot.
+fn notch(b: R, k: f32, round: f32) -> Option<tiny_skia::Path> {
+    let (l, t, e, f) = (b.x, b.y, b.right(), b.bottom());
+    let mut p = tiny_skia::PathBuilder::new();
+    p.move_to(l - k, f);
+    p.quad_to(l, f, l, f - k);
+    p.line_to(l, t + round);
+    p.quad_to(l, t, l + round, t);
+    p.line_to(e - round, t);
+    p.quad_to(e, t, e, t + round);
+    p.line_to(e, f - k);
+    p.quad_to(e, f, e + k, f);
+    p.close();
+    p.finish()
+}
+/// The styles in small, for the settings
+pub fn miniature(ui: &mut Ui, b: R, style: &str) {
+    let ink = ui.th.ink;
+    let p = b.inset(6.);
+    ui.c.rect(p, 7., ink.a(0.08));
+    let (c, n) = (ink.a(0.28), 5);
+    let (z, y) = (8., p.bottom() - 15.);
+    let x = p.cx() - (n as f32 * (z + 3.) - 3.) / 2.;
+    let row = r(x - 4., y - 4., n as f32 * (z + 3.) + 5., z + 8.);
+    match style {
+        "full" => ui.c.rect(r(p.x, row.y, p.w, p.bottom() - row.y), 3., c),
+        "notch" => if let Some(q) = notch(r(row.x, row.y, row.w, p.bottom() - row.y), 5., 5.) { ui.c.path(&q, c) },
+        "islands" => for q in [r(row.x - 2., row.y, 36., row.h), r(row.x + 37., row.y, row.w - 35., row.h)] { ui.c.rect(q, 5., c) },
+        "tiles" => {}
+        _ => ui.c.rect(row, 5., c),
+    }
+    for i in 0..n {
+        let q = r(x + (z + 3.) * i as f32 + if style == "islands" && i > 2 { 2. } else if style == "islands" { -2. } else { 0. }, y, z, z);
+        if style == "tiles" {
+            ui.c.rect(r(q.x - 1., q.y - 3., z + 2., z + 6.), 3., c);
+        }
+        ui.c.rect(q.inset(if style == "tiles" { 1. } else { 0. }), 2.5, ui.th.primary);
+    }
 }
 /// How much an icon grows under the pointer
 fn peak(a: &App) -> f32 {
-    if a.store.bool("dock", "magnify", true) && !a.theme.calm { a.store.num("dock", "zoom", 1.6) as f32 } else { 1. }
+    // In the corner of the screen the row would grow out of it.
+    let corner = style(a) == "full" && a.store.str("dock", "align", "center") == "left";
+    if a.store.bool("dock", "magnify", true) && !a.theme.calm && !corner { a.store.num("dock", "zoom", 1.6) as f32 } else { 1. }
 }
 /// "covered": hides under windows, "always", or "hidden": only by the shortcut or the edge
 fn mode(a: &App) -> &str {
@@ -286,7 +334,8 @@ fn arrange(slots: &[String], size: f32, pointer: f32, grow: f32) -> Row {
     let mut o = Row { x: vec![], w: vec![], k: vec![], left: 0., total: 0., rest };
     for key in slots {
         let w = rest_width(key, size);
-        let d = (at + w / 2. - p).abs();
+        // Counted from the pointer itself, which can be far away on a Dock over the full width
+        let d = (at + w / 2. - pointer).abs();
         let k = if key == "|" || d >= REACH { 1. } else { 1. + grow * (std::f32::consts::PI * d / (2. * REACH)).cos().powi(2) };
         if p >= at {
             anchor = sum + ((p - at) / w).min(1.) * w * k;
@@ -338,19 +387,55 @@ fn view(a: &mut App, ui: &mut Ui) {
     let pin = drag.as_ref().map_or_else(|| pins(a), |d| d.3.clone());
     let keys = slots(a, &pin);
     let row = arrange(&keys, size, pointer, (peak - 1.) * amount);
-    ui.resize(row.rest + 2. * SIDE, (size * peak + 75.).max(175.));
-    let origin = SIDE;
+    let style = style(a);
+    let screen = a.out(&out).w as f32;
+    ui.resize(if style == "full" { screen } else { row.rest + 2. * SIDE }, (size * peak + 75.).max(175.));
+    let origin = match style {
+        "full" if a.store.str("dock", "align", "center") == "left" => floor + PAD + 4.,
+        "full" => ((ui.w - row.rest) / 2.).round(),
+        _ => SIDE,
+    };
     let th = ui.th;
-    let g = r(origin + row.left - PAD, ui.h - floor - bar_h + s * (bar_h + floor + 8.), row.total + PAD * 2., bar_h);
+    let top = ui.h - floor - bar_h + s * (bar_h + floor + 8.);
+    let g = if style == "full" { r(floor, top, ui.w - 2. * floor, bar_h) } else { r(origin + row.left - PAD, top, row.total + PAD * 2., bar_h) };
     let (corner, thick) = (a.store.num("dock", "corner", 20.) as f32, a.store.num("dock", "opacity", 45.) as f32 / 100.);
-    if thick > 0. {
-        ui.c.shadow(g, corner, 14., 3., 0.22 * (1. - s));
+    let c = if th.kit == Kit::Mac { if th.light { th.bar } else { th.glass } } else { th.base }.a(thick);
+    let edge = if th.light && th.kit == Kit::Mac { Col::WHITE.a(0.6) } else { th.edge };
+    if thick > 0. && style == "notch" {
         ui.blur(g, corner);
-        // At the edge the lower corners are cut off.
-        let g = if floor == 0. { r(g.x, g.y, g.w, g.h + corner + 2.) } else { g };
-        let c = if th.kit == Kit::Mac { if th.light { th.bar } else { th.glass } } else { th.base };
-        ui.c.rect(g, corner, c.a(thick));
-        ui.c.border(g, corner, th.line, if th.light && th.kit == Kit::Mac { Col::WHITE.a(0.6) } else { th.edge });
+        if let Some(p) = notch(g, corner.clamp(6., 18.), corner.min(bar_h / 2.)) {
+            ui.c.path(&p, c);
+            ui.c.stroke(&p, th.line, edge);
+        }
+    } else if thick > 0. {
+        let mut plates = vec![];
+        match style {
+            // One for the apps, one for those that only run, one for the Trash
+            "islands" => {
+                let mut from = 0;
+                for i in 0..=keys.len() {
+                    if i == keys.len() || keys[i] == "|" {
+                        if i > from {
+                            let (l, e) = (row.x[from], row.x[i - 1] + row.w[i - 1]);
+                            plates.push(r(origin + l - PAD + 2., g.y, e - l + 2. * PAD - 4., bar_h));
+                        }
+                        from = i + 1;
+                    }
+                }
+            }
+            "tiles" => plates.extend((0..keys.len()).filter(|i| keys[*i] != "|").map(|i| r(origin + row.x[i] + 1., g.y, row.w[i] - 2., bar_h))),
+            _ => plates.push(g),
+        }
+        let flat = style == "full" && floor == 0.;
+        for g in plates {
+            let corner = if flat { 0. } else { corner.min(g.w / 2.) };
+            ui.c.shadow(g, corner, 14., 3., 0.22 * (1. - s));
+            ui.blur(g, corner);
+            // At the edge the lower corners are cut off.
+            let g = if flat { r(g.x - 2., g.y, g.w + 4., g.h + 2.) } else if floor == 0. { r(g.x, g.y, g.w, g.h + corner + 2.) } else { g };
+            ui.c.rect(g, corner, c);
+            ui.c.border(g, corner, th.line, edge);
+        }
     }
 
     // The pointer area reaches up over grown icons, and down to the screen edge.
@@ -378,6 +463,9 @@ fn view(a: &mut App, ui: &mut Ui) {
     for (i, key) in keys.iter().enumerate() {
         let (x, w) = (origin + row.x[i], row.w[i]);
         if key == "|" {
+            if matches!(style, "islands" | "tiles") {
+                continue;
+            }
             ui.c.rect(r(x + w / 2. - 0.5, g.y + (bar_h - size) / 2. + 2., 1., size - 4.), 0., th.ink.a(0.28));
             continue;
         }

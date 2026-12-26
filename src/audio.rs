@@ -108,7 +108,7 @@ fn streams(v: &Value, input: bool) -> Vec<Stream> {
         let name = [p("application.name"), p("node.name"), p("media.name")].into_iter().find(|s| !s.is_empty())?;
         let title = p("media.name");
         // Level meters listen too, and short sounds of the desktop are gone at once.
-        if title.contains("Peak detect") || p("application.id") == "org.PulseAudio.pavucontrol" || p("media.role") == "event" {
+        if title.contains("Peak detect") || name == "cava" || p("application.id") == "org.PulseAudio.pavucontrol" || p("media.role") == "event" {
             return None;
         }
         let plain = ["playback", "audiostream", "audio stream", "record", "recordstream"].contains(&title.to_lowercase().as_str()) || title == name;

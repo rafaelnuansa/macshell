@@ -1,5 +1,5 @@
 //! Now Playing in the bar: several looks, and the lyrics sung along
-use crate::{app::App, bar, battery::arc, extras, gfx::*, media, playing, ui::*};
+use crate::{app::App, bar, battery::arc, extras, gfx::*, media, playing, ui::*, wave};
 
 pub const STYLES: [(&str, &str); 7] = [("icon", "Icon"), ("cover", "Cover"), ("lines", "Two lines"), ("pill", "Capsule"), ("ring", "Ring"), ("controls", "Buttons"), ("text", "Text only")];
 #[derive(Default)]
@@ -21,6 +21,41 @@ pub fn sings(a: &App) -> bool {
 }
 pub fn wants_art(a: &App) -> bool {
     on(a) && matches!(style(a), "cover" | "lines" | "ring" | "pill")
+}
+/// The visualizer: its look, or None
+fn wave_of(a: &App) -> Option<&str> {
+    Some(a.store.str("media", "wave", "off")).filter(|w| *w != "off" && bar::side().is_none())
+}
+pub fn waves(a: &App) -> bool {
+    on(a) && wave_of(a).is_some()
+}
+/// Ready-made looks of the bar: style, title, visualizer, where that is, buttons, lyrics
+pub const COMBOS: [(&str, [&str; 6]); 8] = [
+    ("Title", ["icon", "on", "off", "after", "off", ""]),
+    ("Cover and buttons", ["cover", "on", "off", "after", "all", ""]),
+    ("Visualizer", ["cover", "off", "bars", "after", "off", ""]),
+    ("Cover, visualizer, play", ["cover", "on", "bars", "after", "play", ""]),
+    ("Title on the visualizer", ["cover", "on", "fill", "behind", "off", ""]),
+    ("Karaoke", ["cover", "on", "mirror", "before", "off", "on"]),
+    ("Small player", ["ring", "off", "mirror", "after", "all", ""]),
+    ("Everything", ["ring", "on", "bars", "before", "all", "on"]),
+];
+fn combo(a: &App) -> [&str; 6] {
+    let s = |k, or| a.store.str("media", k, or);
+    [s("bar", "icon"), if extras::texts(a, "media") { "on" } else { "off" }, s("wave", "off"), s("waveAt", "after"), s("keys", "off"), if a.store.bool("media", "words", false) { "on" } else { "" }]
+}
+pub fn combo_at(a: &App) -> Option<usize> {
+    let now = combo(a);
+    // Where a visualizer would be says nothing while there is none.
+    COMBOS.iter().position(|c| (0..6).all(|i| c.1[i] == now[i] || i == 3 && now[2] == "off"))
+}
+pub fn choose(a: &mut App, i: usize) {
+    let c = COMBOS[i].1;
+    for (k, v) in ["bar", "", "wave", "waveAt", "keys"].into_iter().zip(c).filter(|k| !k.0.is_empty()) {
+        a.set("media", k, v.into());
+    }
+    a.set("media", "words", (c[5] == "on").into());
+    extras::set_text(a, "media", c[1] == "on");
 }
 /// How often it has to look at the time, in milliseconds
 pub fn pace(a: &App) -> Option<u64> {
@@ -96,7 +131,15 @@ pub fn draw(a: &mut App, ui: &mut Ui, s: &Song, right: f32, still: bool) -> f32 
     let lead = match style.as_str() { "text" => 0., "controls" => 66., "icon" => 17., _ => z };
     let gap = if tw > 0. && lead > 0. { 6. } else { 0. };
     let pad = if style == "pill" { 9. } else { 7. };
-    let w = 2. * pad + lead + gap + tw;
+    // What comes with it: the visualizer, and buttons at the end
+    let wave = wave_of(a).map(String::from);
+    let place = a.store.str("media", "waveAt", "after").to_string();
+    let behind = place == "behind" && tw > 0.;
+    let ww = if wave.is_some() && !behind { a.store.num("media", "waveWidth", 44.) as f32 } else { 0. };
+    let wg = if ww > 0. { 7. } else { 0. };
+    let kw = match a.store.str("media", "keys", "off") { _ if style == "controls" => 0., "all" => 66., "play" => 24., _ => 0. };
+    let first = if place == "before" { ww + wg } else { 0. };
+    let w = 2. * pad + lead + gap + tw + ww + wg + if kw > 0. { kw + 4. } else { 0. };
     let x = right - w;
     let (out, open) = (ui.out.clone(), a.popup() == playing::NAME);
     if !still {
@@ -123,20 +166,23 @@ pub fn draw(a: &mut App, ui: &mut Ui, s: &Song, right: f32, still: bool) -> f32 
                 if let Some(p) = arc(at.cx(), at.cy(), z / 2. - 1., k) { ui.c.stroke(&p, 2., c) }
             }
         }
-        "controls" => {
-            let keys: [(&str, fn(&mut App)); 3] = [("fast_rewind", media::previous), (if s.playing { "pause" } else { "play_arrow" }, media::play_pause), ("fast_forward", media::next)];
-            for (i, (icon, act)) in keys.into_iter().enumerate() {
-                let b = r(x + pad + 22. * i as f32, 0., 22., h);
-                let over = !still && ui.click(b, act);
-                ui.glyph_filled(b, icon, if i == 1 { 20. } else { 16. }, color.a(if over { 1. } else { 0.85 }));
-            }
-        }
+        "controls" => keys(ui, x + pad, true, s.playing, color, still),
         _ => {}
+    }
+    if kw > 0. {
+        keys(ui, right - pad - kw + 2., kw > 30., s.playing, color, still);
+    }
+    if let Some(k) = wave {
+        let c = crate::skins::tone(&th, a.store.str("media", "waveColor", "accent")).unwrap_or(th.primary);
+        let high = (h - 14.).min(20.);
+        let at = x + pad + lead + if place == "before" { if lead > 0. { 7. } else { 0. } } else { gap + tw + wg };
+        let b = if behind { r(x + pad + lead + gap, 3., tw, h - 6.) } else { r(at, cy - high / 2., ww, high) };
+        wave::draw(a, ui, b, &k, if behind { c.a(0.4) } else { c }, still);
     }
     if tw <= 0. {
         return w;
     }
-    let b = r(x + pad + lead + gap, if two { cy - 13. } else { 0. }, tw, if two { 14. } else { h });
+    let b = r(x + pad + lead + gap + first, if two { cy - 13. } else { 0. }, tw, if two { 14. } else { h });
     if two {
         ui.text(r(b.x, cy + 1., tw + 1., 12.), &small, sf.color(th.ink.a(0.65)), Al::Left);
     }
@@ -165,6 +211,15 @@ pub fn draw(a: &mut App, ui: &mut Ui, s: &Song, right: f32, still: bool) -> f32 
     }
     sing(ui, b, &text, f, color, sings.then_some(sung), shift(sung, full, most, long), t, (1. - t) * 9.);
     w
+}
+/// Back, play and next, or play alone
+fn keys(ui: &mut Ui, x: f32, all: bool, playing: bool, color: Col, still: bool) {
+    let keys: [(&str, fn(&mut App)); 3] = [("fast_rewind", media::previous), (if playing { "pause" } else { "play_arrow" }, media::play_pause), ("fast_forward", media::next)];
+    for (n, (icon, act)) in keys.into_iter().filter(|k| all || k.0.starts_with('p')).enumerate() {
+        let b = r(x + 22. * n as f32, 0., 22., bar::height());
+        let over = !still && ui.click(b, act);
+        ui.glyph_filled(b, icon, if icon.starts_with('p') { 20. } else { 16. }, color.a(if over { 1. } else { 0.85 }));
+    }
 }
 /// How far a long line has moved, so that the part being sung is in the middle
 fn shift(sung: f32, full: f32, room: f32, long: &str) -> f32 {
@@ -200,6 +255,13 @@ pub fn preview(a: &mut App, ui: &mut Ui, b: R) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn combos_differ() {
+        for (i, c) in COMBOS.iter().enumerate() {
+            assert!(STYLES.iter().any(|s| s.0 == c.1[0]) && wave::STYLES.iter().any(|s| s.0 == c.1[2]), "{}", c.0);
+            assert!(!COMBOS[..i].iter().any(|o| o.1 == c.1), "{}", c.0);
+        }
+    }
     #[test]
     fn long_lines_follow() {
         assert_eq!([0., 100., 200., 300.].map(|s| shift(s, 300., 200., "scroll")), [0., 0., 100., 100.]);

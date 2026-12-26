@@ -71,6 +71,8 @@ pub struct Spec {
     pub solid: Option<Col>,
     /// Fades out when closed (ms)
     pub fade: u64,
+    /// Slides in from the right (1) or left (-1) edge
+    pub from: f32,
     /// A free value for the view, `app.arg(ui.win)`
     pub arg: u64,
     pub title: Option<String>,
@@ -79,7 +81,7 @@ pub struct Spec {
 }
 impl Spec {
     pub fn layer(name: &'static str, output: &str, view: View) -> Spec {
-        Spec { name, output: output.into(), view, key: None, mods: None, layer: Layer::Overlay, anchor: Anchor::TOP | Anchor::LEFT, size: (1, 1), margin: (0, 0, 0, 0), zone: -1, keyboard: KeyboardInteractivity::None, solid: None, fade: 0, arg: 0, title: None, min: (0, 0), lock: false }
+        Spec { name, output: output.into(), view, key: None, mods: None, layer: Layer::Overlay, anchor: Anchor::TOP | Anchor::LEFT, size: (1, 1), margin: (0, 0, 0, 0), zone: -1, keyboard: KeyboardInteractivity::None, solid: None, fade: 0, from: 0., arg: 0, title: None, min: (0, 0), lock: false }
     }
     /// A normal window with its own title bar
     pub fn window(name: &'static str, title: &str, size: (u32, u32), min: (u32, u32), view: View) -> Spec {
@@ -562,7 +564,16 @@ impl App {
             let way = self.store.str("look", "popup", "slide").to_string();
             // Popups grow out of the bar.
             let from = if crate::bar::at_bottom() { 1. } else { 0. };
-            if let Some(a) = closing {
+            let (side, opened) = self.win(id).map_or((0., now), |w| (w.spec.from, w.opened));
+            if side != 0. && way != "none" && !ui.th.calm {
+                let t = now.saturating_duration_since(opened).as_secs_f32() / 0.3 * speed();
+                let away = match closing { Some(c) => (1. - c).powi(2), None => (1. - t.min(1.)).powi(3) };
+                let dx = (away * side * lw).round();
+                ui.c.slide((dx * ui.c.s).round() as i32);
+                // The blur goes along.
+                ui.blur.iter_mut().for_each(|b| b.0.x += dx);
+                again |= closing.is_none() && t < 1.;
+            } else if let Some(a) = closing {
                 if way == "grow" {
                     ui.c.scale(0.94 + 0.06 * a, from);
                 }
@@ -606,7 +617,8 @@ impl App {
         };
         if closing.is_some() {
             (hits, input) = (vec![], Some(vec![]));
-            if closing.unwrap() < 0.6 {
+            // One that slides out doesn't fade, so it stays blurred to the end.
+            if closing.unwrap() < 0.6 && self.wins[i].spec.from == 0. {
                 blur = vec![];
             }
         }

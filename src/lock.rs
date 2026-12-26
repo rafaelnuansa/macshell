@@ -104,6 +104,7 @@ pub fn outputs_changed(a: &mut App) {
             a.s.lock.wins.push((w, o.id));
         }
     }
+    crate::wave::update(a);
 }
 /// Everything is covered now.
 pub fn locked(a: &mut App) {
@@ -139,6 +140,7 @@ fn unlock(a: &mut App) {
 }
 fn gone(a: &mut App) {
     close(a);
+    crate::wave::update(a);
     a.s.lock.tries = 0;
     // First the compositor, then the marker: dying in between only locks again.
     let _ = a.wl.conn.flush();

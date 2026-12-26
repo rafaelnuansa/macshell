@@ -1,6 +1,6 @@
 //! Now Playing: cover, controls and lyrics of what plays, in a popup on the bar.
 //! Lyrics come from the player, from an .lrc file beside the music, or from lrclib.net.
-use crate::{app::{App, Spec, output}, bar, battery::arc, gfx::*, ipc::shell, media::{self, Player}, playbar, ui::*};
+use crate::{app::{App, Spec, output}, bar, battery::arc, gfx::*, ipc::shell, media::{self, Player}, panel, playbar, ui::*, wave};
 use serde_json::Value;
 use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::Keysym as K};
 use std::time::Instant;
@@ -8,15 +8,21 @@ use std::time::Instant;
 pub const NAME: &str = "playing";
 const W: f32 = 340.;
 const PAD: f32 = 26.;
-const IN: f32 = W - 32.;
 const COVER: f32 = 104.;
 const WORDS: f32 = 216.;
 
 /// Layouts of the popup
-pub const STYLES: [(&str, &str); 6] = [("card", "Card"), ("poster", "Poster"), ("glow", "Glow"), ("disc", "Record"), ("lyrics", "Lyrics"), ("compact", "Compact")];
+pub const STYLES: [(&str, &str); 9] = [("card", "Card"), ("side", "Side by side"), ("wide", "Banner"), ("wave", "Visualizer"), ("poster", "Poster"), ("glow", "Glow"), ("disc", "Record"), ("lyrics", "Lyrics"), ("compact", "Compact")];
 fn style(a: &App) -> &'static str {
     let own = a.store.str("media", "style", "theme");
     STYLES.iter().find(|s| s.0 == own).map_or(match a.theme.style { "android17" | "material" | "chromeos" => "glow", "ipados" => "poster", _ => "card" }, |s| s.0)
+}
+fn width(look: &str) -> f32 {
+    match look { "side" => 600., "wide" => 480., _ => W }
+}
+/// The visualizer of the popup shows.
+pub fn waves(a: &App) -> bool {
+    a.popup() == NAME && style(a) == "wave"
 }
 /// A line and when it is sung, in milliseconds
 type Line = (Option<i64>, String);
@@ -35,6 +41,8 @@ pub struct State {
     hand: Option<Instant>,
     /// Where the handle is held, 0..1
     seek: Option<f32>,
+    /// At the right (or left) side of the screen instead of on the bar
+    side: Option<bool>,
 }
 
 /// `x`: where it hangs on the bar; without one at its right end
@@ -43,10 +51,15 @@ pub fn toggle(a: &mut App, out: &str, x: Option<f32>) {
         return a.close_popup();
     }
     let out = if out.is_empty() { a.focused_output() } else { out.into() };
-    let most = a.out(&out).w as f32 - W - 8.;
+    let w = width(style(a));
+    let most = a.out(&out).w as f32 - w - 8.;
     let (anchor, margin) = bar::hang(x.unwrap_or(most).min(most).max(8.), 6., PAD);
-    let spec = Spec { size: ((W + 2. * PAD) as u32, 200), anchor, margin, fade: 110, ..Spec::layer(NAME, &out, view).keys(key) };
-    a.open_popup(spec, 0., Some(|a| {
+    a.s.playing.side = panel::place(a, "media");
+    let (spec, dim) = match a.s.playing.side {
+        Some(s) => (panel::spec(a, "media", s, NAME, &out, view), panel::dim(a, "media")),
+        None => (Spec { size: ((w + 2. * PAD) as u32, 200), anchor, margin, fade: 110, ..Spec::layer(NAME, &out, view) }, 0.),
+    };
+    a.open_popup(spec.keys(key), dim, Some(|a| {
         a.after(0, changed);
         a.redraw("bar");
     }));
@@ -69,6 +82,7 @@ pub fn changed(a: &mut App) {
     let mut t = a.s.playing.timer.take();
     a.cancel(&mut t);
     a.redraw("bar");
+    wave::update(a);
     let popup = a.popup() == NAME;
     if popup || playbar::wants_art(a) {
         media::want_art(a);
@@ -282,60 +296,107 @@ pub fn glow(a: &mut App, ui: &mut Ui, b: R, radius: f32) {
 fn view(a: &mut App, ui: &mut Ui) {
     let old = ui.th;
     let p = media::active(a).cloned();
-    let (some, look) = (!a.s.playing.lines.is_empty(), style(a));
+    let some = !a.s.playing.lines.is_empty();
+    let side = a.s.playing.side;
+    // A panel at the side is high and narrow.
+    let look = match style(a) { "side" | "wide" | "compact" if side.is_some() => "poster", l => l };
     // Height of the cover part and of the lyrics
-    let (top, lyrics) = match look { "poster" => (220. + 12. + 46., 150.), "disc" => (190. + 12. + 46., 130.), "lyrics" => (48. + 14., 330.), "compact" => (56. + 12., 0.), _ => (COVER + 14., WORDS) };
-    let tail = if lyrics == 0. { 0. } else if some { lyrics + 14. } else { 40. };
-    let h = if p.is_none() { 96. } else { 16. + top + if look == "compact" { 44. } else { 34. + 46. } + tail };
-    ui.resize(W + 2. * PAD, h + 2. * PAD);
-    let b = r(PAD, PAD, W, h);
-    ui.input_only(vec![b]);
-    ui.panel(b, 24.);
+    let (mut top, mut lyrics) = match look { "poster" => (220. + 58., 150.), "disc" => (190. + 58., 130.), "lyrics" => (48. + 14., 330.), "compact" => (56. + 12., 0.), "wave" => (56. + 14. + 96. + 12., 0.), _ => (COVER + 14., WORDS) };
+    let mut z = match look { "disc" => 190., "poster" => 220., _ => 0. };
+    let (b, round) = if let Some(s) = side {
+        let (b, round) = panel::frame(a, ui, "media", s);
+        if z > 0. {
+            z = (b.w - 32.).min(b.h * 0.4);
+            top = z + 58.;
+        }
+        lyrics = (b.h - 32. - top - 34. - 46.).max(0.);
+        (b, round)
+    } else {
+        let tail = if lyrics == 0. { 0. } else if some { lyrics + 14. } else { 40. };
+        let h = match look {
+            _ if p.is_none() => 96.,
+            "side" => 220. + 58. + 34. + 46. + 16.,
+            "wide" => 132. + 32.,
+            "compact" => 16. + top + 44.,
+            _ => 16. + top + 34. + 46. + tail,
+        };
+        let w = width(look);
+        ui.resize(w + 2. * PAD, h + 2. * PAD);
+        let b = r(PAD, PAD, w, h);
+        ui.input_only(vec![b]);
+        ui.panel(b, 24.);
+        (b, 24.)
+    };
     let Some(p) = p else {
-        let th = ui.th;
-        ui.glyph(r(b.x, b.y + 16., b.w, 34.), "music_note", 28., th.ink.a(0.4));
-        return ui.text(r(b.x, b.y + 54., b.w, 20.), "Nothing is playing", font(13.).color(th.dim()), Al::Center);
+        let (th, y) = (ui.th, b.y + if side.is_some() { b.h / 2. - 48. } else { 0. });
+        ui.glyph(r(b.x, y + 16., b.w, 34.), "music_note", 28., th.ink.a(0.4));
+        ui.text(r(b.x, y + 54., b.w, 20.), "Nothing is playing", font(13.).color(th.dim()), Al::Center);
+        ui.th = old;
+        return;
     };
     if look == "glow" {
-        glow(a, ui, b, 24.);
+        glow(a, ui, b, round);
     }
     let th = ui.th;
-    let (x, mut y) = (b.x + 16., b.y + 16.);
+    let (x, mut y, full) = (b.x + 16., b.y + 16., b.w - 32.);
     let title = if p.title.is_empty() { "Unknown title" } else { &p.title };
+    let settings = |ui: &mut Ui, x: f32, y: f32| ui.icon_button(r(x, y, 28., 28.), "settings", 16., true, |a| {
+        a.close_popup();
+        shell(a, &["settings", "open", "media"]);
+    });
+    if look == "wide" {
+        cover(a, ui, r(x, y, 132., 132.), 14.);
+        let (tx, tw) = (x + 148., full - 148.);
+        ui.text(r(tx, y + 2., tw - 34., 22.), title, font(16.).bold(), Al::Left);
+        ui.text(r(tx, y + 25., tw - 34., 17.), &p.artist, font(13.).color(th.dim()), Al::Left);
+        settings(ui, tx + tw - 28., y);
+        progress(a, ui, &p, tx, y + 54., tw);
+        buttons(ui, &p, tx + tw / 2., y + 94., 38.);
+        ui.th = old;
+        return;
+    }
+    // Two columns: what plays, and its words
+    let wide = if look == "side" { 220. } else { full };
     match look {
-        "poster" | "disc" => {
-            let z = if look == "disc" { 190. } else { 220. };
-            let c = r(b.cx() - z / 2., y, z, z);
+        "poster" | "disc" | "side" => {
+            let z = if look == "side" { 220. } else { z };
+            top = z + 58.;
+            let c = r(x + (wide - z) / 2., y, z, z);
             if look == "disc" {
                 ui.c.rect(c, z / 2., Col::hex(0x141416));
                 for i in 1..6 {
                     ui.c.border(c.inset(8. + 6. * i as f32), z, 1., Col::WHITE.a(0.07));
                 }
-                cover(a, ui, c.inset(46.), z);
+                cover(a, ui, c.inset(z * 0.24), z);
                 ui.c.rect(c.mid(12., 12.), 6., Col::hex(0x141416));
                 let v = if p.length > 0 { media::position(a) as f32 / (p.length / 1000).max(1) as f32 } else { 0. };
                 if let Some(q) = arc(c.cx(), c.cy(), z / 2. - 4., v.clamp(0.005, 1.)) { ui.c.stroke(&q, 4., th.primary) }
             } else {
                 cover(a, ui, c, 16.);
             }
-            ui.text(r(x, y + z + 12., IN, 21.), title, font(16.).bold(), Al::Center);
-            ui.text(r(x, y + z + 33., IN, 17.), &p.artist, font(13.).color(th.dim()), Al::Center);
+            ui.text(r(x, y + z + 12., wide, 21.), title, font(16.).bold(), Al::Center);
+            ui.text(r(x, y + z + 33., wide, 17.), &p.artist, font(13.).color(th.dim()), Al::Center);
         }
-        "lyrics" | "compact" => {
+        "lyrics" | "compact" | "wave" => {
             let z = if look == "lyrics" { 48. } else { 56. };
             cover(a, ui, r(x, y, z, z), 10.);
             let keys = if look == "compact" { 102. } else { 0. };
-            let (tx, tw) = (x + z + 12., IN - z - 12. - keys);
+            let (tx, tw) = (x + z + 12., wide - z - 12. - keys);
             let ty = y + (z - 36.) / 2.;
             ui.text(r(tx, ty, tw, 19.), title, font(14.).bold(), Al::Left);
             ui.text(r(tx, ty + 19., tw, 17.), &p.artist, font(12.).color(th.dim()), Al::Left);
             if keys > 0. {
-                buttons(ui, &p, x + IN - 50., y + 10., 32.);
+                buttons(ui, &p, x + wide - 50., y + 10., 32.);
+            }
+            if look == "wave" {
+                let kind = match a.store.str("media", "wave", "off") { "off" => "bars", k => k }.to_string();
+                let c = crate::skins::tone(&th, a.store.str("media", "waveColor", "accent")).unwrap_or(th.primary);
+                wave::draw(a, ui, r(x, y + z + 14., wide, 96.), &kind, c, false);
             }
         }
         _ => {
             cover(a, ui, r(x, y, COVER, COVER), 12.);
-            let (tx, tw) = (x + COVER + 14., IN - COVER - 14.);
+            let (tx, tw) = (x + COVER + 14., wide - COVER - 14.);
             let big = font(15.).bold();
             let th2 = ui.height(title, big, tw, 2);
             let rows = [&p.artist, &p.album].into_iter().filter(|s| !s.is_empty()).count() as f32;
@@ -351,29 +412,28 @@ fn view(a: &mut App, ui: &mut Ui) {
         }
     }
     y += top;
-    progress(a, ui, &p, x, y);
+    progress(a, ui, &p, x, y, wide);
     if look != "compact" {
         y += 34.;
-        buttons(ui, &p, b.cx(), y, 38.);
-        ui.icon_button(r(x + IN - 28., y + 4., 28., 28.), "settings", 16., true, |a| {
-            a.close_popup();
-            shell(a, &["settings", "open", "media"]);
-        });
+        buttons(ui, &p, x + wide / 2., y, 38.);
+        settings(ui, x + wide - 28., y + 4.);
         y += 46.;
-        if some {
-            words(a, ui, r(x, y, IN, lyrics), if look == "lyrics" { 19. } else { 14. });
-        } else {
+        let (area, size) = if look == "side" { (r(x + wide + 16., b.y + 16., full - wide - 16., b.h - 32.), 17.) } else { (r(x, y, full, lyrics), if look == "lyrics" { 19. } else if side.is_some() { 16. } else { 14. }) };
+        if some && area.h > 60. {
+            words(a, ui, area, size);
+        } else if area.h > 0. {
             let s = if a.s.playing.looking { "Looking for lyrics…" } else { "No lyrics found" };
-            ui.text(r(x, y, IN, 24.), s, font(12.).color(th.dim()), Al::Center);
+            let y = if look == "side" { area.cy() - 12. } else { y };
+            ui.text(r(area.x, y, area.w, 24.), s, font(12.).color(th.dim()), Al::Center);
         }
     }
     ui.th = old;
 }
 /// Where the song is, with both times below
-fn progress(a: &mut App, ui: &mut Ui, p: &Player, x: f32, y: f32) {
+fn progress(a: &mut App, ui: &mut Ui, p: &Player, x: f32, y: f32, w: f32) {
     let th = ui.th;
     let (at, all) = (media::position(a), p.length / 1000);
-    let bar = r(x, y, IN, 16.);
+    let bar = r(x, y, w, 16.);
     let held = a.s.playing.seek;
     let v = held.unwrap_or(if all > 0 { at as f32 / all as f32 } else { 0. }).clamp(0., 1.);
     if p.can_seek && all > 0 {
@@ -388,12 +448,12 @@ fn progress(a: &mut App, ui: &mut Ui, p: &Player, x: f32, y: f32) {
         // A turn of the wheel would jump around in the song.
         ui.hits.pop();
     } else {
-        ui.progress(r(x, y + 6., IN, 5.), v, th.primary);
+        ui.progress(r(x, y + 6., w, 5.), v, th.primary);
     }
     let small = font(11.).color(th.dim());
     ui.text(r(x, y + 17., 80., 14.), &clock(held.map_or(at, |k| (k as f64 * all as f64) as i64)), small, Al::Left);
     if all > 0 {
-        ui.text(r(x + IN - 80., y + 17., 80., 14.), &clock(all), small, Al::Right);
+        ui.text(r(x + w - 80., y + 17., 80., 14.), &clock(all), small, Al::Right);
     }
 }
 /// Back, play and next around `mid`, `step` apart
@@ -421,6 +481,9 @@ pub fn miniature(ui: &mut Ui, b: R, id: &str) {
             line(ui, p.cx() - 16., y + 32., 32., ink);
             line(ui, x, y + 38., w, dim);
         }
+        "side" => { art(ui, r(x, y, 26., 26.), 4.); line(ui, x, y + 31., 26., ink); line(ui, x, y + 38., 26., dim); for (i, k) in [0.8, 1., 0.6, 0.9].into_iter().enumerate() { line(ui, x + 34., y + 4. + 10. * i as f32, (w - 34.) * k, if i == 1 { ink } else { dim }) } }
+        "wide" => { let c = p.cy() - 13.; art(ui, r(x, c, 26., 26.), 4.); line(ui, x + 32., c + 2., w - 36., ink); line(ui, x + 32., c + 9., w - 46., dim); line(ui, x + 32., c + 21., w - 32., dim); }
+        "wave" => { art(ui, r(x, y, 10., 10.), 2.); line(ui, x + 15., y + 4., 26., ink); for (i, k) in [8., 16., 22., 12., 18., 24., 14., 9., 17., 11.].into_iter().enumerate() { ui.c.rect(r(x + i as f32 * w / 10., y + 40. - k, w / 10. - 2., k), 1.5, th.primary) } }
         "lyrics" => { art(ui, r(x, y, 9., 9.), 2.); line(ui, x + 13., y + 3., 24., dim); for (i, k) in [0.7, 0.9, 0.5].into_iter().enumerate() { ui.c.rect(r(x, y + 15. + 9. * i as f32, w * k, 5.), 2.5, if i == 1 { ink } else { dim }) } }
         "compact" => { art(ui, r(x, p.cy() - 9., 14., 14.), 3.); line(ui, x + 19., p.cy() - 7., 22., ink); line(ui, x + 19., p.cy() - 1., 15., dim); line(ui, x, p.cy() + 10., w, dim); }
         _ => {

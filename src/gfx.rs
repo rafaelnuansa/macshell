@@ -563,6 +563,23 @@ impl<'a> Canvas<'a> {
             d[len - n..].fill(0);
         }
     }
+    /// Moves everything drawn so far to the right, or left when negative
+    pub fn slide(&mut self, cols: i32) {
+        let w = self.px.width() as usize * 4;
+        let n = (cols.unsigned_abs() as usize * 4).min(w);
+        if n == 0 {
+            return;
+        }
+        for l in self.px.data_mut().chunks_exact_mut(w) {
+            if cols > 0 {
+                l.copy_within(..w - n, n);
+                l[..n].fill(0);
+            } else {
+                l.copy_within(n.., 0);
+                l[w - n..].fill(0);
+            }
+        }
+    }
     /// Shrinks everything drawn so far towards the middle of the top (0) or bottom (1).
     pub fn scale(&mut self, k: f32, y: f32) {
         // shortcut: a whole large screen takes too long for one frame, so that only fades

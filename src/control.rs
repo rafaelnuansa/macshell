@@ -1,5 +1,5 @@
 //! Control Center: the panel and its pages, and the Wi-Fi, Bluetooth and Control Center icons in the bar
-use crate::{app::{App, Spec}, audio, bar, bright, dbus::{self, Props, get}, gfx::*, ipc::Answer, media, net, sys, ui::*};
+use crate::{app::{App, Spec}, audio, bar, bright, dbus::{self, Props, get}, gfx::*, ipc::Answer, media, net, panel, sys, ui::*};
 use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::Keysym as K};
 use std::{collections::HashMap, rc::Rc};
 
@@ -9,6 +9,8 @@ pub struct State {
     at: HashMap<(&'static str, String), f32>,
     /// Opened from its own icon: that page alone, with no way back
     solo: bool,
+    /// At the right (or left) side of the screen instead of on the bar
+    side: Option<bool>,
     /// "", "wifi", "bluetooth" or "sound"
     page: String,
     /// Network waiting for its password, and whether the last one was wrong
@@ -72,8 +74,13 @@ fn open(a: &mut App, output: &str, page: &str, from: &'static str) {
         let screen = a.out(&out).w as f32;
         let right = if bar::items(a).iter().any(|i| i == from) { a.s.control.at.get(&(from, out.clone())).copied() } else { None }.unwrap_or(screen - 8.);
         let (anchor, margin) = bar::hang((right - W).min(screen - W - 8.).max(8.), 6., PAD);
-        let spec = Spec { anchor, margin, fade: 120, size: ((W + 2. * PAD) as u32, 400), ..Spec::layer(NAME, &out, view).keys(key) };
-        a.open_popup(spec, 0., Some(|a| {
+        // The icons of Wi-Fi and the like keep their small popups.
+        a.s.control.side = if from == "control" { panel::place(a, "control") } else { None };
+        let (spec, dim) = match a.s.control.side {
+            Some(s) => (panel::spec(a, "control", s, NAME, &out, view), panel::dim(a, "control")),
+            None => (Spec { anchor, margin, fade: 120, size: ((W + 2. * PAD) as u32, 400), ..Spec::layer(NAME, &out, view) }, 0.),
+        };
+        a.open_popup(spec.keys(key), dim, Some(|a| {
             go(a, "");
             a.s.control.drag = None;
             a.redraw("bar");
@@ -213,12 +220,29 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
 // ---- panel
 const PAD: f32 = 26.; // room for the shadow
 const W: f32 = 330.;
-const IN: f32 = W - 24.;
 const GAP: f32 = 10.;
-const HALF: f32 = (IN - GAP) / 2.;
-const QUARTER: f32 = (IN - 3. * GAP) / 4.;
+thread_local! {
+    /// Left edge and width of what is on the panel; it is wider at the side of the screen
+    static AT: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((PAD + 12., W - 24.)) };
+}
+fn left() -> f32 {
+    AT.get().0
+}
+fn inner() -> f32 {
+    AT.get().1
+}
+fn half() -> f32 {
+    (inner() - GAP) / 2.
+}
+fn quarter() -> f32 {
+    (inner() - 3. * GAP) / 4.
+}
 
 fn view(a: &mut App, ui: &mut Ui) {
+    if let Some(s) = a.s.control.side {
+        return side(a, ui, s);
+    }
+    AT.set((PAD + 12., W - 24.));
     let (x, y) = (PAD + 12., PAD + 12.);
     let page = a.s.control.page.clone();
     let asking = a.s.control.asking.clone();
@@ -239,6 +263,57 @@ fn view(a: &mut App, ui: &mut Ui) {
         (_, "sound") => sound(a, ui, x, y),
         _ => list(a, ui, x, y, &page, rows),
     }
+}
+/// As high as the screen: who is here, the switches, and all of the sound below
+fn side(a: &mut App, ui: &mut Ui, right: bool) {
+    let old = ui.th;
+    let (b, _) = panel::frame(a, ui, "control", right);
+    let (x, mut y) = (b.x + 16., b.y + 16.);
+    AT.set((x, b.w - 32.));
+    let name = crate::settings::user_name();
+    crate::settings::draw_avatar(a, ui, r(x, y, 40., 40.), &name);
+    let th = ui.th;
+    ui.text(r(x + 52., y + 2., b.w - 210., 20.), &name, font(15.).bold(), Al::Left);
+    ui.text(r(x + 52., y + 22., b.w - 210., 16.), &bar::time("%A, %-d %B", None), font(12.).color(th.dim()), Al::Left);
+    let keys: [(&str, fn(&mut App)); 3] = [("settings", |a| leave_to(a, &["settings", "open", "control"])), ("lock", |a| leave_to(a, &["lock", "lock"])), ("power_settings_new", |a| { a.close_popup(); crate::dialogs::show(a, "shutdown") })];
+    for (i, (icon, f)) in keys.into_iter().enumerate() {
+        let k = r(x + inner() - 34. * (3 - i) as f32 + 2., y + 4., 32., 32.);
+        ui.c.rect(k.inset(1.), 15., th.ink.a(0.08));
+        ui.icon_button(k, icon, 18., true, f);
+    }
+    y += 56.;
+    let page = a.s.control.page.clone();
+    match (a.s.control.asking.clone(), page.as_str()) {
+        (Some(q), _) => ask_view(a, ui, x, y, &q),
+        (_, "") if main_height(a) > b.bottom() - 12. - y => {
+            // More than fits on a small screen: it scrolls, and there is no room for the mixer.
+            let area = r(b.x, y, b.w, b.bottom() - 12. - y);
+            a.s.control.scroll = a.s.control.scroll.clamp(0., main_height(a) - area.h);
+            ui.list(area, |a, dy| {
+                a.s.control.scroll += dy;
+                a.redraw(NAME);
+            });
+            ui.set_clip(Some((area, 0.)));
+            let from = a.s.control.scroll;
+            main(a, ui, x, y - from);
+            ui.set_clip(None);
+        }
+        (_, "") => {
+            main(a, ui, x, y);
+            y += main_height(a) + GAP;
+            // Devices and apps, where there is room for more than a glimpse
+            let room = b.bottom() - 16. - y;
+            if a.store.bool("control", "mixer", true) && room > 170. {
+                mixer(a, ui, x, y, room);
+            }
+        }
+        (_, "sound") => sound(a, ui, x, y),
+        _ => {
+            let rows = rows(a, &page);
+            list(a, ui, x, y, &page, rows)
+        }
+    }
+    ui.th = old;
 }
 /// 0..1, following a switch
 fn tint(a: &mut App, ui: &mut Ui, id: &'static str, on: bool) -> f32 {
@@ -295,7 +370,7 @@ fn square(a: &mut App, ui: &mut Ui, b: R, id: &'static str, icon: &str, on: bool
 }
 /// A thick slider with its icon inside
 fn slider(ui: &mut Ui, y: f32, title: &str, icon: &str, v: f32, page: &'static str, set: fn(&mut App, f32), tap: Option<fn(&mut App)>) {
-    let (th, b) = (ui.th, r(PAD + 12., y, IN, 66.));
+    let (th, b) = (ui.th, r(left(), y, inner(), 66.));
     ui.card(b, 16.);
     ui.text(r(b.x + 13., y + 8., 200., 18.), title, font(13.).semi(), Al::Left);
     if !page.is_empty() {
@@ -427,7 +502,7 @@ fn toggles(a: &App) -> Vec<Toggle> {
 fn switches(a: &mut App, ui: &mut Ui, x: f32, y: f32, look: &str) -> f32 {
     let th = ui.th;
     let (cols, row) = grid(look);
-    let w = (IN - 8. * (cols - 1) as f32) / cols as f32;
+    let w = (inner() - 8. * (cols - 1) as f32) / cols as f32;
     let list = toggles(a);
     let rows = list.len().div_ceil(cols);
     for (i, t) in list.into_iter().enumerate() {
@@ -486,26 +561,26 @@ fn main(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
     }
     let mut list = toggles(a);
     let mut rest = list.split_off(list.iter().take_while(|t| matches!(t.id, "Wi-Fi" | "Bluetooth" | "Power Mode")).count());
-    let x2 = if list.is_empty() { x } else { x + HALF + GAP };
+    let x2 = if list.is_empty() { x } else { x + half() + GAP };
     let left = if list.is_empty() { 0. } else { 14. + 42. * list.len() as f32 };
     if left > 0. {
-        ui.card(r(x, y, HALF, left), 16.);
+        ui.card(r(x, y, half(), left), 16.);
     }
     for (i, t) in list.into_iter().enumerate() {
-        toggle(a, ui, x + 11., y + 11. + 42. * i as f32, HALF - 20., t);
+        toggle(a, ui, x + 11., y + 11. + 42. * i as f32, half() - 20., t);
     }
 
     let mut right = 0.;
     if rest.first().is_some_and(|t| t.id == "Focus") {
-        ui.card(r(x2, y, HALF, 65.), 16.);
-        toggle(a, ui, x2 + 11., y + 15.5, HALF - 20., rest.remove(0));
+        ui.card(r(x2, y, half(), 65.), 16.);
+        toggle(a, ui, x2 + 11., y + 15.5, half() - 20., rest.remove(0));
         right = 65. + GAP;
     }
     let mut sx = x2;
     while rest.first().is_some_and(|t| matches!(t.id, "Dark Mode" | "Night Shift")) {
         let t = rest.remove(0);
-        square(a, ui, r(sx, y + right, QUARTER, 65.), t.id, t.icon, t.on, t.flip);
-        sx += QUARTER + GAP;
+        square(a, ui, r(sx, y + right, quarter(), 65.), t.id, t.icon, t.on, t.flip);
+        sx += quarter() + GAP;
     }
     if sx > x2 {
         right += 65. + GAP;
@@ -514,7 +589,7 @@ fn main(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
 
     sliders(a, ui, x, y);
     for (n, t) in rest.into_iter().enumerate() {
-        square(a, ui, r(x + n as f32 * (QUARTER + GAP), bottom - 62., QUARTER, 62.), t.id, t.icon, t.on, t.flip);
+        square(a, ui, r(x + n as f32 * (quarter() + GAP), bottom - 62., quarter(), 62.), t.id, t.icon, t.on, t.flip);
     }
 }
 fn sliders(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
@@ -529,7 +604,7 @@ fn sliders(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
     }
     if shown(a, "media") {
         let art = art(a);
-        player(a, ui, r(x, y, IN, player_height(art)), art);
+        player(a, ui, r(x, y, inner(), player_height(art)), art);
     }
 }
 /// What plays in a card; `art`: larger, in the colours of the cover
@@ -637,13 +712,13 @@ fn list(a: &mut App, ui: &mut Ui, x: f32, mut y: f32, page: &str, rows: Vec<Row>
     };
     heading(a, ui, x, y, title);
     match page {
-        "wifi" => ui.switch(x + IN - 42., y + 4., on, move |a| net::set_wifi(a, !on)),
-        "bluetooth" => ui.switch(x + IN - 42., y + 4., on, move |a| net::set_bt(a, !on)),
+        "wifi" => ui.switch(x + inner() - 42., y + 4., on, move |a| net::set_wifi(a, !on)),
+        "bluetooth" => ui.switch(x + inner() - 42., y + 4., on, move |a| net::set_bt(a, !on)),
         _ => {}
     }
     y += 38.;
 
-    let b = r(x, y, IN, list_height(rows.len()));
+    let b = r(x, y, inner(), list_height(rows.len()));
     ui.card(b, 16.);
     if rows.is_empty() {
         let t = match page {
@@ -699,14 +774,14 @@ fn heading(a: &App, ui: &mut Ui, x: f32, y: f32, title: &str) {
     }
 }
 fn settings_row(ui: &mut Ui, x: f32, y: f32, label: &str, page: &'static str) {
-    let k = r(x, y, IN, 34.);
+    let k = r(x, y, inner(), 34.);
     ui.card(k, 12.);
     let over = ui.click(k, move |a| {
         a.close_popup();
         crate::ipc::shell(a, &["settings", "open", page]);
     });
     ui.c.rect(k, 12., ui.th.ink.a(if over { 0.08 } else { 0. }));
-    ui.text(r(x + 13., y, IN - 26., 34.), label, font(12.), Al::Left);
+    ui.text(r(x + 13., y, inner() - 26., 34.), label, font(12.), Al::Left);
 }
 
 // ---- sound: devices, and each app with its own volume and device
@@ -749,9 +824,15 @@ fn device(ui: &mut Ui, k: R, d: &audio::Device, input: bool, on: bool, f: impl F
 }
 fn sound(a: &mut App, ui: &mut Ui, x: f32, y: f32) {
     heading(a, ui, x, y, "Sound");
+    let most = sound_most(a, ui);
+    let bottom = mixer(a, ui, x, y + 38., most);
+    settings_row(ui, x, bottom + 8., "Sound Settings…", "sound");
+}
+/// Devices and apps in a card of at most this height; returns where it ends.
+fn mixer(a: &mut App, ui: &mut Ui, x: f32, y: f32, most: f32) -> f32 {
     let number = a.store.bool("sound", "numbers", true);
     let full = sound_height(a);
-    let b = r(x, y + 38., IN, full.min(sound_most(a, ui)));
+    let b = r(x, y, inner(), full.min(most));
     ui.card(b, 16.);
     a.s.control.scroll = a.s.control.scroll.clamp(0., full - b.h);
     ui.list(b, |a, dy| {
@@ -820,7 +901,7 @@ fn sound(a: &mut App, ui: &mut Ui, x: f32, y: f32) {
         }
     }
     ui.set_clip(None);
-    settings_row(ui, x, b.bottom() + 8., "Sound Settings…", "sound");
+    b.bottom()
 }
 pub fn stream_icon(ui: &mut Ui, b: R, s: &audio::Stream) {
     if !s.icons.iter().any(|i| ui.icon(b, i, 1.)) {
@@ -843,17 +924,17 @@ fn ask_title(q: &(String, bool)) -> String {
     format!("{} “{}”", if q.1 { "Wrong password for" } else { "Enter the password for" }, q.0)
 }
 fn ask_height(ui: &mut Ui, q: &(String, bool)) -> f32 {
-    4. + ui.height(&ask_title(q), font(14.).bold(), IN - 8., 3) + 10. + 34. + 10. + 28.
+    4. + ui.height(&ask_title(q), font(14.).bold(), inner() - 8., 3) + 10. + 34. + 10. + 28.
 }
 fn ask_view(a: &mut App, ui: &mut Ui, x: f32, y: f32, q: &(String, bool)) {
     let mut y = y + 4.;
-    y += ui.para(x + 4., y, IN - 8., &ask_title(q), font(14.).bold(), 3, Al::Left) + 10.;
+    y += ui.para(x + 4., y, inner() - 8., &ask_title(q), font(14.).bold(), 3, Al::Left) + 10.;
     if let Some(i) = &a.s.control.password {
-        ui.input(r(x, y, IN, 34.), i, "Password", true, |_| {});
+        ui.input(r(x, y, inner(), 34.), i, "Password", true, |_| {});
     }
     y += 44.;
     let (jw, cw) = (ui.button_width("Join"), ui.button_width("Cancel"));
     let ok = long_enough(a);
-    ui.button(r(x + IN - jw, y, jw, 28.), "Join", true, ok, submit);
-    ui.button(r(x + IN - jw - 8. - cw, y, cw, 28.), "Cancel", false, true, forget_password);
+    ui.button(r(x + inner() - jw, y, jw, 28.), "Join", true, ok, submit);
+    ui.button(r(x + inner() - jw - 8. - cw, y, cw, 28.), "Cancel", false, true, forget_password);
 }
