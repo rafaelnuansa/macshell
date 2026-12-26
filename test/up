@@ -27,6 +27,8 @@ include optional=true "$D/state/windows.kdl"
 include optional=true "$D/state/input.kdl"
 spawn-at-startup "$D/in"
 X
+# dconf, which GTK settings are kept in, is started from here.
+mkdir -p "$D/config" "$D/greeter"; export XDG_CONFIG_HOME=$D/config
 unset WAYLAND_DISPLAY DISPLAY NIRI_SOCKET
 export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128 __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
 setsid dbus-run-session cage -- niri -c "$D/niri.kdl" > "$D/niri.log" 2>&1 < /dev/null &

@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# get-more-usage NAME [KEYFILE]: limits or balance of a service that can be added, as JSON:
+#   {"usage":{"plan":"Plus","primary":{"resetDescription":"Session","usedPercent":12,"resetsAt":"2026-12-31T09:30:00Z"},
+#             "secondary":{"resetDescription":"Balance","hasLimit":false,"displayValue":"$4.20"}}}
+# or {"error":{"message":"why not"}}
+set -uo pipefail
+umask 077
+# shellcheck source=providers/http-common
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/http-common"
+
+fail() { jq -cn --arg m "$1" '{error:{message:$m}}'; exit 0; }
+# ask URL FILTER [HEADER...]: answers with FILTER applied to what the service says
+ask() {
+  local url="$1" filter="$2" h body code
+  shift 2
+  body="$(curl -sS --proto '=https' --connect-timeout 5 --max-time 15 -w '\n%{http_code}' \
+    --config <(for h in "Authorization: Bearer ${token}" "$@"; do curl_header_config "$h"; done) "$url" 2>/dev/null)" || fail "No connection"
+  code="${body##*$'\n'}"
+  case "$code" in
+    200) ;;
+    401|403) fail "$denied" ;;
+    429) fail "Asked too often, try later" ;;
+    *) fail "The service answered $code" ;;
+  esac
+  jq -ce "$filter" <<<"${body%$'\n'*}" 2>/dev/null || fail "The answer was not understood"
+}
+
+denied="The key was not accepted"
+if [ "$1" != Codex ]; then
+  token="$(tr -d '[:space:]' < "${2:-/dev/null}" 2>/dev/null)"
+  [ -n "$token" ] || fail "Needs an API key, see the settings"
+fi
+case "$1" in
+  Codex)
+    denied="Sign in again: codex login"
+    auth="${CODEX_HOME:-$HOME/.codex}/auth.json"
+    token="$(jq -r '.tokens.access_token // empty' "$auth" 2>/dev/null)"
+    [ -n "$token" ] || fail "Not signed in. Run: codex login"
+    ask https://chatgpt.com/backend-api/wham/usage '
+      def name: (.limit_window_seconds // 0) as $s | if $s <= 0 then "Limit" elif $s < 86400 then "\($s / 3600 | round) hours" elif $s == 604800 then "Week" else "\($s / 86400 | round) days" end;
+      def row: if . == null then null else {resetDescription:name, usedPercent:.used_percent, resetsAt:(.reset_at // null | if . then todate else null end)} end;
+      {usage:{plan:(.plan_type // ""), primary:(.rate_limit.primary_window | row), secondary:(.rate_limit.secondary_window | row)}}' \
+      "ChatGPT-Account-Id: $(jq -r '.tokens.account_id // ""' "$auth" 2>/dev/null)" ;;
+  OpenRouter)
+    ask https://openrouter.ai/api/v1/key '
+      def usd: "$\(. * 100 | round / 100)";
+      .data | {usage:{plan:(if .is_free_tier then "free" else "" end),
+        primary:(if .limit then {resetDescription:"Limit of the key", usedPercent:((.limit - (.limit_remaining // 0)) / .limit * 100)} else null end),
+        secondary:{resetDescription:"Used today", hasLimit:false, displayValue:((.usage_daily // 0) | usd)},
+        tertiary:{resetDescription:"Used in all", hasLimit:false, displayValue:((.usage // 0) | usd)}}}' ;;
+  DeepSeek)
+    ask https://api.deepseek.com/user/balance '
+      .balance_infos[0] | {usage:{primary:{resetDescription:"Balance", hasLimit:false, displayValue:"\(.total_balance) \(.currency)"}}}' ;;
+  Kimi)
+    ask https://api.moonshot.ai/v1/users/me/balance '
+      .data | {usage:{primary:{resetDescription:"Balance", hasLimit:false, displayValue:"$\(.available_balance)"}}}' ;;
+  *) fail "Unknown service" ;;
+esac

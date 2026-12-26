@@ -51,6 +51,8 @@ pub enum At {
     Below(f32),
     /// Above the dock: center, and distance to the bottom
     Above(f32, f32),
+    /// In the middle of the screen, large, with a line to type in
+    Middle,
 }
 #[derive(Default)]
 pub struct State {
@@ -62,11 +64,17 @@ pub struct State {
     pub win: u32,
     /// Left and right keys: the neighbour menu
     pub step: Option<fn(&mut App, i32)>,
+    /// In the middle: every item, what was typed to find one, and the first row that shows
+    all: Vec<Item>,
+    typed: String,
+    top: usize,
+    /// Where Escape and Left lead from a submenu
+    pub back: Option<Rc<dyn Fn(&mut App)>>,
 }
 
 pub fn open(a: &mut App, owner: &str, output: &str, at: At, items: Vec<Item>) {
     let spec = Spec {
-        anchor: if matches!(at, At::Below(_)) { crate::bar::hang(0., 0., 0.).0 } else { Anchor::BOTTOM | Anchor::LEFT },
+        anchor: match at { At::Below(_) => crate::bar::hang(0., 0., 0.).0, At::Above(..) => Anchor::BOTTOM | Anchor::LEFT, At::Middle => Anchor::empty() },
         fade: 110,
         ..Spec::layer("GlobalMenu", output, view).keys(key)
     };
@@ -76,13 +84,15 @@ pub fn open(a: &mut App, owner: &str, output: &str, at: At, items: Vec<Item>) {
         crate::dock::menu_closed(a);
     }));
     let win = a.find("GlobalMenu").unwrap_or(0);
-    a.s.menu = State { owner: owner.into(), items, at: Some(at), current: None, win, step: None };
+    let current = (at == At::Middle).then_some(0);
+    a.s.menu = State { owner: owner.into(), all: items.clone(), items, at: Some(at), current, win, ..State::default() };
     a.redraw("bar");
 }
 /// Other items for the open menu
 pub fn replace(a: &mut App, items: Vec<Item>) {
-    a.s.menu.items = items;
-    a.s.menu.current = None;
+    let m = &mut a.s.menu;
+    m.current = (m.at == Some(At::Middle)).then_some(0);
+    (m.all, m.items, m.typed, m.top, m.back) = (items.clone(), items, String::new(), 0, None);
     a.redraw("GlobalMenu");
 }
 pub fn is_open(a: &App, owner: &str) -> bool {
@@ -101,6 +111,9 @@ fn choose(a: &mut App, i: usize) {
     }
 }
 fn key(a: &mut App, _: u32, k: &Key) {
+    if a.s.menu.at == Some(At::Middle) && middle_key(a, k) {
+        return;
+    }
     let m = &mut a.s.menu;
     let n = m.items.len() as i32;
     let step = match k.sym {
@@ -116,12 +129,84 @@ fn key(a: &mut App, _: u32, k: &Key) {
         at = (at + step + n) % n;
         if !m.items[at as usize].line {
             m.current = Some(at as usize);
+            m.top = m.top.clamp((at as usize + 1).saturating_sub(ROWS), at as usize);
             return;
+        }
+    }
+}
+/// Typing finds an item, Escape and Left go back. True when that was all.
+fn middle_key(a: &mut App, k: &Key) -> bool {
+    let m = &mut a.s.menu;
+    match k.sym {
+        K::Escape | K::Left => {
+            if let Some(f) = m.back.clone() {
+                f(a);
+                return true;
+            }
+            return k.sym == K::Left;
+        }
+        K::BackSpace => _ = m.typed.pop(),
+        _ => match k.text.as_deref().filter(|t| !k.ctrl && !k.alt && !k.logo && !t.is_empty() && !t.chars().any(char::is_control)) {
+            // Space chooses until something is typed.
+            Some(" ") if m.typed.is_empty() => return false,
+            Some(t) => m.typed += t,
+            None => return false,
+        },
+    }
+    let q = m.typed.to_lowercase();
+    m.items = m.all.iter().filter(|i| i.label.to_lowercase().contains(&q)).cloned().collect();
+    (m.current, m.top) = ((!m.items.is_empty()).then_some(0), 0);
+    a.redraw("GlobalMenu");
+    true
+}
+/// As many rows as show at once in the middle
+const ROWS: usize = 12;
+fn middle(a: &mut App, ui: &mut Ui) {
+    const ROW: f32 = 38.;
+    let th = ui.th;
+    let (m, most) = (&a.s.menu, a.s.menu.all.len().min(ROWS));
+    let (items, typed, top, current) = (m.items.clone(), m.typed.clone(), m.top, m.current);
+    let (w, h) = (340., 54. + most as f32 * ROW + 10.);
+    ui.resize(w + 2. * PAD, h + 2. * PAD);
+    let b = r(PAD, PAD, w, h);
+    ui.input_only(vec![b]);
+    ui.panel(b, 12.);
+    let f = font(16.);
+    let hint = if typed.is_empty() { "Go…" } else { &typed };
+    ui.text(r(b.x + 20., b.y + 6., w - 40., 42.), hint, f.color(if typed.is_empty() { th.dim() } else { th.ink }), Al::Left);
+    ui.line(b.x + 12., b.y + 48., w - 24.);
+    ui.scroll(b, move |a, dy| {
+        let m = &mut a.s.menu;
+        m.top = m.top.saturating_add_signed(dy.signum() as isize).min(m.items.len().saturating_sub(ROWS));
+        a.redraw("GlobalMenu");
+    });
+    for (n, i) in items.iter().enumerate().skip(top).take(ROWS) {
+        let row = r(b.x + 8., b.y + 54. + (n - top) as f32 * ROW, w - 16., ROW);
+        ui.enter(row, move |a, on| if on {
+            a.s.menu.current = Some(n);
+            a.redraw("GlobalMenu");
+        });
+        ui.click(row, move |a| choose(a, n));
+        let sel = current == Some(n);
+        let ink = if sel { th.primary } else { th.ink };
+        if sel {
+            ui.c.rect(row, 8., th.ink.a(0.08));
+        }
+        let glyph = if i.checked { "check" } else { i.icon };
+        if !glyph.is_empty() {
+            ui.glyph(r(row.x + 12., row.y, 20., ROW), glyph, 19., ink);
+        }
+        ui.text(r(row.x + 44., row.y, w - 100., ROW), &i.label, f.color(ink), Al::Left);
+        if i.stay {
+            ui.glyph(r(row.right() - 30., row.y, 20., ROW), "chevron_right", 18., th.dim());
         }
     }
 }
 const PAD: f32 = 26.; // room for the shadow
 fn view(a: &mut App, ui: &mut Ui) {
+    if a.s.menu.at == Some(At::Middle) {
+        return middle(a, ui);
+    }
     let items = a.s.menu.items.clone();
     let checks = items.iter().any(|i| i.checked);
     let icons = items.iter().any(|i| !i.icon.is_empty());
@@ -139,6 +224,7 @@ fn view(a: &mut App, ui: &mut Ui) {
         let fit = |x: f32| x.min(o.w as f32 - w - 4.).max(4.);
         let m = match at {
             At::Below(x) => crate::bar::hang(fit(x), 4., PAD).1,
+            At::Middle => (0, 0, 0, 0),
             At::Above(c, b) => (0, 0, (b - PAD) as i32, (fit(c - w / 2.) - PAD) as i32),
         };
         if a.wins.iter().any(|w| w.id == ui.win && w.spec.margin != m) {

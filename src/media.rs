@@ -1,5 +1,6 @@
 //! Media players, over MPRIS
 use crate::{app::App, dbus::{self, Props, get}, gfx::*, ipc::Answer};
+use std::time::Instant;
 use zbus::{blocking::Connection, zvariant::{OwnedObjectPath, OwnedValue}};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
@@ -11,19 +12,29 @@ pub struct Player {
     bus: String,
     pub title: String,
     pub artist: String,
+    pub album: String,
+    /// Name of the player, e.g. "Spotify"
+    pub app: String,
+    /// Microseconds; 0 when unknown
+    pub length: i64,
+    pub url: String,
+    /// Lyrics, from the few players that give them
+    pub words: String,
     pub playing: bool,
     pub can_next: bool,
     pub can_previous: bool,
-    can_seek: bool,
+    pub can_seek: bool,
     track: Option<OwnedObjectPath>,
     art: String, // URL
 }
 #[derive(Default)]
 pub struct State {
     pub players: Vec<Player>,
-    /// Cover of the active player, small; only loaded while something shows it
+    /// Cover of the active player; only loaded while something shows it
     pub art: Option<Img>,
     art_of: String,
+    /// Where the active player was, in microseconds, and when
+    at: Option<(i64, Instant)>,
     last: String,
 }
 /// Whatever plays; when everything is paused, the one that played last.
@@ -46,6 +57,7 @@ pub fn start(a: &mut App) {
         if a.popup() == "controlCenter" {
             want_art(a);
         }
+        crate::playing::changed(a);
         a.redraw("bar");
         a.redraw("controlCenter");
         a.redraw("lock");
@@ -57,6 +69,8 @@ pub fn start(a: &mut App) {
         let w = wish.clone();
         dbus::watch(&c, &a.tx, &rule, move |_, _| w.send(1).is_ok());
     }
+    // Someone moved in the song with another program.
+    dbus::watch(&c, &a.tx, &format!("type='signal',interface='{PLAYER}',member='Seeked',path='{PATH}'"), |tx, _| tx.send(|a| if a.popup() == crate::playing::NAME { read_position(a) }));
     let _ = wish.send(1);
 }
 fn read(c: &Connection) -> Option<Vec<Player>> {
@@ -69,6 +83,12 @@ fn read(c: &Connection) -> Option<Vec<Player>> {
         Some(Player {
             title: get(&m, "xesam:title").unwrap_or_default(),
             artist: get::<Vec<String>>(&m, "xesam:artist").unwrap_or_default().join(", "),
+            album: get(&m, "xesam:album").unwrap_or_default(),
+            app: dbus::all(c, &bus, PATH, "org.mpris.MediaPlayer2").and_then(|p| get(&p, "Identity")).unwrap_or_default(),
+            // Some give it unsigned
+            length: get::<i64>(&m, "mpris:length").or_else(|| get::<u64>(&m, "mpris:length").map(|n| n as i64)).unwrap_or(0),
+            url: get(&m, "xesam:url").unwrap_or_default(),
+            words: get(&m, "xesam:asText").unwrap_or_default(),
             playing: get::<String>(&p, "PlaybackStatus").is_some_and(|s| s == "Playing"),
             can_next: yes("CanGoNext"),
             can_previous: yes("CanGoPrevious"),
@@ -93,6 +113,7 @@ pub fn want_art(a: &mut App) {
         if a.s.media.art_of == url {
             a.s.media.art = img.map(Img::new);
             a.redraw("controlCenter");
+            a.redraw(crate::playing::NAME);
         }
     });
 }
@@ -104,10 +125,10 @@ fn fetch(url: &str) -> Option<tiny_skia::Pixmap> {
     } else {
         return None;
     };
-    decode(&data, 96, 96, true)
+    decode(&data, 208, 208, true) // twice the size it has in Now Playing
 }
 /// Without the %20 of URLs
-fn plain(s: &str) -> std::ffi::OsString {
+pub fn plain(s: &str) -> std::ffi::OsString {
     let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
     while i < b.len() {
         let hex = (b[i] == b'%').then(|| u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()).flatten();
@@ -131,12 +152,38 @@ pub fn play_pause(a: &mut App) {
 pub fn next(a: &mut App) {
     tell(a, |c, p| if p.can_next { method(c, p, "Next") } else { Ok(()) });
 }
+/// Milliseconds, counted on from the last time the player said it
+pub fn position(a: &App) -> i64 {
+    let Some((us, t)) = a.s.media.at else { return 0 };
+    let p = active(a);
+    let on = if p.is_some_and(|p| p.playing) { t.elapsed().as_millis() as i64 } else { 0 };
+    let ms = us / 1000 + on;
+    p.map_or(ms, |p| if p.length > 0 { ms.min(p.length / 1000) } else { ms })
+}
+fn ask_position(c: &Connection, p: &Player) -> Option<i64> {
+    let at: OwnedValue = dbus::call(c, &p.bus, PATH, "org.freedesktop.DBus.Properties", "Get", &(PLAYER, "Position")).ok()?.body().deserialize().ok()?;
+    i64::try_from(at).ok()
+}
+pub fn read_position(a: &mut App) {
+    if let (Some(c), Some(p)) = (a.s.dbus.session.clone(), active(a).cloned()) {
+        a.bg(move || ask_position(&c, &p), |a, at| {
+            a.s.media.at = at.map(|t| (t, Instant::now()));
+            a.redraw(crate::playing::NAME);
+        });
+    }
+}
+pub fn seek(a: &mut App, ms: i64) {
+    a.s.media.at = Some((ms * 1000, Instant::now()));
+    tell(a, move |c, p| match &p.track {
+        Some(t) if p.can_seek => dbus::call(c, &p.bus, PATH, PLAYER, "SetPosition", &(t, ms * 1000)).map(|_| ()),
+        _ => Ok(()),
+    });
+}
 /// Back to the start, or to the previous one within the first seconds
 pub fn previous(a: &mut App) {
     tell(a, |c, p| {
         if let (true, Some(t)) = (p.can_seek, &p.track) {
-            let at: OwnedValue = dbus::call(c, &p.bus, PATH, "org.freedesktop.DBus.Properties", "Get", &(PLAYER, "Position"))?.body().deserialize()?;
-            if i64::try_from(at).is_ok_and(|t| t > 8_000_000) {
+            if ask_position(c, p).is_some_and(|t| t > 8_000_000) {
                 return dbus::call(c, &p.bus, PATH, PLAYER, "SetPosition", &(t, 0i64)).map(|_| ());
             }
         }
@@ -152,6 +199,7 @@ pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
         ["next"] => next(a),
         ["previous"] => previous(a),
         ["stop"] => stop(a),
+        ["toggle"] => crate::playing::toggle(a, "", None),
         _ => return None,
     }
     Some(String::new())

@@ -65,6 +65,11 @@ fn process(t: &str) -> Option<(&str, u64, u64)> {
     let n = |i: usize| f.get(i)?.parse::<u64>().ok();
     Some((t.get(from + 1..to)?, n(11)? + n(12)?, n(21)?))
 }
+/// The process that started this one
+pub fn parent(pid: i32) -> Option<i32> {
+    let t = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    t[t.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok().filter(|p| *p > 1)
+}
 pub fn read(procs: bool) -> Raw {
     let text = |p: &str| fs::read_to_string(p).unwrap_or_default();
     let list = |d: &str| fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path());

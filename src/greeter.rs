@@ -378,9 +378,12 @@ pub fn publish(a: &App) {
         dir = d.into();
     }
     let Some(user) = login::user(unsafe { libc::getuid() }).filter(|_| dir.is_dir() && !a.greeter) else { return };
-    let look = json!({ "clock": { "hours24": a.store.bool("clock", "hours24", true) }, "look": { "theme": a.store.get("look", "theme"), "accent": a.store.get("look", "accent"), "customBase": a.store.get("look", "customBase"), "customInk": a.store.get("look", "customInk"), "corners": a.store.get("look", "corners"), "reduceMotion": a.theme.calm, "font": a.store.get("look", "font") }, "battery": a.store.data["battery"], "lock": { "message": a.store.get("lock", "message") } });
+    let look = json!({ "clock": { "hours24": a.store.bool("clock", "hours24", true) }, "look": { "style": crate::styles::of(&a.store).id, "theme": a.store.get("look", "theme"), "accent": a.store.get("look", "accent"), "customBase": a.store.get("look", "customBase"), "customInk": a.store.get("look", "customInk"), "corners": a.store.get("look", "corners"), "reduceMotion": a.theme.calm, "font": a.store.get("look", "font") }, "battery": a.store.data["battery"], "lock": { "message": a.store.get("lock", "message") } });
     let (paper, face) = (crate::wallpaper::path(a), format!("{}/.face", crate::sys::home()));
+    // One after the other: they share temporary files.
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     std::thread::spawn(move || {
+        let _busy = BUSY.lock();
         let done = put(&dir, "settings.json", look.to_string().as_bytes())
             .and_then(|_| picture(&dir, &paper, "wallpaper.jpg", 2560, image::ImageFormat::Jpeg))
             .and_then(|_| picture(&dir, &face, &format!("face-{}.png", user.name), 256, image::ImageFormat::Png));

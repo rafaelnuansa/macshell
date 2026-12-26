@@ -1,5 +1,5 @@
-//! Limits of Claude, Copilot and OpenCode: two numbers in the bar and a panel. The scripts in
-//! providers/ (MIT, by bernardopg) read the sign-ins those tools already keep.
+//! Limits of Claude, Copilot, OpenCode and services one adds: two numbers in the bar and a panel.
+//! The scripts in providers/ (MIT, by bernardopg) read the sign-ins those tools already keep.
 use crate::{app::{App, Spec, output}, bar, battery::arc, gfx::*, ipc::Answer, ui::*};
 use serde_json::Value;
 use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::Keysym};
@@ -13,7 +13,7 @@ struct Limit {
     resets: Option<i64>,
 }
 struct Provider {
-    name: &'static str,
+    name: String,
     plan: String,
     /// Or why there are none
     rows: Result<Vec<Limit>, String>,
@@ -26,22 +26,80 @@ pub struct State {
     busy: u32,
     timer: Option<RegistrationToken>,
     /// Interval and services the timer runs with
-    asked: Option<(u64, [bool; 3])>,
+    asked: Option<(u64, Vec<String>)>,
+    /// Programs in `own_dir`, a service each
+    own: Vec<String>,
     /// Center of the bar item, per output
     at: HashMap<String, f32>,
 }
 pub const ORDER: [&str; 3] = ["Claude", "Copilot", "OpenCode"];
+/// Services that can be added, and whether they need an API key
+pub const MORE: [(&str, bool); 4] = [("Codex", false), ("OpenRouter", true), ("DeepSeek", true), ("Kimi", true)];
 /// Rows about money, which can be hidden
 const COSTS: [&str; 3] = ["Today", "This week", "This month"];
 const NONE: &str = "Not available";
 
 /// The timer starts with the first drawing of the bar item.
 pub fn start(a: &mut App) {
+    find_own(a);
     // It had a switch of its own before; now being in the bar is all there is.
     if !a.store.bool("ai", "show", true) {
         crate::bar::put(a, "ai", None);
         a.set("ai", "show", true.into());
     }
+}
+/// The user's own services: programs here print the JSON that providers/get-more-usage describes.
+pub fn own_dir() -> PathBuf {
+    std::env::var("MACSHELL_AI").map_or_else(|_| format!("{}/.config/macshell/ai", crate::sys::home()).into(), PathBuf::from)
+}
+pub fn find_own(a: &mut App) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut l: Vec<String> = std::fs::read_dir(own_dir()).into_iter().flatten().flatten()
+        .filter(|e| std::fs::metadata(e.path()).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+        .filter_map(|e| e.file_name().into_string().ok()).filter(|n| !n.starts_with('.') && !ORDER.contains(&n.as_str()) && !MORE.iter().any(|m| m.0 == n)).collect();
+    l.sort();
+    a.s.ai.own = l;
+}
+pub fn is_added(a: &App, name: &str) -> bool {
+    a.store.get("ai", "added").as_array().is_some_and(|l| l.iter().any(|n| n == name))
+}
+/// Every service there is here, switched on or not
+pub fn names(a: &App) -> Vec<String> {
+    ORDER.into_iter().chain(MORE.iter().map(|m| m.0).filter(|n| is_added(a, n))).map(String::from).chain(a.s.ai.own.iter().cloned()).collect()
+}
+fn names_on(a: &App) -> Vec<String> {
+    names(a).into_iter().filter(|n| is_on(a, n)).collect()
+}
+pub fn add(a: &mut App, name: &str, on: bool) {
+    let l: Vec<&str> = MORE.iter().map(|m| m.0).filter(|n| if *n == name { on } else { is_added(a, n) }).collect();
+    let l = serde_json::json!(l);
+    if !on {
+        let _ = std::fs::remove_file(key_file(a, name));
+        a.s.ai.providers.retain(|p| p.name != name);
+        set_favorite(a, name, false);
+    }
+    a.set("ai", "added", l);
+}
+/// Not among the settings, which get copied and shared
+fn key_file(a: &App, name: &str) -> PathBuf {
+    a.store.dir.join("keys").join(name)
+}
+pub fn has_key(a: &App, name: &str) -> bool {
+    key_file(a, name).exists()
+}
+pub fn set_key(a: &mut App, name: &str, key: &str) {
+    use std::{io::Write, os::unix::fs::{DirBuilderExt, OpenOptionsExt}};
+    let f = key_file(a, name);
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(f.parent().unwrap());
+    let _ = std::fs::remove_file(&f);
+    if !key.trim().is_empty() {
+        let done = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&f).and_then(|mut f| f.write_all(key.trim().as_bytes()));
+        if let Err(e) = done {
+            crate::osd::toast(a, "AI Usage", &format!("The key was not saved: {e}"), true);
+        }
+    }
+    a.s.ai.providers.retain(|p| p.name != name);
+    refresh(a);
 }
 pub fn shown(a: &App) -> bool {
     crate::bar::items(a).iter().any(|i| i == "ai")
@@ -61,8 +119,8 @@ fn tick(a: &mut App) {
 }
 /// The settings changed: only another interval or service needs new numbers.
 pub fn changed(a: &mut App) {
-    let now = (a.store.num("ai", "every", 5.) as u64, ORDER.map(|n| is_on(a, n)));
-    if a.s.ai.asked != Some(now) || a.s.ai.timer.is_none() {
+    let now = (a.store.num("ai", "every", 5.) as u64, names_on(a));
+    if a.s.ai.asked.as_ref() != Some(&now) || a.s.ai.timer.is_none() {
         a.s.ai.asked = Some(now);
         tick(a);
     }
@@ -71,27 +129,49 @@ pub fn changed(a: &mut App) {
 fn is_favorite(a: &App, name: &str) -> bool {
     a.store.get("ai", "favorites").as_array().is_some_and(|l| l.iter().any(|n| n == name))
 }
-fn set_favorite(a: &mut App, name: &'static str, on: bool) {
-    let l: Vec<&str> = ORDER.into_iter().filter(|n| if *n == name { on } else { is_favorite(a, n) }).collect();
+fn set_favorite(a: &mut App, name: &str, on: bool) {
+    let l: Vec<String> = names(a).into_iter().filter(|n| if n == name { on } else { is_favorite(a, n) }).collect();
     a.set("ai", "favorites", serde_json::json!(l));
     a.redraw("ai");
 }
-/// The app's own icon from the icon theme, or else the plain sparkle
-fn logo(ui: &mut Ui, b: R, name: &str, c: Col) {
+/// The mark of the service; a robot for those without one here
+pub fn logo(ui: &mut Ui, b: R, name: &str, c: Col) {
     let names: &[&str] = match name {
-        "Claude" => &["claude", "claude-desktop", "com.anthropic.Claude"],
+        "Claude" => return claude_mark(ui, b),
         "Copilot" => &["copilot", "github-copilot"],
-        _ => &["ai.opencode.desktop", "opencode"],
+        "OpenCode" => &["ai.opencode.desktop", "opencode"],
+        "Codex" => &["codex-desktop", "codex", "chatgpt", "openai"],
+        "DeepSeek" => &["deepseek"],
+        "Kimi" => &["kimi", "moonshot"],
+        "OpenRouter" => &["openrouter"],
+        _ => &[],
     };
     if !names.iter().any(|n| ui.icon(b, n, 1.)) {
-        ui.glyph(b, "auto_awesome", b.w, c);
+        ui.glyph(b, "smart_toy", b.w * 1.1, c);
+    }
+}
+/// Rays of uneven length around a centre, drawn so that it is sharp at every size
+fn claude_mark(ui: &mut Ui, b: R) {
+    const LONG: [f32; 12] = [1., 0.86, 0.96, 0.84, 1., 0.9, 0.95, 0.85, 1., 0.88, 0.94, 0.87];
+    let (x, y, k) = (b.cx(), b.cy(), b.w / 2.);
+    for (i, l) in LONG.into_iter().enumerate() {
+        let (s, c) = (i as f32 * std::f32::consts::TAU / 12. + 0.12).sin_cos();
+        let mut p = tiny_skia::PathBuilder::new();
+        // Each ray widens a little towards its end.
+        let at = |r: f32, side: f32| (x + c * r * k - s * side * k, y + s * r * k + c * side * k);
+        for (n, (r, side)) in [(0., -0.05), (l * 0.96, -0.085), (l, 0.), (l * 0.96, 0.085), (0., 0.05)].into_iter().enumerate() {
+            let (px, py) = at(r, side);
+            if n == 0 { p.move_to(px, py) } else { p.line_to(px, py) }
+        }
+        p.close();
+        if let Some(p) = p.finish() { ui.c.path(&p, Col::hex(0xd97757)) }
     }
 }
 pub fn is_on(a: &App, name: &str) -> bool {
     !a.store.get("ai", "off").as_array().is_some_and(|l| l.iter().any(|n| n == name))
 }
-pub fn set_on(a: &mut App, name: &'static str, on: bool) {
-    let l: Vec<&str> = ORDER.into_iter().filter(|n| if *n == name { !on } else { !is_on(a, n) }).collect();
+pub fn set_on(a: &mut App, name: &str, on: bool) {
+    let l: Vec<String> = names(a).into_iter().filter(|n| if n == name { !on } else { !is_on(a, n) }).collect();
     a.s.ai.providers.retain(|p| p.name != name);
     a.set("ai", "off", serde_json::json!(l));
 }
@@ -114,16 +194,25 @@ pub fn refresh(a: &mut App) {
     if a.s.ai.busy > 0 {
         return;
     }
-    for name in ORDER {
-        if !is_on(a, name) {
-            continue;
-        }
+    for name in names_on(a) {
         a.s.ai.busy += 1;
-        let script = dir().join(format!("get-{}-usage", name.to_lowercase()));
+        let script = if ORDER.contains(&name.as_str()) {
+            dir().join(format!("get-{}-usage", name.to_lowercase()))
+        } else if MORE.iter().any(|m| m.0 == name) {
+            dir().join("get-more-usage")
+        } else {
+            own_dir().join(&name)
+        };
+        let key = if ORDER.contains(&name.as_str()) { None } else { Some(key_file(a, &name)) };
         a.bg(move || {
             // Kills what the script started as well, e.g. a `gh` that waits for the keyring.
-            let (text, _) = output(&["timeout", "-k", "5", "60", &script.to_string_lossy()]);
-            if name == "Claude" { claude(&text) } else { json(name, &text) }
+            let (script, key) = (script.to_string_lossy(), key.map(|k| k.to_string_lossy().to_string()));
+            let mut c = vec!["timeout", "-k", "5", "60", &script];
+            if let Some(k) = &key {
+                c.extend([name.as_str(), k]);
+            }
+            let (text, _) = output(&c);
+            if name == "Claude" { claude(&text) } else { json(&name, &text) }
         }, |a, p| {
             let s = &mut a.s.ai;
             s.busy -= 1;
@@ -135,10 +224,10 @@ pub fn refresh(a: &mut App) {
                 s.providers.push(p);
             }
             // Switched off meanwhile
-            let off: Vec<&str> = ORDER.into_iter().filter(|n| !is_on(a, n)).collect();
+            let on = names_on(a);
             let s = &mut a.s.ai;
-            s.providers.retain(|p| !off.contains(&p.name));
-            s.providers.sort_by_key(|p| ORDER.iter().position(|o| *o == p.name));
+            s.providers.retain(|p| on.contains(&p.name));
+            s.providers.sort_by_key(|p| on.iter().position(|o| *o == p.name));
             a.redraw("bar");
             a.redraw("ai");
             a.redraw("settings");
@@ -179,9 +268,9 @@ fn claude(text: &str) -> Provider {
         "" => "Not signed in",
         e => e,
     };
-    Provider { name: "Claude", plan: get("SUBSCRIPTION_TYPE").into(), rows: if rows.is_empty() { Err(why.into()) } else { Ok(rows) }, at: Instant::now() }
+    Provider { name: "Claude".into(), plan: get("SUBSCRIPTION_TYPE").into(), rows: if rows.is_empty() { Err(why.into()) } else { Ok(rows) }, at: Instant::now() }
 }
-fn json(name: &'static str, text: &str) -> Provider {
+fn json(name: &str, text: &str) -> Provider {
     let v: Value = serde_json::from_str(text).unwrap_or_default();
     let u = &v["usage"];
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
@@ -192,8 +281,8 @@ fn json(name: &'static str, text: &str) -> Provider {
         resets: seconds(&s(&r["resetsAt"])),
     }).collect();
     Provider {
-        name,
-        plan: s(&u["accountEmail"]).split(" · ").nth(1).unwrap_or("").into(),
+        name: name.into(),
+        plan: u["plan"].as_str().map_or_else(|| s(&u["accountEmail"]).split(" · ").nth(1).unwrap_or("").into(), String::from),
         rows: if rows.is_empty() { Err(v["error"]["message"].as_str().unwrap_or(NONE).into()) } else { Ok(rows) },
         at: Instant::now(),
     }
@@ -242,18 +331,20 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     let list = &a.s.ai.providers;
     let limits = |p: &Provider| p.rows.iter().flatten().filter_map(|r| r.percent).take(2).collect::<Vec<f32>>();
     // The chosen one, or else the first that has limits; then the favorites
-    let first = ORDER.into_iter().find(|n| *n == main && list.iter().any(|p| p.name == *n && !limits(p).is_empty()))
-        .or_else(|| list.iter().find(|p| !limits(p).is_empty()).map(|p| p.name))
-        .unwrap_or_else(|| ORDER.into_iter().find(|n| *n == main).unwrap_or(ORDER[0]));
+    let all = names(a);
+    let first = all.iter().find(|n| *n == main && list.iter().any(|p| p.name == **n && !limits(p).is_empty()))
+        .or_else(|| list.iter().find(|p| !limits(p).is_empty()).map(|p| &p.name))
+        .unwrap_or_else(|| all.iter().find(|n| *n == main).unwrap_or(&all[0]));
     let rings = style == "rings";
-    let groups: Vec<(&str, Vec<(String, f32, f32)>)> = std::iter::once(first).chain(ORDER.into_iter().filter(|n| *n != first && !side && is_favorite(a, n) && is_on(a, n))).map(|name| {
-        let rows = if style == "icon" { None } else { list.iter().find(|p| p.name == name).map(limits) };
+    let robot = a.store.str("ai", "icon", "service") == "robot";
+    let groups: Vec<(&str, Vec<(String, f32, f32)>)> = std::iter::once(first).chain(all.iter().filter(|n| *n != first && !side && is_favorite(a, n) && is_on(a, n))).map(|name| {
+        let rows = if style == "icon" { None } else { list.iter().find(|p| p.name == *name).map(limits) };
         let parts = rows.into_iter().flatten().map(|p| {
             let t = count(p, left);
             let w = if rings { 16. } else { ui.width(&t, f) };
             (t, p, w)
         }).collect();
-        (name, parts)
+        (name.as_str(), parts)
     }).collect();
     let group = |g: &(&str, Vec<(String, f32, f32)>)| 15. + g.1.iter().map(|p| p.2 + 5.).sum::<f32>();
     let w = 14. + groups.iter().map(group).sum::<f32>() + 8. * (groups.len() - 1) as f32;
@@ -266,7 +357,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     for (name, parts) in groups {
         let worst = parts.iter().fold(0f32, |m, p| m.max(p.1));
         let c = if parts.is_empty() { ink } else { tint(&ui.th, worst, ink) };
-        logo(ui, r(x, (bar::height() - 15.) / 2., 15., 15.), name, c);
+        logo(ui, r(x, (bar::height() - 15.) / 2., 15., 15.), if robot { "" } else { name }, c);
         x += 20.;
         for (t, p, w) in parts {
             let c = tint(&ui.th, p, ink);
@@ -317,7 +408,7 @@ pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
 fn panel(a: &mut App, ui: &mut Ui) {
     const IN: f32 = W - 24. - 26.;
     let (costs, left) = (a.store.bool("ai", "costs", true), a.store.str("ai", "count", "used") == "left");
-    let favorites = ORDER.map(|n| is_favorite(a, n));
+    let favorites: Vec<String> = names(a).into_iter().filter(|n| is_favorite(a, n)).collect();
     let list = &a.s.ai.providers;
     let rows_of = |rows: &Vec<Limit>| -> Vec<usize> { (0..rows.len()).filter(|i| costs || !COSTS.contains(&rows[*i].title.as_str())).collect() };
     let small = font(11.).color(ui.th.dim());
@@ -332,7 +423,9 @@ fn panel(a: &mut App, ui: &mut Ui) {
     let b = r(PAD, PAD, W, h);
     ui.input_only(vec![b]);
     ui.panel(b, 24.);
-    ui.text(r(b.x + 18., b.y + 12., 90., 22.), "AI Usage", font(14.).bold(), Al::Left);
+    let ink = ui.th.ink;
+    ui.glyph(r(b.x + 16., b.y + 12., 20., 22.), "smart_toy", 18., ink);
+    ui.text(r(b.x + 42., b.y + 12., 90., 22.), "AI Usage", font(14.).bold(), Al::Left);
     let when = if a.s.ai.busy > 0 { "Updating…".into() } else {
         a.s.ai.updated.map_or(String::new(), |t| match t.elapsed().as_secs() / 60 { 0 => "Just now".into(), m => format!("{m} min ago") })
     };
@@ -357,19 +450,17 @@ fn panel(a: &mut App, ui: &mut Ui) {
     for (p, h) in list.iter().zip(heights) {
         let card = r(b.x + 12., y, W - 24., h);
         y += h + 10.;
-        let (fill, edge) = (ui.th.card, ui.th.ink.a(0.07));
-        ui.c.rect(card, 16., fill);
-        ui.c.border(card, 16., 1., edge);
+        ui.card(card, 16.);
         let x = card.x + 13.;
         let mut y = card.y + 11.;
-        logo(ui, r(x, y + 1., 15., 15.), p.name, ui.th.ink);
-        ui.text(r(x + 21., y, IN - 21., 17.), p.name, font(13.).bold(), Al::Left);
+        logo(ui, r(x, y + 1., 15., 15.), &p.name, ui.th.ink);
+        ui.text(r(x + 21., y, IN - 21., 17.), &p.name, font(13.).bold(), Al::Left);
         let plan: String = p.plan.chars().take(1).flat_map(char::to_uppercase).chain(p.plan.chars().skip(1)).collect();
         ui.text(r(x, y, IN - 24., 17.), &plan, small, Al::Right);
         // Favorite: shown in the bar too
-        let (name, on) = (p.name, favorites[ORDER.iter().position(|n| *n == p.name).unwrap_or(0)]);
+        let (name, on) = (p.name.clone(), favorites.contains(&p.name));
         let k = r(x + IN - 18., y - 1., 19., 19.);
-        let over = ui.click(k, move |a| set_favorite(a, name, !on));
+        let over = ui.click(k, move |a| set_favorite(a, &name, !on));
         let c = if on { Col::hex(0xffb300) } else { ui.th.ink.a(if over { 0.7 } else { 0.35 }) };
         if on { ui.glyph_filled(k, "star", 16., c) } else { ui.glyph(k, "star", 16., c) }
         y += 17. + 8.;
@@ -390,9 +481,8 @@ fn panel(a: &mut App, ui: &mut Ui) {
             let resets = l.resets.map_or(String::new(), |t| format!(", {}", until(t)));
             ui.text(r(x, y, IN, 16.), &format!("{} {}{resets}", count(p, left), if left { "left" } else { "used" }), small, Al::Right);
             let bar = r(x, y + 20., IN, 6.);
-            let (back, c) = (ui.th.ink.a(0.15), tint(&ui.th, p, ui.th.primary));
-            ui.c.rect(bar, 3., back);
-            ui.c.rect(r(bar.x, bar.y, IN * p.clamp(0., 100.) / 100., 6.), 3., c);
+            let c = tint(&ui.th, p, ui.th.primary);
+            ui.progress(bar, p / 100., c);
             y += 34.;
         }
     }

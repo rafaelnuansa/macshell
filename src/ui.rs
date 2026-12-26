@@ -77,6 +77,7 @@ pub struct Hit {
     pub act: Option<Act>,
     pub enter: Option<Enter>,
     pub scroll: bool, // takes scrolling only
+    pub glide: bool,  // and rolls on after a flick on the touchpad
 }
 
 pub struct Gfx {
@@ -108,6 +109,8 @@ pub struct Ui<'a> {
     pub(crate) clip: Option<R>,
     /// Times the size of all text
     pub zoom: f32,
+    /// Where the list being drawn starts: what fades in it is known by its place in the list
+    pub from: f32,
 }
 
 impl Ui<'_> {
@@ -138,7 +141,7 @@ impl Ui<'_> {
     // ---- pointer
     fn push(&mut self, b: R, act: Option<Act>, enter: Option<Enter>, scroll: bool) -> bool {
         let b = self.clip.map_or(b, |c| b.and(c));
-        self.hits.push(Hit { r: b, act, enter, scroll });
+        self.hits.push(Hit { r: b, act, enter, scroll, glide: false });
         self.mouse.is_some_and(|m| b.has(m))
     }
     /// Is the pointer over it? Also redraws when that changes.
@@ -160,6 +163,12 @@ impl Ui<'_> {
     /// Scrolling over it, in pixels
     pub fn scroll(&mut self, b: R, f: impl Fn(&mut App, f32) + 'static) -> bool {
         self.push(b, Some(Rc::new(move |a, e| if let What::Scroll(_, y) = e.what { f(a, y) })), None, true)
+    }
+    /// The same for a list, which rolls on after a flick on the touchpad
+    pub fn list(&mut self, b: R, f: impl Fn(&mut App, f32) + 'static) -> bool {
+        let over = self.scroll(b, f);
+        self.hits.last_mut().unwrap().glide = true;
+        over
     }
     /// Pointer came in (true) or left (false)
     pub fn enter(&mut self, b: R, f: impl Fn(&mut App, bool) + 'static) -> bool {
@@ -201,7 +210,8 @@ impl Ui<'_> {
         if f.color.is_some() { f } else { f.color(self.th.ink) }
     }
     fn sized(&self, f: Font) -> Font {
-        Font { size: f.size * self.zoom, line: f.line * self.zoom, ..f }
+        let k = self.zoom * text_size();
+        Font { size: f.size * k, line: f.line * k, ..f }
     }
     /// One line in the vertical middle of the box
     pub fn text(&mut self, b: R, s: &str, f: Font, al: Al) {
@@ -252,6 +262,26 @@ impl Ui<'_> {
         self.c.rect(b, radius, th.glass);
         self.c.border(b, radius, th.line, th.edge);
     }
+    /// A card on a panel
+    pub fn card(&mut self, b: R, radius: f32) {
+        let th = self.th;
+        self.c.rect(b, radius, th.card);
+        self.c.border(b, radius, 1., th.ink.a(0.07));
+    }
+    /// How much of something is used, 0..1
+    pub fn progress(&mut self, b: R, v: f32, c: Col) {
+        let back = self.th.ink.a(0.15);
+        self.c.rect(b, b.h / 2., back);
+        self.c.rect(r(b.x, b.y, b.w * v.clamp(0., 1.), b.h), b.h / 2., c);
+    }
+    /// A round button with only a glyph
+    pub fn icon_button(&mut self, b: R, glyph: &str, size: f32, enabled: bool, f: impl Fn(&mut App) + 'static) {
+        let over = enabled && self.click(b, f);
+        let (hot, ink) = (self.anim(b, over, 120), self.th.ink);
+        self.c.rect(b, b.w / 2., ink.a(0.12 * hot));
+        let size = if over && self.held(b) { size * 0.88 } else { size };
+        self.glyph_filled(b, glyph, size, ink.a(if enabled { 0.9 } else { 0.3 }));
+    }
     pub fn line(&mut self, x: f32, y: f32, w: f32) {
         let c = self.th.ink.a(0.13);
         self.c.rect(r(x, y, w, 1.), 0., c);
@@ -265,7 +295,7 @@ impl Ui<'_> {
         if self.g.anims.len() > 500 {
             self.g.anims.clear();
         }
-        let t = self.g.anims.entry((self.win, b.x as i32, b.y as i32)).or_insert(Tween::still(to));
+        let t = self.g.anims.entry((self.win, b.x as i32, (b.y - self.from).round() as i32)).or_insert(Tween::still(to));
         t.go(to, ms, Ease::Out);
         let t = *t;
         self.tween(&t)
@@ -537,6 +567,15 @@ thread_local!(static SPEED: std::cell::Cell<f32> = const { std::cell::Cell::new(
 /// How fast all animations run: `look.speed`
 pub fn set_speed(k: f32) {
     SPEED.set(k.clamp(0.25, 3.));
+}
+thread_local!(static SIZE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.) });
+/// Times the size of all text: `look.textSize`
+pub fn set_text_size(k: f32) {
+    // Rows have fixed heights; beyond this their lines would touch.
+    SIZE.set(k.clamp(0.8, 1.25));
+}
+fn text_size() -> f32 {
+    SIZE.get()
 }
 pub fn speed() -> f32 {
     SPEED.get()

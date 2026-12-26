@@ -210,7 +210,56 @@ fn build(a: &mut App, out: &str, title: &str) -> Vec<Item> {
     }
 }
 
+/// The menu of Omarchy: pages of large rows in the middle of the screen
+fn omarchy(a: &mut App, page: &str) -> Vec<Item> {
+    let go = |l: &str, icon, to: &'static str| Item { stay: true, ..item(l, move |a| {
+        let items = omarchy(a, to);
+        menu::replace(a, items);
+        a.s.menu.back = Some(std::rc::Rc::new(|a| {
+            let items = omarchy(a, "");
+            menu::replace(a, items);
+        }));
+    }) }.icon(icon);
+    let run = |l: &str, icon, args: &'static [&'static str]| cmd(l, args, "").icon(icon);
+    match page {
+        "learn" => vec![
+            run("Keybindings", "keyboard", &["apps", "shortcuts"]),
+            item("niri", |a| sys::open_path(a, "https://niri-wm.github.io/niri/")).icon("web_asset"),
+            item("Arch Wiki", |a| sys::open_path(a, "https://wiki.archlinux.org/")).icon("language"),
+        ],
+        "trigger" => vec![
+            run("Screenshot", "screenshot_region", &["screenshot", "toolbar"]), run("Colour Picker", "palette", &["apps", "color"]), run("Clipboard", "content_paste", &["spotlight", "open", "clipboard"]),
+            run("Dark Mode", "contrast", &["look", "toggle"]), run("Night Shift", "nightlight", &["night", "toggle"]), run("Stay Awake", "coffee", &["awake", "toggle"]), run("Silence Notifications", "do_not_disturb_on", &["notifications", "focus"]),
+        ],
+        "style" => vec![
+            go("Theme", "palette", "theme"), go("System Style", "web_asset", "os"), run("Background", "wallpaper", &["settings", "open", "wallpaper"]), run("Font", "text_fields", &["settings", "open", "appearance"]), run("App Themes", "apps", &["settings", "open", "apptheme"]),
+        ],
+        "theme" => {
+            let now = crate::skins::find(a.store.str("look", "theme", "macos")).id;
+            crate::skins::SKINS.iter().filter(|s| s.id != "custom").map(|s| item(s.name, |a| crate::settings::choose_colors(a, s.id)).icon("palette").check(s.id == now)).collect()
+        }
+        "os" => {
+            let now = crate::styles::of(&a.store).id;
+            crate::styles::STYLES.iter().map(|s| item(s.name, |a| crate::styles::choose(a, s.id)).icon("web_asset").check(s.id == now)).collect()
+        }
+        "setup" => vec![
+            run("Wi-Fi", "wifi", &["settings", "open", "wifi"]), run("Bluetooth", "bluetooth", &["settings", "open", "bluetooth"]), run("Audio", "volume_up", &["settings", "open", "sound"]), run("Monitors", "light_mode", &["settings", "open", "display"]),
+            run("Input", "mouse", &["settings", "open", "input"]), run("Keybindings", "keyboard", &["settings", "open", "keyboard"]), run("Bar", "toolbar", &["settings", "open", "bar"]), run("Windows", "web_asset", &["settings", "open", "windows"]), run("All Settings", "settings", &["settings", "open"]),
+        ],
+        "system" => vec![
+            run("Lock", "lock", &["lock", "lock"]), item("Suspend", |a| sys::power(a, "suspend")).icon("bedtime"), run("Log Out", "logout", &["logoMenu", "ask", "logout"]), run("Restart", "restart_alt", &["logoMenu", "ask", "restart"]), run("Shut Down", "power_settings_new", &["logoMenu", "ask", "shutdown"]),
+        ],
+        _ => vec![
+            run("Apps", "apps", &["spotlight", "toggleMode", "apps"]), go("Learn", "info", "learn"), go("Trigger", "bolt", "trigger"), go("Style", "palette", "style"), go("Setup", "tune", "setup"),
+            item("Install", |a| a.niri_spawn(&["cachyos-pi"])).icon("extension"), run("Update", "update", &["apps", "update"]), item("About", |a| crate::dialogs::show(a, "about")).icon("computer"), go("System", "power_settings_new", "system"),
+        ],
+    }
+}
 pub fn open_logo(a: &mut App, out: &str) {
+    if a.theme.kit == crate::ui::Kit::Omarchy {
+        let items = omarchy(a, "");
+        return menu::open(a, "logo", out, At::Middle, items);
+    }
     let ask = |l: &str, w: &'static str| item(l, move |a| crate::dialogs::show(a, w));
     let user = std::env::var("USER").unwrap_or_default();
     let items = vec![

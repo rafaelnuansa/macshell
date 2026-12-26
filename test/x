@@ -1,3 +1,3 @@
 #!/bin/bash
-# x DIR CMD...: runs a command inside, with a clipboard history of its own
-D=$1; shift; export $(xargs -d '\n' < "$D/env"); export MACSHELL_STATE=$D/state CLIPHIST_DB_PATH=$D/clip.db; unset DISPLAY; exec "$@"
+# x DIR CMD...: runs a command inside, with a clipboard history, config and dconf of its own
+D=$1; shift; export $(xargs -d '\n' < "$D/env"); export XDG_CONFIG_HOME=$D/config MACSHELL_GREETER_DIR=$D/greeter MACSHELL_STATE=$D/state MACSHELL_AI=$D/ai MACSHELL_DATA=$(dirname "$(readlink -f "$0")")/.. CLIPHIST_DB_PATH=$D/clip.db; unset DISPLAY; exec "$@"

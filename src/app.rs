@@ -191,6 +191,7 @@ pub struct App {
     next: u32,
     popup: Option<Popup>,
     saving: Option<RegistrationToken>,
+    glide: Option<Glide>,
     pub s: crate::State,
 }
 
@@ -290,7 +291,16 @@ impl App {
                 e.destroy();
             }
             // `role` destroys the surface when dropped
+            self.after(1500, App::tidy);
         }
+    }
+    /// Gives memory back once nothing is open: what the bar needs again is laid out in a moment.
+    fn tidy(&mut self) {
+        if self.popup.is_none() && !self.wins.iter().any(|w| matches!(w.role, Role::Window(_))) {
+            self.gfx().text.forget();
+            self.gfx().anims.clear();
+        }
+        unsafe { libc::malloc_trim(0) };
     }
     /// Not counting ones that are fading out
     pub fn win(&mut self, id: u32) -> Option<&mut Win> {
@@ -540,7 +550,7 @@ impl App {
             again = false;
         } else {
             let mut g = self.gfx.take().expect("drawing inside a view");
-            let mut ui = Ui { c: Canvas::new(px, scale), g: &mut g, th: theme, win: id, out, w: lw, h: lh, mouse, down, focused, now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, zoom: 1. };
+            let mut ui = Ui { c: Canvas::new(px, scale), g: &mut g, th: theme, win: id, out, w: lw, h: lh, mouse, down, focused, now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, zoom: 1., from: 0. };
             view(self, &mut ui);
             again |= ui.again;
             if let Some(a) = closing {
@@ -684,6 +694,7 @@ impl App {
                 }
             }
             PointerEventKind::Press { button, .. } => {
+                self.glide = None;
                 let n = match button { 0x110 => 1, 0x112 => 2, 0x111 => 3, _ => return };
                 if w.spec.name == "outside" {
                     return self.close_popup();
@@ -707,23 +718,50 @@ impl App {
                     todo.push((a, ev(What::Release(n, b.has((x, y))))));
                 }
             }
-            PointerEventKind::Axis { horizontal, vertical, .. } => {
+            PointerEventKind::Axis { horizontal, vertical, source, .. } => {
                 let px = |a: smithay_client_toolkit::seat::pointer::AxisScroll| if a.value120 != 0 { a.value120 as f32 / 120. * 48. } else { a.absolute as f32 };
                 let (dx, dy) = (px(horizontal), px(vertical));
+                let finger = matches!(source, Some(wl_pointer::AxisSource::Finger));
+                let now = Instant::now();
+                let old = self.glide.take().filter(|g| g.win == id && now - g.last < Duration::from_millis(100));
                 if dx != 0. || dy != 0. {
-                    // The topmost scroll area, or else whoever takes all events
-                    let h = w.hits.iter().rev().filter(|h| h.act.is_some() && h.r.has((x, y)));
-                    let h = h.clone().find(|h| h.scroll).or_else(|| w.hits.iter().rev().find(|h| h.act.is_some() && h.r.has((x, y))));
-                    if let Some(h) = h {
+                    if let Some(h) = w.scrolled((x, y)) {
                         todo.push((h.act.clone().unwrap(), ev(What::Scroll(dx, dy))));
                     }
                     w.dirty = true;
+                    if finger {
+                        let v = old.map_or(0., |g| {
+                            let v = dy / (now - g.last).as_secs_f32().max(0.004);
+                            if g.v == 0. { v } else { g.v * 0.5 + v * 0.5 }
+                        });
+                        self.glide = Some(Glide { win: id, at: (x, y), v, last: now, on: false });
+                    }
+                } else if let (true, Some(g), false) = (vertical.stop, old, self.theme.calm) {
+                    // Fingers left while moving: the list rolls on.
+                    if g.v.abs() > 150. && now - g.last < Duration::from_millis(60) && w.scrolled(g.at).is_some_and(|h| h.glide) {
+                        self.glide = Some(Glide { last: now, on: true, v: g.v.clamp(-5000., 5000.), ..g });
+                        self.after(10, App::roll);
+                    }
                 }
             }
         }
         for (a, e) in todo {
             a(self, e);
         }
+    }
+
+    /// One step of a list that rolls on by itself
+    fn roll(&mut self) {
+        let Some(g) = self.glide.as_mut().filter(|g| g.on) else { return };
+        let dt = g.last.elapsed().as_secs_f32().min(0.05);
+        g.last = Instant::now();
+        g.v *= (-dt / 0.325).exp();
+        let (id, at, dy, slow) = (g.win, g.at, g.v * dt, g.v.abs() < 20.);
+        let act = self.win(id).and_then(|w| w.scrolled(at)).filter(|h| h.glide).and_then(|h| h.act.clone());
+        let Some(act) = act.filter(|_| !slow) else { return self.glide = None };
+        act(self, Ev { what: What::Scroll(0., dy), x: at.0, y: at.1, win: id });
+        self.redraw_win(id);
+        self.after(10, App::roll);
     }
 
     // ---- keyboard
@@ -739,7 +777,21 @@ impl App {
     }
 }
 
+/// Speed of the fingers on the touchpad, and later of the list they let go
+struct Glide {
+    win: u32,
+    at: (f32, f32),
+    /// Pixels a second
+    v: f32,
+    last: Instant,
+    on: bool,
+}
 impl Win {
+    /// The topmost scroll area there, or else whoever takes all events
+    fn scrolled(&self, at: (f32, f32)) -> Option<&Hit> {
+        let mut h = self.hits.iter().rev().filter(|h| h.act.is_some() && h.r.has(at));
+        h.clone().find(|h| h.scroll).or_else(|| h.next())
+    }
     fn under_at(&self, m: Option<(f32, f32)>) -> Vec<usize> {
         m.map_or(vec![], |m| self.hits.iter().enumerate().filter(|h| h.1.r.has(m)).map(|h| h.0).collect())
     }
@@ -769,6 +821,7 @@ pub fn theme(s: &Store) -> Theme {
     let t = crate::skins::theme(s, s.bool("look", "light", false));
     set_round(t.round);
     set_speed(s.num("look", "speed", 100.) as f32 / 100.);
+    set_text_size(s.num("look", "textSize", 100.) as f32 / 100.);
     t
 }
 
@@ -818,6 +871,7 @@ pub fn main_loop(greeter: bool, start: fn(&mut App)) {
         next: 0,
         popup: None,
         saving: None,
+        glide: None,
         s: Default::default(),
     };
     queue.roundtrip(&mut app).unwrap();

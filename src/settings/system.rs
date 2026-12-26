@@ -17,6 +17,15 @@ pub struct Data {
     /// Connections: name, up, details
     pub net: Vec<(String, bool, Vec<(String, String)>)>,
     pub themes: Vec<String>,
+    /// What GTK apps read, by key
+    pub gtk: HashMap<String, String>,
+    pub gtk_own: Vec<String>,
+    pub gtk_themes: Vec<String>,
+    pub cursors: Vec<String>,
+    /// The network whose password is asked for
+    pub join: String,
+    pub share: Option<super::devices::Share>,
+    pub storage: super::storage::State,
     pub fonts: Vec<(String, String, bool)>,
     /// niri's config
     config: Vec<Node>,
@@ -46,7 +55,7 @@ pub fn lock(p: &mut Page) {
     p.foot("Keep Awake in Control Center holds both back.");
     p.group("");
     let text = p.a.store.str("lock", "message", "").to_string();
-    p.field("Message", &text, "None", |a, t| a.set("lock", "message", t.trim().into())).words("text owner lost").note("On the lock screen and the login screen");
+    p.field("Message", &text, "None", |a, t| a.set("lock", "message", t.trim().into())).reset("lock.message").words("text owner lost").note("On the lock screen and the login screen");
     p.button("Lock the screen now", "Lock", |a| shell(a, &["lock", "lock"]));
 }
 
@@ -86,54 +95,54 @@ fn setting(p: &Page, s: &str, k: &str, path: &[&str], or: f64) -> f32 {
 pub fn windows(p: &mut Page) {
     p.group("");
     let gaps = setting(p, "windows", "gaps", &["layout", "gaps"], 16.);
-    p.slide_by("Gaps between windows", gaps, (0., 40., 1.), " px", |a, v| set_window(a, "gaps", number(v))).late().words("spacing margin");
+    p.slide_by("Gaps between windows", gaps, (0., 40., 1.), " px", |a, v| set_window(a, "gaps", number(v))).reset("windows.gaps").late().words("spacing margin");
     // The rule for all windows, not one of the exceptions
     let rule = p.a.s.settings.data.config.iter().rev().filter(|n| n.name == "window-rule" && n.kid("match").is_none()).find_map(|n| n.kid("geometry-corner-radius")?.arg().parse::<f32>().ok());
     let radius = p.a.store.get("windows", "radius").as_f64().map(|v| v as f32).or(rule).unwrap_or(0.);
-    p.slide_by("Corner radius", radius, (0., 30., 1.), " px", |a, v| set_window(a, "radius", number(v))).late().words("rounded");
+    p.slide_by("Corner radius", radius, (0., 30., 1.), " px", |a, v| set_window(a, "radius", number(v))).reset("windows.radius").late().words("rounded");
     let center = p.a.store.get("windows", "center").as_str().map(String::from).or(kdl::last(&p.a.s.settings.data.config, &["layout", "center-focused-column"]).map(|n| n.arg().to_string())).unwrap_or("never".into());
     let l = ["never", "on-overflow", "always"];
-    p.choice_by("Centre the active window", ["Never", "When needed", "Always"].map(String::from).to_vec(), l.iter().position(|x| *x == center), move |a, i| set_window(a, "center", json!(l[i])));
+    p.choice_by("Centre the active window", ["Never", "When needed", "Always"].map(String::from).to_vec(), l.iter().position(|x| *x == center), move |a, i| set_window(a, "center", json!(l[i]))).reset("windows.center");
     let width = setting(p, "windows", "width", &["layout", "default-column-width", "proportion"], 0.5);
     let l = [0.333, 0.5, 0.667, 1.];
-    p.choice_by("New windows open", ["A third", "Half", "Two thirds", "Full width"].map(String::from).to_vec(), l.iter().position(|x| (x - width).abs() < 0.01), move |a, i| set_window(a, "width", number(l[i]))).words("size default column");
+    p.choice_by("New windows open", ["A third", "Half", "Two thirds", "Full width"].map(String::from).to_vec(), l.iter().position(|x| (x - width).abs() < 0.01), move |a, i| set_window(a, "width", number(l[i]))).reset("windows.width").words("size default column");
     let alone = p.a.store.get("windows", "alone").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["layout", "always-center-single-column"]).is_some_and(|n| n.arg() != "false"));
-    p.switch_by("Centre a window that is alone", alone, |a, on| set_window(a, "alone", on.into()));
+    p.switch_by("Centre a window that is alone", alone, |a, on| set_window(a, "alone", on.into())).reset("windows.alone");
     let edge = setting(p, "windows", "struts", &["layout", "struts", "left"], 0.);
-    p.slide_by("Extra room at the sides", edge, (0., 80., 4.), " px", |a, v| set_window(a, "struts", number(v))).late().words("struts margin peek").note("To see the next window");
+    p.slide_by("Extra room at the sides", edge, (0., 80., 4.), " px", |a, v| set_window(a, "struts", number(v))).reset("windows.struts").late().words("struts margin peek").note("To see the next window");
     let tabs = p.a.store.get("windows", "tabbed").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["layout", "default-column-display"]).is_some_and(|n| n.arg() == "tabbed"));
-    p.switch_by("Stack columns as tabs", tabs, |a, on| set_window(a, "tabbed", on.into())).words("tabbed").note("For new columns");
+    p.switch_by("Stack columns as tabs", tabs, |a, on| set_window(a, "tabbed", on.into())).reset("windows.tabbed").words("tabbed").note("For new columns");
     let above = p.a.store.get("windows", "above").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["layout", "empty-workspace-above-first"]).is_some());
-    p.switch_by("Empty workspace before the first", above, |a, on| set_window(a, "above", on.into()));
+    p.switch_by("Empty workspace before the first", above, |a, on| set_window(a, "above", on.into())).reset("windows.above");
     p.group("Focus and effects");
     let ring = setting(p, "windows", "ring", &["layout", "focus-ring", "width"], 0.);
-    p.slide_by("Ring around the active window", ring, (0., 8., 1.), " px", |a, v| set_window(a, "ring", number(v))).late().words("border focus").note("0 is none");
+    p.slide_by("Ring around the active window", ring, (0., 8., 1.), " px", |a, v| set_window(a, "ring", number(v))).reset("windows.ring").late().words("border focus").note("0 is none");
     let kind = p.a.store.str("windows", "ringColor", "accent").to_string();
     let at = match kind.as_str() { "accent" => 0, "gradient" => 1, _ => 2 };
-    p.choice_by("Ring colour", ["Accent", "Gradient", "Custom"].map(String::from).to_vec(), Some(at), |a, i| set_window(a, "ringColor", ["accent", "gradient", "#ff9f0a"][i].into())).off(ring == 0.).words("color border");
+    p.choice_by("Ring colour", ["Accent", "Gradient", "Custom"].map(String::from).to_vec(), Some(at), |a, i| set_window(a, "ringColor", ["accent", "gradient", "#ff9f0a"][i].into())).reset("windows.ringColor").off(ring == 0.).words("color border");
     if at == 2 && ring > 0. {
         super::shell::color(p, "Custom ring colour", &kind, |a, c| set_window(a, "ringColor", c.into()));
     }
     let shadow = p.a.store.get("windows", "shadow").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["layout", "shadow", "on"]).is_some());
-    p.switch_by("Shadows", shadow, |a, on| set_window(a, "shadow", on.into()));
+    p.switch_by("Shadows", shadow, |a, on| set_window(a, "shadow", on.into())).reset("windows.shadow");
     let soft = setting(p, "windows", "softness", &["layout", "shadow", "softness"], 30.);
-    p.slide_by("Shadow size", soft, (5., 80., 5.), " px", |a, v| set_window(a, "softness", number(v))).late().off(!shadow).words("softness");
+    p.slide_by("Shadow size", soft, (5., 80., 5.), " px", |a, v| set_window(a, "softness", number(v))).reset("windows.softness").late().off(!shadow).words("softness");
     let blur = setting(p, "windows", "blur", &["blur", "passes"], 3.);
-    p.slide_by("Blur strength", blur, (0., 6., 1.), "", |a, v| set_window(a, "blur", number(v))).late().words("glass transparency background").note("Behind menus, the bar and the Dock; 0 is none");
+    p.slide_by("Blur strength", blur, (0., 6., 1.), "", |a, v| set_window(a, "blur", number(v))).reset("windows.blur").late().words("glass transparency background").note("Behind menus, the bar and the Dock; 0 is none");
     let sat = setting(p, "windows", "saturation", &["blur", "saturation"], 1.5);
-    p.slide_by("Blur colour", sat * 100., (0., 300., 25.), "%", |a, v| set_window(a, "saturation", number(v / 100.))).late().off(blur == 0.).words("saturation vivid");
+    p.slide_by("Blur colour", sat * 100., (0., 300., 25.), "%", |a, v| set_window(a, "saturation", number(v / 100.))).reset("windows.saturation").late().off(blur == 0.).words("saturation vivid");
     let noise = setting(p, "windows", "noise", &["blur", "noise"], 0.02);
-    p.slide_by("Blur grain", (noise * 100.).round(), (0., 20., 1.), "%", |a, v| set_window(a, "noise", number(v / 100.))).late().off(blur == 0.).words("noise frosted");
+    p.slide_by("Blur grain", (noise * 100.).round(), (0., 20., 1.), "%", |a, v| set_window(a, "noise", number(v / 100.))).reset("windows.noise").late().off(blur == 0.).words("noise frosted");
     let dim = p.a.store.num("windows", "inactive", 100.) as f32;
-    p.slide_by("Opacity of inactive windows", dim, (50., 100., 5.), "%", |a, v| set_window(a, "inactive", number(v))).late().words("transparency dim");
+    p.slide_by("Opacity of inactive windows", dim, (50., 100., 5.), "%", |a, v| set_window(a, "inactive", number(v))).reset("windows.inactive").late().words("transparency dim");
     let speed = setting(p, "windows", "slowdown", &["animations", "slowdown"], 1.);
     let l = [0., 0.5, 1., 2.];
-    p.choice_by("Animations", ["Off", "Fast", "Normal", "Slow"].map(String::from).to_vec(), l.iter().position(|x| *x == speed), move |a, i| set_window(a, "slowdown", number(l[i]))).words("speed motion");
+    p.choice_by("Animations", ["Off", "Fast", "Normal", "Slow"].map(String::from).to_vec(), l.iter().position(|x| *x == speed), move |a, i| set_window(a, "slowdown", number(l[i]))).reset("windows.slowdown").words("speed motion");
     p.group("Overview");
     let corner = p.a.store.get("windows", "corner").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["gestures", "hot-corners", "off"]).is_none());
-    p.switch_by("Open at the top left corner", corner, |a, on| set_window(a, "corner", on.into())).words("hot corner mission control");
+    p.switch_by("Open at the top left corner", corner, |a, on| set_window(a, "corner", on.into())).reset("windows.corner").words("hot corner mission control");
     let zoom = setting(p, "windows", "zoom", &["overview", "zoom"], 0.5);
-    p.slide_by("Size of the workspaces", zoom * 100., (20., 75., 5.), "%", |a, v| set_window(a, "zoom", number(v / 100.))).late().words("overview zoom");
+    p.slide_by("Size of the workspaces", zoom * 100., (20., 75., 5.), "%", |a, v| set_window(a, "zoom", number(v / 100.))).reset("windows.zoom").late().words("overview zoom");
     p.button("Overview", "Open", |a| a.niri("ToggleOverview", Value::Null));
     p.group("niri");
     let state = p.a.s.settings.data.check.clone();
@@ -221,6 +230,9 @@ pub fn write_windows(a: &mut App) {
         None => {}
     }
     let mut cursor = w["pointer"].as_f64().map_or(String::new(), |n| format!("xcursor-size {n}; "));
+    if let Some(n) = w["cursor"].as_str() {
+        cursor += &format!("xcursor-theme {}; ", kdl::quote(n));
+    }
     if let Some(on) = w["hideTyping"].as_bool() {
         cursor += &format!("hide-when-typing {on}; ");
     }
@@ -289,8 +301,8 @@ pub fn keyboard(p: &mut Page) {
         x.kids.push(Node { name: "layout".into(), args: vec![if i > 0 { l[i - 1].0.clone() } else { String::new() }], ..Node::default() });
         set_node(a, "keyboard", "xkb", Some(x));
     }).words("language input source").note(if now.contains(',') { format!("Now several: {now}") } else { String::new() });
-    p.slide_by("Key repeat rate", num("repeat-rate", 25.), (5., 80., 5.), " per second", |a, v| set_input(a, "keyboard", "repeat-rate", Some(format!("{v:.0}")))).late();
-    p.slide_by("Delay until repeat", num("repeat-delay", 600.), (150., 1000., 50.), " ms", |a, v| set_input(a, "keyboard", "repeat-delay", Some(format!("{v:.0}")))).late();
+    p.slide_by("Key repeat rate", num("repeat-rate", 25.), (5., 80., 5.), " per second", |a, v| set_input(a, "keyboard", "repeat-rate", Some(format!("{v:.0}")))).undo(num("repeat-rate", 25.) != 25., |a| set_input(a, "keyboard", "repeat-rate", None)).late();
+    p.slide_by("Delay until repeat", num("repeat-delay", 600.), (150., 1000., 50.), " ms", |a, v| set_input(a, "keyboard", "repeat-delay", Some(format!("{v:.0}")))).undo(num("repeat-delay", 600.) != 600., |a| set_input(a, "keyboard", "repeat-delay", None)).late();
     p.switch_by("Num Lock at the start", s.kid("numlock").is_some_and(|n| n.arg() != "false"), |a, on| set_input(a, "keyboard", "numlock", Some(on.to_string())));
     let mut l: Vec<(String, String, u8)> = vec![];
     for b in p.a.s.settings.data.config.iter().filter(|n| n.name == "binds").flat_map(|n| &n.kids) {
@@ -378,12 +390,12 @@ fn write_input(a: &mut App, change: Option<(&str, bool)>) {
 pub fn input(p: &mut Page) {
     p.group("Pointer");
     let size = setting(p, "windows", "pointer", &["cursor", "xcursor-size"], 24.);
-    p.slide_by("Pointer size", size, (16., 64., 4.), " px", |a, v| set_window(a, "pointer", number(v))).late().words("cursor").note("Apps that are open follow when started again");
+    p.slide_by("Pointer size", size, (16., 64., 4.), " px", |a, v| set_window(a, "pointer", number(v))).reset("windows.pointer").late().words("cursor").note("Apps that are open follow when started again");
     let typing = p.a.store.get("windows", "hideTyping").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["cursor", "hide-when-typing"]).is_some_and(|n| n.arg() != "false"));
-    p.switch_by("Hide while typing", typing, |a, on| set_window(a, "hideTyping", on.into())).words("cursor pointer");
+    p.switch_by("Hide while typing", typing, |a, on| set_window(a, "hideTyping", on.into())).reset("windows.hideTyping").words("cursor pointer");
     let idle = p.a.store.num("windows", "hideIdle", 0.);
     let l = [0., 1., 3., 5., 10.];
-    p.choice_by("Hide when it rests", ["Never", "1 s", "3 s", "5 s", "10 s"].map(String::from).to_vec(), l.iter().position(|x| *x == idle), move |a, i| set_window(a, "hideIdle", number(l[i] as f32))).words("cursor pointer inactive");
+    p.choice_by("Hide when it rests", ["Never", "1 s", "3 s", "5 s", "10 s"].map(String::from).to_vec(), l.iter().position(|x| *x == idle), move |a, i| set_window(a, "hideIdle", number(l[i] as f32))).reset("windows.hideIdle").words("cursor pointer inactive");
     for (k, name) in POINTER {
         let on = kdl::last(&p.a.s.settings.data.config, &["input", k]).is_some();
         p.switch_by(name, on, move |a, on| write_input(a, Some((k, on)))).words("mouse cursor");
@@ -394,8 +406,8 @@ pub fn input(p: &mut Page) {
         let num = |k: &str, or: f32| s.kid(k).and_then(|n| n.arg().parse().ok()).unwrap_or(or);
         for o in opts {
             match *o {
-                Opt::Speed => p.slide_by(&format!("{title} tracking speed"), num("accel-speed", 0.), (-1., 1., 0.1), "", move |a, v| set_input(a, dev, "accel-speed", Some(format!("{v:.1}")))).late().words("pointer acceleration"),
-                Opt::Scroll => p.slide_by(&format!("{title} scrolling speed"), num("scroll-factor", 1.), (0.2, 3., 0.1), "×", move |a, v| set_input(a, dev, "scroll-factor", Some(format!("{v:.1}")))).late(),
+                Opt::Speed => p.slide_by(&format!("{title} tracking speed"), num("accel-speed", 0.), (-1., 1., 0.1), "", move |a, v| set_input(a, dev, "accel-speed", Some(format!("{v:.1}")))).undo(num("accel-speed", 0.) != 0., move |a| set_input(a, dev, "accel-speed", None)).late().words("pointer acceleration"),
+                Opt::Scroll => p.slide_by(&format!("{title} scrolling speed"), num("scroll-factor", 1.), (0.2, 3., 0.1), "×", move |a, v| set_input(a, dev, "scroll-factor", Some(format!("{v:.1}")))).undo(num("scroll-factor", 1.) != 1., move |a| set_input(a, dev, "scroll-factor", None)).late(),
                 Opt::Flag(k, name) => p.switch_by(name, s.kid(k).is_some_and(|n| n.arg() != "false"), move |a, on| set_input(a, dev, k, on.then(String::new))).words(title),
                 Opt::Pick(k, l) => {
                     let name = match k { "click-method" => "Right click with", "scroll-method" => "Scroll with", _ => "Pointer acceleration" };
@@ -557,6 +569,7 @@ pub fn apps(p: &mut Page) {
             p.text(name, empty).icon(icon);
             continue;
         }
+        let icons = l.iter().map(|x| p.a.s.apps.icon(&x.0)).collect();
         // Two apps may have the same name.
         let names = l.iter().map(|x| if l.iter().filter(|y| y.1 == x.1).count() > 1 { format!("{} ({})", x.1, x.0.rsplit('.').next().unwrap_or("")) } else { x.1.clone() }).collect();
         p.choice_by(name, names, l.iter().position(|x| x.0 == now), move |a, i| {
@@ -575,7 +588,7 @@ pub fn apps(p: &mut Page) {
                 }
                 load_apps(a, true);
             });
-        }).icon(icon);
+        }).icon(icon).icons(icons);
     }
     p.foot("The app that opens links and files of each kind.");
 }

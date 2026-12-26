@@ -36,13 +36,18 @@ fn replace(a: &mut App, mut new: Value) {
             o.insert("displays".into(), screens);
         }
     }
+    let colored = a.store.bool("apps", "colors", false);
     a.store.data = new;
+    if colored && !a.store.bool("apps", "colors", false) {
+        crate::apptheme::set(a, false);
+    }
     // The bar already has its Wi-Fi and Bluetooth, or was arranged without them.
     a.store.put("bar", "split", true.into());
     apply(a);
     a.store.save();
 }
-fn apply(a: &mut App) {
+/// All settings may have changed.
+pub fn apply(a: &mut App) {
     a.theme = crate::app::theme(&a.store);
     crate::skins::apply_font(a);
     for s in ["look", "bar", "clock", "battery", "stats", "ai", "lock", "notifications", "dock", "clipboard"] {

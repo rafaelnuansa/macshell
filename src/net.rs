@@ -348,6 +348,37 @@ fn activate(c: &Connection, dev: &str, saved: Option<String>, point: Option<Poin
     let (added, active): (OwnedObjectPath, OwnedObjectPath) = m.body().deserialize().map_err(text)?;
     Ok((active.to_string(), Some(added.to_string())))
 }
+/// The saved password of a network (empty for an open one) and its kind as QR codes name it
+pub fn password(a: &App, ssid: &str, done: impl FnOnce(&mut App, Option<(String, &'static str)>) + Send + 'static) {
+    let path = a.s.net.nm.saved.iter().find(|k| k.0 == ssid).map(|k| k.1.clone());
+    let (Some(c), Some(path)) = (a.s.dbus.system.clone(), path) else { return };
+    a.bg(move || {
+        const SAFETY: &str = "802-11-wireless-security";
+        let read = |m: zbus::Result<zbus::Message>| m.ok()?.body().deserialize::<HashMap<String, Props>>().ok();
+        let set = read(dbus::call(&c, NM, &path, SAVED, "GetSettings", &()))?;
+        let Some(kind) = set.get(SAFETY).map(|s| get::<String>(s, "key-mgmt").unwrap_or_default()) else { return Some((String::new(), "nopass")) };
+        let keys = read(dbus::call(&c, NM, &path, SAVED, "GetSecrets", &(SAFETY,)))?;
+        let key = |k: &str| get::<String>(keys.get(SAFETY)?, k);
+        match kind.as_str() {
+            "none" => Some((key("wep-key0")?, "WEP")),
+            "wpa-psk" | "sae" => Some((key("psk")?, "WPA")),
+            _ => None, // a user name and password belong to one person
+        }
+    }, done);
+}
+/// What phones read from a QR code to join
+pub fn qr_text(ssid: &str, kind: &str, password: &str) -> String {
+    let safe = |s: &str| s.chars().flat_map(|c| matches!(c, '\\' | ';' | ',' | ':' | '"').then_some('\\').into_iter().chain([c])).collect::<String>();
+    if kind == "nopass" { format!("WIFI:T:nopass;S:{};;", safe(ssid)) } else { format!("WIFI:T:{kind};S:{};P:{};;", safe(ssid), safe(password)) }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn qr() {
+        assert_eq!(super::qr_text("Ca;fe", "WPA", r#"a\b:"c"#), r#"WIFI:T:WPA;S:Ca\;fe;P:a\\b\:\"c;;"#);
+        assert_eq!(super::qr_text("Open", "nopass", ""), "WIFI:T:nopass;S:Open;;");
+    }
+}
 fn joined(a: &mut App, ok: bool) {
     let s = &mut a.s.net;
     let (ssid, j) = (std::mem::take(&mut s.joining), std::mem::take(&mut s.join));

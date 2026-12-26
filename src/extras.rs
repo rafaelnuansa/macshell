@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 /// Id, name, glyph, what it does
 pub const ALL: [(&str, &str, &str, &str); 20] = [
-    ("media", "Now Playing", "music_note", "Title of the music; click to pause, right click for the next"),
+    ("media", "Now Playing", "music_note", "Title of the music; click for cover, controls and lyrics, right click to pause, scroll for the next"),
     ("title", "Window Title", "title", "The active window, in the style you choose; click to centre it"),
     ("weather", "Weather", "partly_cloudy_day", "Temperature outside"),
     ("volume", "Volume", "volume_up", "Scroll to change, click to mute"),
@@ -87,7 +87,7 @@ fn look(a: &mut App, id: &str) -> Option<(&'static str, String, bool)> {
         "media" => {
             let p = media::active(a)?;
             let t = if p.artist.is_empty() { p.title.clone() } else { format!("{} – {}", p.title, p.artist) };
-            (if p.playing { "pause" } else { "play_arrow" }, t)
+            (if p.playing { "music_note" } else { "pause" }, t)
         }
         "weather" => {
             let n = a.s.weather.now.as_ref()?;
@@ -199,7 +199,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32, id: &str) -> f32 {
     let w = 14. + iw + tw + if tw > 0. && iw > 0. { 5. } else { 0. };
     let (x, out) = (right - w, ui.out.clone());
     let owner = format!("sys:{id}");
-    bar::button(ui, x, w, menu::is_open(a, &owner), move |a, n| act(a, id, n, &out, x));
+    bar::button(ui, x, w, menu::is_open(a, &owner) || (id == "media" && a.popup() == crate::playing::NAME), move |a, n| act(a, id, n, &out, x));
     if matches!(id, "volume" | "brightness" | "media") {
         ui.scroll(r(x, 0., w, bar::height()), move |a, dy| match id {
             "volume" => audio::step(a, -dy / 48. * 0.02),
@@ -229,7 +229,7 @@ fn act(a: &mut App, id: &'static str, n: u8, out: &str, x: f32) {
         return a.close_popup();
     }
     match (id, n) {
-        ("media", 3) => media::next(a),
+        ("media", 1) => crate::playing::toggle(a, out, Some(x)),
         ("media", _) => media::play_pause(a),
         ("title", _) => a.niri("CenterColumn", serde_json::json!(null)),
         ("weather", _) => shell(a, &["notifications", "toggle"]),

@@ -19,6 +19,10 @@ pub struct Library {
     /// Screen to choose for; empty is all
     screen: String,
     loaded: bool,
+    /// Folder whose pictures are shown; None is the one with the current picture
+    open: Option<PathBuf>,
+    /// Everything instead of the first lines: of the folders, of the pictures
+    all: (bool, bool),
 }
 #[derive(Default)]
 struct Queue {
@@ -27,8 +31,9 @@ struct Queue {
 }
 pub const TW: f32 = 146.;
 pub const TH: f32 = 91.;
-const HEAD: f32 = 34.;
-const KEEP: usize = 160; // small copies in memory
+const KEEP: usize = 60; // small copies in memory, 200 KB each
+const LINES: usize = 4;
+const FOLDER: (f32, f32) = (104., 66.);
 
 fn folders(a: &App) -> Vec<PathBuf> {
     let mut v = vec![PathBuf::from(a.store.str("look", "wallpaperFolder", &format!("{}/Pictures/Wallpapers", crate::sys::home())))];
@@ -155,8 +160,9 @@ pub fn build(p: &mut Page) {
         let dir = Path::new(&src).parent().map_or(String::new(), |d| d.to_string_lossy().replacen(&crate::sys::home(), "~", 1));
         let dim = ui.th.dim();
         ui.text(r(x, b.y + 35., w, 16.), &dir, font(11.5).color(dim), Al::Left);
-        ui.button(r(x, b.y + 74., 124., 28.), "Choose File…", false, true, |a| ask(a, false, |a, f| set(a, &f)));
-        ui.button(r(x + 132., b.y + 74., 110., 28.), "Next Picture", false, true, wallpaper::next);
+        let k = ((w - 8.) / 2.).min(124.);
+        ui.button(r(x, b.y + 74., k, 28.), "Choose File…", false, true, |a| ask(a, false, |a, f| set(a, &f)));
+        ui.button(r(x + k + 8., b.y + 74., k, 28.), "Next Picture", false, true, wallpaper::next);
     });
     if outs.len() > 1 {
         let s = &p.a.s.settings.lib.screen;
@@ -170,6 +176,7 @@ pub fn build(p: &mut Page) {
     let light = p.a.theme.light;
     p.switch("Another picture in light mode", "look.wallpaperPair", false).words("dark appearance").note(if !pair { "" } else if light { "You are choosing the one for light mode" } else { "You are choosing the one for dark mode" });
 
+    browse(p);
     p.group("Change by itself");
     p.pick("Change picture", "look.rotate", 0., &[(0., "Never"), (5., "Every 5 minutes"), (15., "Every 15 minutes"), (30., "Every 30 minutes"), (60., "Every hour"), (1440., "Every day")]).words("rotate slideshow automatic").then(|a| a.set("look", "rotatedAt", wallpaper::unix_now().into()));
     if p.a.store.num("look", "rotate", 0.) > 0. {
@@ -179,7 +186,7 @@ pub fn build(p: &mut Page) {
         let at = if now.is_empty() { Some(0) } else { dirs.iter().position(|d| d.to_string_lossy() == now).map(|i| i + 1) };
         let mut names = vec!["Folder of the picture".to_string()];
         names.extend(dirs.iter().map(|d| title(d)));
-        p.choice_by("Pictures from", names, at, move |a, i| a.set("look", "rotateFolder", i.checked_sub(1).map_or(String::new(), |i| dirs[i].to_string_lossy().into()).into()));
+        p.choice_by("Pictures from", names, at, move |a, i| a.set("look", "rotateFolder", i.checked_sub(1).map_or(String::new(), |i| dirs[i].to_string_lossy().into()).into())).reset("look.rotateFolder");
     }
 
     p.group("Colours");
@@ -188,11 +195,9 @@ pub fn build(p: &mut Page) {
     p.dots("Solid colour", SOLID.iter().map(|c| Col::hex(*c)).collect(), SOLID.iter().position(|c| hex(*c) == now), move |a, i| set(a, &hex(SOLID[i]))).words("color plain background");
     let edge = p.a.store.str("look", "wallpaperColor", "#1c1c1e").to_string();
     if p.a.store.str("look", "wallpaperFit", "fill") != "fill" {
-        p.dots("Around the picture", SOLID.iter().map(|c| Col::hex(*c)).collect(), SOLID.iter().position(|c| hex(*c) == edge), move |a, i| a.set("look", "wallpaperColor", hex(SOLID[i]).into())).words("color border");
+        p.dots("Around the picture", SOLID.iter().map(|c| Col::hex(*c)).collect(), SOLID.iter().position(|c| hex(*c) == edge), move |a, i| a.set("look", "wallpaperColor", hex(SOLID[i]).into())).or("look.wallpaperColor", "#1c1c1e".into()).words("color border");
     }
 
-    p.group("Pictures");
-    p.custom("", |a, w| grid_height(a, w), grid).keys(arrows);
     p.group("Folders");
     let own: Vec<String> = p.a.store.get("look", "wallpaperFolders").as_array().into_iter().flatten().filter_map(|f| f.as_str().map(String::from)).collect();
     let save = |a: &mut App, l: Vec<String>| {
@@ -226,54 +231,101 @@ fn title(d: &Path) -> String {
 fn columns(w: f32) -> usize {
     ((w - 12.) / (TW + 12.)).floor().max(1.) as usize
 }
-fn grid_height(a: &App, w: f32) -> f32 {
-    let l = &a.s.settings.lib.groups;
-    if l.is_empty() {
-        return 60.;
+/// The folder whose pictures are shown
+fn opened(a: &App) -> Option<usize> {
+    let l = &a.s.settings.lib;
+    let now = current(a);
+    let of = |d: &Path| l.groups.iter().position(|g| g.0 == d);
+    l.open.as_deref().and_then(of).or_else(|| of(Path::new(&now).parent()?)).or((!l.groups.is_empty()).then_some(0))
+}
+/// How many folders are shown: full lines, and always the open one
+fn tiles(a: &mut App) -> usize {
+    let n = a.s.settings.lib.groups.len();
+    if a.s.settings.lib.all.0 {
+        return n;
     }
-    let c = columns(w);
-    l.iter().map(|g| HEAD + g.1.len().div_ceil(c) as f32 * (TH + 12.)).sum::<f32>() + 8.
+    let c = super::tile_grid(n, FOLDER.0, super::row_width(a)).0;
+    let few = c * if c < 5 { 3 } else { 2 };
+    n.min(few.max((opened(a).unwrap_or(0) + 1).div_ceil(c) * c))
+}
+/// Folders as tiles, and below them the pictures of the open one
+fn browse(p: &mut Page) {
+    p.group("Pictures");
+    let Some(open) = opened(p.a) else {
+        let s = if p.a.s.settings.lib.loaded { "Put pictures in ~/Pictures/Wallpapers to see them here" } else { "Looking for pictures…" };
+        p.text(s, "");
+        return;
+    };
+    let (shown, wide) = (tiles(p.a), super::row_width(p.a));
+    let l = &p.a.s.settings.lib;
+    let (all, n) = (l.all, l.groups.len());
+    let names: Vec<String> = l.groups[..shown].iter().map(|g| g.0.file_name().map_or(String::new(), |n| n.to_string_lossy().into())).collect();
+    let (count, dir) = (l.groups[open].1.len(), title(&l.groups[open].0));
+    if n > 1 {
+        p.tiles("Folders", names, Some(open), FOLDER, draw_folder, |a, i| {
+            let l = &mut a.s.settings.lib;
+            l.open = l.groups.get(i).map(|g| g.0.clone());
+            l.all.1 = false;
+        }).words("wallpaper album");
+        if n > shown || all.0 {
+            p.button(format!("{n} folders"), if all.0 { "Show Less" } else { "Show More" }, |a| a.s.settings.lib.all.0 ^= true);
+        }
+    }
+    p.group(&dir);
+    p.custom("", grid_height, grid).keys(arrows);
+    if count > LINES * columns(wide) {
+        p.button(format!("{count} pictures"), if all.1 { "Show Less" } else { "Show More" }, |a| a.s.settings.lib.all.1 ^= true);
+    }
+}
+fn draw_folder(a: &mut App, ui: &mut Ui, b: R, i: usize) {
+    let Some((first, n)) = a.s.settings.lib.groups.get(i).map(|g| (g.1[0].clone(), g.1.len())) else { return };
+    // The tab of a folder looks out behind its picture.
+    let c = ui.th.primary.a(0.55);
+    ui.c.rect(r(b.x + 6., b.y - 5., 38., 14.), 5., c);
+    draw_thumb(a, ui, b, &first);
+    let t = n.to_string();
+    let w = ui.width(&t, font(10.5).semi()) + 12.;
+    let k = r(b.right() - w - 5., b.bottom() - 21., w, 16.);
+    ui.c.rect(k, 8., Col::BLACK.a(0.55));
+    ui.text(k, &t, font(10.5).semi().color(Col::WHITE), Al::Center);
+}
+fn grid_height(a: &App, w: f32) -> f32 {
+    let Some(i) = opened(a) else { return 0. };
+    let lines = a.s.settings.lib.groups[i].1.len().div_ceil(columns(w));
+    let lines = if a.s.settings.lib.all.1 { lines } else { lines.min(LINES) };
+    lines as f32 * (TH + 12.) + 12.
 }
 fn grid(a: &mut App, ui: &mut Ui, b: R) {
+    let Some(open) = opened(a) else { return };
     let th = ui.th;
+    let shown = tiles(a);
     let groups = std::mem::take(&mut a.s.settings.lib.groups);
-    if groups.is_empty() {
-        let s = if a.s.settings.lib.loaded { "Put pictures in ~/Pictures/Wallpapers to see them here." } else { "Looking for pictures…" };
-        return ui.text(b, s, font(13.).color(th.dim()), Al::Center);
-    }
+    let files = &groups[open].1;
     let view = ui.clip.unwrap_or(ui.all());
     let c = columns(b.w);
     let step = (b.w - 12.) / c as f32;
     let now = current(a);
-    let mut y = b.y;
     let mut drawn = HashSet::new();
-    for (dir, files) in &groups {
-        let h = HEAD + files.len().div_ceil(c) as f32 * (TH + 12.);
-        if y + h < view.y || y > view.bottom() {
-            y += h;
-            continue;
+    // Only the lines on screen
+    let line = |y: f32| (y - b.y - 12.) / (TH + 12.);
+    let lines = if a.s.settings.lib.all.1 { usize::MAX } else { LINES };
+    let first = line(view.y).floor().max(0.) as usize;
+    let last = (line(view.bottom()).ceil().max(0.) as usize).min(lines);
+    for (i, f) in files.iter().enumerate().take(last * c).skip(first * c) {
+        let m = r(b.x + 6. + (i % c) as f32 * step + (step - TW) / 2., b.y + 12. + (i / c) as f32 * (TH + 12.), TW, TH);
+        draw_thumb(a, ui, m, f);
+        drawn.insert(f.clone());
+        let src = f.to_string_lossy().to_string();
+        let on = src == now;
+        let over = ui.click(m, move |a| { super::click_away(a); set(a, &src) });
+        if on {
+            ui.c.border(m.inset(-3.), 11., 3., th.primary);
+        } else if over {
+            ui.c.border(m.inset(-2.), 10., 2., th.ink.a(0.3));
         }
-        let t = title(dir);
-        ui.text(r(b.x + 14., y + 6., b.w - 120., 24.), &t, font(12.5).semi(), Al::Left);
-        ui.text(r(b.right() - 114., y + 6., 100., 24.), &files.len().to_string(), font(12.).color(th.dim()), Al::Right);
-        // Only the lines on screen
-        let first = ((view.y - y - HEAD) / (TH + 12.)).floor().max(0.) as usize;
-        let last = ((view.bottom() - y - HEAD) / (TH + 12.)).ceil().max(0.) as usize;
-        for (i, f) in files.iter().enumerate().take(last * c).skip(first * c) {
-            let m = r(b.x + 6. + (i % c) as f32 * step + (step - TW) / 2., y + HEAD + (i / c) as f32 * (TH + 12.), TW, TH);
-            draw_thumb(a, ui, m, f);
-            drawn.insert(f.clone());
-            let src = f.to_string_lossy().to_string();
-            let on = src == now;
-            let over = ui.click(m, move |a| { super::click_away(a); set(a, &src) });
-            if on {
-                ui.c.border(m.inset(-3.), 11., 3., th.primary);
-            } else if over {
-                ui.c.border(m.inset(-2.), 10., 2., th.ink.a(0.3));
-            }
-        }
-        y += h;
     }
+    // The tiles of the folders stay wanted too.
+    drawn.extend(groups.iter().take(shown).map(|g| g.1[0].clone()));
     let l = &mut a.s.settings.lib;
     l.groups = groups;
     // What was scrolled away needs neither work nor memory.
@@ -289,10 +341,8 @@ fn grid(a: &mut App, ui: &mut Ui, b: R) {
 fn arrows(a: &mut App, k: &Key) -> bool {
     let d = match k.sym { K::Left => -1, K::Right => 1, _ => return false };
     let now = PathBuf::from(current(a));
-    let l: Vec<&PathBuf> = a.s.settings.lib.groups.iter().flat_map(|g| &g.1).collect();
-    if l.is_empty() {
-        return true;
-    }
+    let Some(i) = opened(a) else { return true };
+    let l = &a.s.settings.lib.groups[i].1;
     let at = l.iter().position(|p| **p == now).map_or(0, |i| (i as i32 + d).rem_euclid(l.len() as i32) as usize);
     let src = l[at].to_string_lossy().to_string();
     set(a, &src);

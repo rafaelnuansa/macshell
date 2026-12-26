@@ -236,11 +236,6 @@ fn view(a: &mut App, ui: &mut Ui) {
         _ => list(a, ui, x, y, &page, rows),
     }
 }
-fn card(ui: &mut Ui, b: R, radius: f32) {
-    let th = ui.th;
-    ui.c.rect(b, radius, th.card);
-    ui.c.border(b, radius, 1., th.ink.a(0.07));
-}
 /// 0..1, following a switch
 fn tint(a: &mut App, ui: &mut Ui, id: &'static str, on: bool) -> f32 {
     let to = on as u8 as f32;
@@ -281,11 +276,14 @@ fn square(a: &mut App, ui: &mut Ui, b: R, id: &'static str, icon: &str, on: bool
     let th = ui.th;
     let over = ui.click(b, f);
     let s = if over && ui.held(b) { b.inset(1.7) } else { b };
-    card(ui, s, 16.);
+    ui.card(s, 16.);
     let k = tint(a, ui, id, on);
     ui.c.rect(s, 16., th.ink.a(if over { 0.08 } else { 0. }).mix(th.primary, k));
     let ink = th.ink.mix(th.on, k);
     let f = font(10.).medium().line(11.).color(ink);
+    // With large text a long word would break in the middle.
+    let widest = id.split(' ').map(|s| ui.width(s, f)).fold(0., f32::max);
+    let f = Font { size: f.size * ((b.w - 9.) / widest).min(1.), ..f };
     let h = ui.height(id, f, b.w - 8., 2);
     let y = b.cy() - (23. + h) / 2.;
     ui.glyph(r(b.x, y, b.w, 20.), icon, 20., ink);
@@ -294,7 +292,7 @@ fn square(a: &mut App, ui: &mut Ui, b: R, id: &'static str, icon: &str, on: bool
 /// A thick slider with its icon inside
 fn slider(ui: &mut Ui, y: f32, title: &str, icon: &str, v: f32, page: &'static str, set: fn(&mut App, f32), tap: Option<fn(&mut App)>) {
     let (th, b) = (ui.th, r(PAD + 12., y, IN, 66.));
-    card(ui, b, 16.);
+    ui.card(b, 16.);
     ui.text(r(b.x + 13., y + 8., 200., 18.), title, font(13.).semi(), Al::Left);
     if !page.is_empty() {
         let over = ui.click(r(b.x, y, b.w, 29.), move |a| go(a, page));
@@ -381,7 +379,7 @@ fn main(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
     let x2 = if list.is_empty() { x } else { x + HALF + GAP };
     let left = if list.is_empty() { 0. } else { 14. + 42. * list.len() as f32 };
     if left > 0. {
-        card(ui, r(x, y, HALF, left), 16.);
+        ui.card(r(x, y, HALF, left), 16.);
     }
     for (i, t) in list.into_iter().enumerate() {
         toggle(a, ui, x + 11., y + 11. + 42. * i as f32, HALF - 20., t);
@@ -389,7 +387,7 @@ fn main(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
 
     let mut right = 0.;
     if shown(a, "focus") {
-    card(ui, r(x2, y, HALF, 65.), 16.);
+    ui.card(r(x2, y, HALF, 65.), 16.);
     let focus = a.store.bool("notifications", "focus", false);
     toggle(a, ui, x2 + 11., y + 15.5, HALF - 20., Toggle { id: "Focus", icon: "bedtime", status: if focus { "Do Not Disturb" } else { "Off" }.into(), on: focus, page: "", flip: |a| {
         let on = !a.store.bool("notifications", "focus", false);
@@ -444,16 +442,14 @@ fn main(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
 }
 fn player(a: &mut App, ui: &mut Ui, b: R) {
     let th = ui.th;
-    card(ui, b, 16.);
+    ui.card(b, 16.);
     let p = media::active(a);
-    let pic = r(b.x + 11., b.y + 11., 42., 42.);
-    match &a.s.media.art {
-        Some(i) => ui.c.image(i, pic, 9., 1.),
-        None => {
-            ui.c.rect(pic, 9., th.ink.a(0.12));
-            ui.glyph(pic, "music_note", 22., th.ink.a(0.55));
-        }
+    // Beside the buttons: the cover and lyrics in large
+    let more = r(b.x, b.y, b.w - 104., b.h);
+    if ui.click(more, |a| { a.close_popup(); crate::playing::toggle(a, "", None) }) {
+        ui.c.rect(more, 16., th.ink.a(0.05));
     }
+    crate::playing::cover(a, ui, r(b.x + 11., b.y + 11., 42., 42.), 9.);
     let title = p.map_or("", |p| p.title.as_str());
     let artist = p.map_or("", |p| p.artist.as_str());
     let (tx, tw) = (b.x + 63., b.w - 63. - 108.);
@@ -546,7 +542,7 @@ fn list(a: &mut App, ui: &mut Ui, x: f32, mut y: f32, page: &str, rows: Vec<Row>
     y += 38.;
 
     let b = r(x, y, IN, list_height(rows.len()));
-    card(ui, b, 16.);
+    ui.card(b, 16.);
     if rows.is_empty() {
         let t = match page {
             "sound" => "No output devices".into(),
@@ -582,14 +578,14 @@ fn list(a: &mut App, ui: &mut Ui, x: f32, mut y: f32, page: &str, rows: Vec<Row>
         }
     }
     ui.set_clip(None);
-    ui.scroll(b, |a, dy| {
+    ui.list(b, |a, dy| {
         a.s.control.scroll += dy;
         a.redraw(NAME);
     });
     y = b.bottom() + 8.;
     if !more.is_empty() {
         let k = r(x, y, IN, 34.);
-        card(ui, k, 12.);
+        ui.card(k, 12.);
         let over = ui.click(k, move |a| {
             a.close_popup();
             crate::ipc::shell(a, &["settings", "open", target]);

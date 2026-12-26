@@ -125,12 +125,13 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     for ws in spaces {
         let wins = a.windows_of(ws.id);
         // How many icons this one shows
-        let most = if ws.active || look.all { most } else { 0 };
+        let block = ws.active && look.shape == "block";
+        let most = if !block && (ws.active || look.all) { most } else { 0 };
         let first = wins.iter().position(|w| Some(w.id) == ws.window).map_or(0, |i| (i + 1).saturating_sub(most));
         let extra = if most > 0 { wins.len().saturating_sub(most) } else { 0 };
         let n = wins.len().min(most) as f32;
         let icons = n * (z + 1.) + (n - 1.).max(0.) * 3. + if extra > 0 { 3. + ui.width(&format!("+{extra}"), font(11.).bold()) } else { 0. };
-        let label = look.label(&ws);
+        let label = if block { String::new() } else { look.label(&ws) };
         let lw = if label.is_empty() { 0. } else { ui.width(&label, lf).min(110.) + if icons > 0. { 5. } else { 0. } };
         let to = match ws.active {
             true => (icons + lw + 12.).max(look.wide),
@@ -164,6 +165,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
         let content = !s.label.is_empty() || (s.most > 0 && !s.wins.is_empty());
         if active {
             match (look.shape.as_str(), look.fill.as_str()) {
+                ("block", _) => {}
                 ("line", _) => ui.c.rect(r(c.x + 3., b.bottom() - 4., c.w - 6., 3.), 1.5, tint),
                 ("plain", _) => ink = tint,
                 (_, "solid") => {
@@ -177,7 +179,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
                 }
             }
             if !content {
-                ui.c.rect(c.mid(8., 8.), if look.shape == "square" { 2. } else { 4. }, if look.fill == "solid" && ink != th.ink { ink } else { tint });
+                ui.c.rect(c.mid(8., 8.), if look.shape == "block" { 1. } else if look.shape == "square" { 2. } else { 4. }, if look.fill == "solid" && ink != th.ink { ink } else { tint });
             }
         } else if content {
             // The colour also marks the others when every workspace has its own.

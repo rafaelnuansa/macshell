@@ -371,7 +371,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     let max = (o.notes.len() as f32 * ROW - 2. - list.h).max(0.);
     o.side = o.side.clamp(0., max);
     ui.set_clip(Some((list, 0.)));
-    ui.scroll(list, move |a, dy| if let Some(o) = &mut a.s.notes.open {
+    ui.list(list, move |a, dy| if let Some(o) = &mut a.s.notes.open {
         o.side += dy;
         a.redraw("notes");
     });
@@ -402,7 +402,7 @@ fn view(a: &mut App, ui: &mut Ui) {
             with(a, move |o, fs| o.mouse(fs, e, area, shift));
         }
     });
-    ui.scroll(pane, |a, dy| with(a, move |o, fs| {
+    ui.list(pane, |a, dy| with(a, move |o, fs| {
         let pixels = dy * o.scale;
         o.ed.action(fs, Action::Scroll { pixels });
     }));

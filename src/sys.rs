@@ -69,6 +69,7 @@ pub fn set_light(a: &mut App, light: bool) {
     // GTK, Electron and browsers follow these through the settings portal.
     run(&["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", if light { "prefer-light" } else { "prefer-dark" }]);
     run(&["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", &icons]);
+    crate::apptheme::follow(a, light);
 }
 pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
     match args {

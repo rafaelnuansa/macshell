@@ -1,6 +1,6 @@
 //! Appearance
 use super::Page;
-use crate::{app::{App, run}, gfx::*, skins::SKINS, sys, ui::*};
+use crate::{app::App, gfx::*, skins::SKINS, styles::STYLES, sys, ui::*};
 
 pub fn appearance(p: &mut Page) {
     p.group("");
@@ -42,33 +42,36 @@ pub fn appearance(p: &mut Page) {
             });
         }
     }
-    p.group("Theme");
+    p.group("Style");
+    let now = crate::styles::of(&p.a.store).id;
+    p.tiles("Style", STYLES.iter().map(|s| s.name.to_string()).collect(), STYLES.iter().position(|s| s.id == now), (104., 66.), |_, ui, b, i| draw_style(ui, b, &STYLES[i]), |a, i| crate::styles::choose(a, STYLES[i].id)).words("os system macos material windows fluent gnome omarchy hyprland");
+    p.switch("Also arrange the bar, Dock and windows", "look.arrange", true).words("layout style").note("Each style keeps its own arrangement for when you come back");
+    p.button("Arrangement of this style", "Reset", crate::styles::reset).words("layout default style");
+    p.foot("The style is how things are built and where they are. Colours are separate, below.");
+    p.group("Colours");
     let now = p.a.store.str("look", "theme", "macos").to_string();
-    p.tiles("Theme", SKINS.iter().map(|s| s.name.to_string()).collect(), SKINS.iter().position(|s| s.id == now), (104., 62.), |a, ui, b, i| {
+    p.tiles("Colours", SKINS.iter().map(|s| s.name.to_string()).collect(), SKINS.iter().position(|s| s.id == now), (104., 62.), |a, ui, b, i| {
         let k = &SKINS[i];
         let own = if k.id == "custom" && a.store.str("look", "theme", "") == "custom" { Some(ui.th) } else { None };
         let c = if ui.th.light { k.light } else { k.dark };
         let (base, raised, ink, primary) = own.map_or((Col::hex(c.0), Col::hex(c.1), Col::hex(c.2), Col::hex(c.3)), |t| (t.base, t.raised, t.ink, t.primary));
-        // In the theme's own corners, not those of the current one
-        let q = |v: f32| v * k.round;
+        let round = ui.th.round;
+        let q = |v: f32| v * round;
         ui.c.gradient(b, 8., primary.mix(base, 0.45), primary.mix(base, 0.8));
         ui.c.rect(r(b.x + 6., b.y + 6., b.w - 12., 8.), q(4.).min(4.), base);
         ui.c.rect(r(b.x + 10., b.y + 9., 14., 2.), 1., ink);
         ui.c.rect(r(b.right() - 20., b.y + 9., 10., 2.), 1., ink.a(0.6));
         let w = r(b.x + 14., b.y + 19., b.w - 28., b.h - 25.);
         soft(ui, w, q(7.), raised);
-        if k.line > 0. {
-            border(ui, w, q(7.), if k.glow { primary } else { ink.a(0.25) });
+        if ui.th.line > 0. {
+            border(ui, w, q(7.), if ui.th.kit == Kit::Omarchy { primary } else { ink.a(0.25) });
         }
         ui.c.rect(r(w.x + 8., w.y + 8., w.w * 0.5, 4.), 2., ink.a(0.85));
         ui.c.rect(r(w.x + 8., w.y + 16., w.w * 0.34, 4.), 2., ink.a(0.45));
         soft(ui, r(w.right() - 26., w.bottom() - 16., 18., 9.), q(4.).min(4.5), primary);
     }, |a, i| {
-        a.set("look", "theme", SKINS[i].id.into());
-        // The theme brings its own.
-        a.set("look", "accent", "theme".into());
-        recolor(a);
-    }).words("skin colors nord dracula gruvbox catppuccin tokyo material fluent windows omarchy matte kanagawa");
+        choose_colors(a, SKINS[i].id);
+    }).words("skin colors nord dracula gruvbox catppuccin tokyo material fluent matte kanagawa ristretto jade hackerman flexoki monokai github");
     if now == "custom" {
         let of = |a: &App, k: &str, or: Col| Some(a.store.str("look", k, "").to_string()).filter(|s| !s.is_empty()).unwrap_or(format!("#{:06x}", or.to_hex()));
         let (base, ink) = (of(p.a, "customBase", p.a.theme.base), of(p.a, "customInk", p.a.theme.ink));
@@ -83,8 +86,7 @@ pub fn appearance(p: &mut Page) {
     let at = if now == "theme" { Some(0) } else { ACCENTS.iter().position(|c| c.0 == now).map(|i| i + 1) };
     p.dots("Accent colour", dots, at, |a, i| {
         a.set("look", "accent", i.checked_sub(1).map_or("theme", |i| ACCENTS[i].0).into());
-        recolor(a);
-    }).words("color highlight").note("The first is the theme's own");
+    }).or("look.accent", "theme".into()).then(recolor).words("color highlight").note("The first is the theme's own");
     let code = if now.starts_with('#') { now } else { String::new() };
     p.field("Own accent", &code, "#ff8800", |a, t| {
         let c = crate::skins::hex(&t);
@@ -94,18 +96,18 @@ pub fn appearance(p: &mut Page) {
         a.set("look", "accent", c.map_or("theme".into(), |c| format!("#{:06x}", c.to_hex())).into());
         recolor(a);
     }).words("color hex code");
-    p.group("Controls");
-    p.choice("Switches, sliders and buttons", "look.controls", "theme", &[("theme", "Theme"), ("macos", "macOS"), ("material", "Material"), ("fluent", "Fluent"), ("gnome", "GNOME"), ("omarchy", "Omarchy")]).words("widgets style material macos gnome omarchy fluent");
-    p.choice("Window buttons", "look.buttons", "theme", &[("theme", "Theme"), ("left", "Left"), ("right", "Right")]).words("close traffic lights");
+    p.group("Windows and panels");
+    p.choice("Window buttons", "look.buttons", "theme", &[("theme", "Style"), ("left", "Left"), ("right", "Right")]).words("close traffic lights");
     p.slide("Shadows", "look.shadow", 100., (0., 200., 25.), "%").words("panel depth").note("Under menus and popups");
     p.group("Shape");
-    p.choice("Corners", "look.corners", "theme", &[("theme", "Theme"), ("square", "Square"), ("small", "Small"), ("medium", "Medium"), ("large", "Large")]).words("round radius");
-    p.choice("Edges", "look.edges", "theme", &[("theme", "Theme"), ("none", "None"), ("thin", "Thin"), ("thick", "Thick")]).words("border line");
+    p.choice("Corners", "look.corners", "theme", &[("theme", "Style"), ("square", "Square"), ("small", "Small"), ("medium", "Medium"), ("large", "Large")]).words("round radius");
+    p.choice("Edges", "look.edges", "theme", &[("theme", "Style"), ("none", "None"), ("thin", "Thin"), ("thick", "Thick")]).words("border line");
     p.slide("Transparency", "look.transparency", 25., (0., 60., 5.), "%").words("glass blur opacity").note("Of menus, panels and the Dock; 0 is solid");
     p.switch("Reduce motion", "look.reduceMotion", false).words("animation").note("No sliding, growing or fading");
     let fonts = p.a.s.settings.data.fonts.clone();
+    p.group("Font");
+    p.slide("Text size", "look.textSize", 100., (80., 125., 5.), "%").late().words("font size bigger smaller large small").note("Of all text in macshell; the bar has a size of its own on top");
     if !fonts.is_empty() {
-        p.group("Font");
         let mut names: Vec<String> = fonts.iter().map(|f| f.0.clone()).collect();
         names.dedup();
         let now = p.a.store.str("look", "font", "");
@@ -113,31 +115,79 @@ pub fn appearance(p: &mut Page) {
         names.insert(0, "Default".into());
         p.choice_by("Interface font", names.clone(), at, move |a, i| {
             let name = if i == 0 { "" } else { &names[i] };
-            a.gfx().text.set_family(name, &fonts);
-            crate::notes::font_changed(a);
             a.set("look", "font", name.into());
-        }).words("typeface text family").note("Type in the open list to find one");
+        }).reset("look.font").then(|a| { crate::skins::apply_font(a); crate::notes::font_changed(a) }).words("typeface text family").note("Type in the open list to find one");
         p.foot("For macshell, its lock screen and login screen. Apps keep their own font.");
     }
-    let themes = p.a.s.settings.data.themes.clone();
-    if !themes.is_empty() {
-        p.group("Icons");
-        let now = p.a.store.get("look", "icons").as_str().map(String::from);
-        let at = now.map_or(Some(0), |n| themes.iter().position(|t| *t == n).map(|i| i + 1));
-        let mut names = vec!["Follows light and dark".to_string()];
-        names.extend(themes.iter().cloned());
-        p.choice_by("Icon theme", names, at, move |a, i| {
-            let own = i.checked_sub(1).map(|i| themes[i].clone());
-            a.set("look", "icons", own.clone().into());
-            let icons = &mut a.gfx().icons;
-            icons.theme = own.clone();
-            icons.forget();
-            let name = own.unwrap_or(if a.theme.light { crate::icons::LIGHT } else { crate::icons::DARK }.into());
-            run(&["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", &name]);
-            a.redraw_all();
-        });
-        p.foot("Also used by GTK apps.");
+    p.group("");
+    p.link("Themes, icons and fonts of apps", "App Themes", |a| super::go(a, "apptheme")).words("gtk icons cursor");
+}
+/// A small desktop as this style builds it
+fn draw_style(ui: &mut Ui, b: R, s: &crate::styles::Style) {
+    let th = ui.th;
+    let (win, ink, p) = (th.raised, th.ink, th.primary);
+    let at = |x: f32, y: f32, w: f32, h: f32| r(b.x + x, b.y + y, w, h);
+    ui.c.gradient(b, 8., p.mix(th.base, 0.5), p.mix(th.base, 0.85));
+    let lines = |ui: &mut Ui, x: f32, y: f32| for (i, w) in [26., 18.].into_iter().enumerate() {
+        ui.c.rect(at(x, y + i as f32 * 6., w, 3.), 0., ink.a(0.5));
+    };
+    match s.kit {
+        Kit::Mac => {
+            ui.c.rect(at(0., 0., b.w, 6.), 0., th.base.a(0.6));
+            soft(ui, at(18., 12., 68., 34.), 5., win);
+            for (i, c) in [th.red, th.yellow, th.green].into_iter().enumerate() {
+                soft(ui, at(23. + i as f32 * 6., 16., 4., 4.), 2., c);
+            }
+            lines(ui, 24., 27.);
+            soft(ui, at(30., 53., 44., 9.), 4., th.base.a(0.75));
+        }
+        Kit::Material => {
+            for (x, w) in [(5., 22.), (77., 22.)] {
+                soft(ui, at(x, 5., w, 8.), 4., th.base);
+            }
+            soft(ui, at(16., 18., 72., 42.), 10., win);
+            lines(ui, 26., 27.);
+            soft(ui, at(54., 44., 26., 10.), 5., p);
+        }
+        Kit::Fluent => {
+            soft(ui, at(18., 8., 68., 40.), 3., win);
+            lines(ui, 25., 16.);
+            soft(ui, at(58., 36., 22., 7.), 2., p);
+            ui.c.rect(at(0., 56., b.w, 10.), 0., th.base);
+            for i in 0..4 {
+                soft(ui, at(37. + i as f32 * 8., 58.5, 5., 5.), 1., if i == 0 { p } else { ink.a(0.6) });
+            }
+        }
+        Kit::Gnome => {
+            ui.c.rect(at(0., 0., b.w, 7.), 0., Col::BLACK);
+            soft(ui, at(45., 2.5, 14., 2.), 1., Col::WHITE);
+            soft(ui, at(16., 14., 72., 44.), 7., win);
+            soft(ui, at(16., 14., 72., 11.), 5., ink.a(0.1));
+            soft(ui, at(79., 17., 5., 5.), 2.5, ink.a(0.4));
+            lines(ui, 24., 32.);
+        }
+        Kit::Omarchy => {
+            ui.c.rect(at(0., 0., b.w, 6.), 0., th.base);
+            for i in 0..3 {
+                soft(ui, at(5. + i as f32 * 6., 2., 2.5, 2.5), 0., ink.a(if i == 0 { 1. } else { 0.5 }));
+            }
+            soft(ui, at(46., 2.5, 12., 2.), 0., ink);
+            for (x, y, w, h, c) in [(5., 11., 45., 50., p), (54., 11., 45., 23., ink.a(0.25)), (54., 38., 45., 23., ink.a(0.25))] {
+                soft(ui, at(x, y, w, h), 0., th.base);
+                border(ui, at(x, y, w, h), 0., c);
+            }
+            lines(ui, 11., 18.);
+        }
     }
+}
+pub fn choose_colors(a: &mut App, id: &str) {
+    // Settings from before styles take theirs from the theme.
+    let style = crate::styles::of(&a.store).id;
+    a.store.put("look", "style", style.into());
+    // The theme brings its own.
+    a.store.put("look", "accent", "theme".into());
+    a.set("look", "theme", id.into());
+    recolor(a);
 }
 /// The ring around windows has the accent colour.
 fn recolor(a: &mut App) {

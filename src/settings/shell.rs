@@ -98,11 +98,11 @@ pub fn spaces(p: &mut Page) {
         a.set("spaces", "all", x.5.into());
     }).note("The bar shows it at once").words("style variation");
     p.group("Look");
-    p.choice("Shape", "spaces.shape", "capsule", &[("capsule", "Capsule"), ("square", "Square"), ("line", "Underline"), ("plain", "None")]);
-    p.choice("Fill", "spaces.fill", "soft", &[("soft", "Soft"), ("solid", "Solid"), ("outline", "Outline")]).off(matches!(now[0].as_str(), "line" | "plain"));
+    p.choice("Shape", "spaces.shape", "capsule", &[("capsule", "Capsule"), ("square", "Square"), ("line", "Underline"), ("block", "Block"), ("plain", "None")]);
+    p.choice("Fill", "spaces.fill", "soft", &[("soft", "Soft"), ("solid", "Solid"), ("outline", "Outline")]).off(matches!(now[0].as_str(), "line" | "plain" | "block"));
     p.choice("Label", "spaces.label", "none", &[("none", "None"), ("number", "1 2 3"), ("roman", "I II III"), ("name", "Name")]).words("number text");
     let kind = match now[3].as_str() { "accent" => 0, "text" => 1, "rainbow" => 2, _ => 3 };
-    p.choice_by("Colour", ["Accent", "Text", "Rainbow", "Own"].map(String::from).to_vec(), Some(kind), |a, i| a.set("spaces", "color", ["accent", "text", "rainbow", "#ff9f0a"][i].into())).words("color");
+    p.choice_by("Colour", ["Accent", "Text", "Rainbow", "Own"].map(String::from).to_vec(), Some(kind), |a, i| a.set("spaces", "color", ["accent", "text", "rainbow", "#ff9f0a"][i].into())).or("spaces.color", "accent".into()).words("color");
     if kind == 3 {
         color(p, "Own colour", &now[3], |a, c| a.set("spaces", "color", c.into()));
     }
@@ -157,7 +157,7 @@ pub fn stats(p: &mut Page) {
     p.choice("Style", "stats.style", "icon", &stats::STYLES).words("icon ring graph label");
     p.switch("Compact", "stats.compact", false).words("small narrow").note("Smaller, with less room between");
     let named = stats::labels(p.a, &style);
-    p.switch_by("Show labels", named, |a, on| a.set("stats", "labels", on.into())).words("names cpu ram hide");
+    p.switch_by("Show labels", named, |a, on| a.set("stats", "labels", on.into())).reset("stats.labels").words("names cpu ram hide");
     p.switch("Show numbers", "stats.values", true).words("percent values hide");
     p.switch("Show the percent sign", "stats.sign", true).words("hide %");
     p.choice("Colour", "stats.color", "theme", &[("theme", "Automatic"), ("level", "By load"), ("accent", "Accent")]).words("color");
@@ -169,22 +169,52 @@ pub fn stats(p: &mut Page) {
     p.pick("Window updates every", "stats.monitorEvery", 2., &[(1., "1 s"), (2., "2 s"), (5., "5 s")]).words("activity monitor interval");
     p.button("Activity Monitor", "Open", |a| crate::sys::ipc(a, &["apps", "monitor"]).map_or((), drop));
 }
+pub fn media(p: &mut Page) {
+    let on = bar::items(p.a).iter().any(|i| i == "sys:media");
+    p.group("");
+    p.switch_by("Show in the bar", on, |a, on| bar::put(a, "sys:media", on.then_some("items"))).icon("music_note").note("Click for cover, controls and lyrics, right click to pause, scroll for the next");
+    p.switch("Look for lyrics online", "media.lyrics", true).words("words text karaoke").note("Sends title and artist to lrclib.net, only while Now Playing is open");
+    p.button("Now Playing", "Open", |a| shell(a, &["media", "toggle"]));
+    p.foot("Also opens from Control Center: click the title there. Lyrics that come with the music, or in an .lrc file beside it, are used first.");
+}
 pub fn ai(p: &mut Page) {
     let on = ai::shown(p.a);
     p.group("");
-    p.switch_by("Show in the bar", on, |a, on| bar::put(a, "ai", on.then_some("items"))).icon("auto_awesome").note("Click it for all limits");
+    p.switch_by("Show in the bar", on, |a, on| bar::put(a, "ai", on.then_some("items"))).icon("smart_toy").note("Click it for all limits");
     p.choice("Style", "ai.style", "numbers", &[("numbers", "Numbers"), ("rings", "Rings"), ("icon", "Icon only")]);
-    p.choice("In the bar", "ai.main", "Claude", &ai::ORDER.map(|n| (n, n))).words("provider service");
+    let names = ai::names(p.a);
+    let main = p.a.store.str("ai", "main", "Claude");
+    let (at, l) = (names.iter().position(|n| n == main), names.clone());
+    p.choice_by("In the bar", names.clone(), at, move |a, i| a.set("ai", "main", l[i].clone().into())).or("ai.main", "Claude".into()).words("provider service").note("Stars in the panel add more beside it");
+    p.choice("Icon", "ai.icon", "service", &[("service", "Of the service"), ("robot", "Robot")]).words("logo");
     p.choice("Numbers show", "ai.count", "used", &[("used", "Used"), ("left", "Left")]).words("remaining percent");
     p.pick("Update every", "ai.every", 5., &[(2., "2 min"), (5., "5 min"), (15., "15 min"), (30., "30 min")]).words("interval refresh");
     p.group("Services");
-    for name in ai::ORDER {
-        let (on, note) = (ai::is_on(p.a, name), ai::summary(p.a, name));
-        p.switch_by(name, on, move |a, on| ai::set_on(a, name, on)).note(note).words("provider");
+    for name in names {
+        let (on, note) = (ai::is_on(p.a, &name), ai::summary(p.a, &name));
+        let (n, key) = (name.clone(), ai::MORE.iter().find(|m| m.0 == name).map(|m| m.1));
+        p.switch_by(&name, on, move |a, on| ai::set_on(a, &n, on)).note(note).words("provider");
+        let Some(key) = key else { continue };
+        if key {
+            let (n, hint) = (name.clone(), if ai::has_key(p.a, &name) { "Saved; paste to replace" } else { "Paste the key" });
+            p.field(format!("API key of {name}"), "", hint, move |a, t| ai::set_key(a, &n, &t)).secret().under().note("In a file only you can read");
+        }
+        p.button(format!("{name} in this list"), "Remove", move |a| ai::add(a, &name, false)).under();
     }
     p.switch("Tokens and cost of Claude", "ai.costs", true).note("Counted from the logs on this computer, at the prices of the API; a subscription does not bill this");
     p.button("Usage", "Refresh", ai::refresh);
     p.foot("Uses the sign-ins of Claude Code, GitHub (gh) and OpenCode on this computer.");
+    p.group("Add a service");
+    for (name, key) in ai::MORE {
+        if !ai::is_added(p.a, name) {
+            p.button(name, "Add", move |a| ai::add(a, name, true)).note(if key { "Balance or limits, with an API key" } else { "Limits, with the sign-in of its command line app" }).words("provider openai chatgpt moonshot");
+        }
+    }
+    p.button("Your own", "Open Folder", |a| {
+        let d = ai::own_dir();
+        let _ = std::fs::create_dir_all(&d);
+        a.niri_spawn(&["xdg-open", &d.to_string_lossy()]);
+    }).words("provider custom script plugin").note("Each program there is a service: it prints JSON as described in providers/get-more-usage");
 }
 fn all_of(now: &[String], all: &[&(&str, &str, &str, &str)]) -> Vec<(String, String, String)> {
     now.iter().filter_map(|n| all.iter().find(|m| m.0 == n)).map(|m| (m.0.into(), m.1.into(), format!("material:{}", m.2))).collect()
@@ -196,7 +226,7 @@ fn clock(p: &mut Page, title: &str) {
     p.switch("Show seconds", "clock.seconds", false).words("clock").note("The bar is then drawn every second");
     let own = p.a.store.str("clock", "format", "").to_string();
     let shown = if own.is_empty() { "For example %A %H:%M or %d/%m/%Y %T; empty uses the choices above".into() } else { format!("Shows {}", bar::time(&own, None)) };
-    p.field("Own format", &own, "%a %-d %b %H:%M", |a, t| a.set("clock", "format", t.trim().into())).note(shown).words("clock date custom strftime");
+    p.field("Own format", &own, "%a %-d %b %H:%M", |a, t| a.set("clock", "format", t.trim().into())).reset("clock.format").note(shown).words("clock date custom strftime");
 }
 
 pub fn dock(p: &mut Page) {
@@ -210,6 +240,7 @@ pub fn dock(p: &mut Page) {
     p.choice("Show the Dock", "dock.show", "covered", &[("covered", "When not covered"), ("always", "Always"), ("hidden", "Hidden")]).words("autohide hide automatically");
     if mode != "always" {
         p.switch("Show at the screen edge", "dock.edge", mode == "hidden").words("autohide").note("Push the pointer against the bottom of the screen");
+        p.pick("Goes away after", "dock.leave", 2.5, &[(0.5, "0.5 s"), (1., "1 s"), (2.5, "2.5 s"), (5., "5 s")]).words("hide delay");
     }
     p.group("Look");
     p.slide("Opacity", "dock.opacity", 45., (0., 100., 5.), "%").words("transparency background").note("0 shows only the icons");
@@ -304,6 +335,8 @@ pub fn spotlight(p: &mut Page) {
     p.slide("Distance from the top", "spotlight.topPercent", 22., (5., 50., 1.), "%").words("position");
     const SITES: [(&str, &str); 5] = [("https://www.google.com/search?q=%s", "Google"), ("https://duckduckgo.com/?q=%s", "DuckDuckGo"), ("https://www.bing.com/search?q=%s", "Bing"), ("https://search.brave.com/search?q=%s", "Brave"), ("https://www.startpage.com/sp/search?query=%s", "Startpage")];
     p.choice("Web search", "spotlight.webSearchUrl", SITES[0].0, &SITES).words("google engine");
+    p.slide("Width", "spotlight.width", 680., (520., 960., 20.), " px");
+    p.switch("List the apps at once", "spotlight.list", false).note("Before anything is typed, as Walker does").words("omarchy launcher");
     p.pick("Apps in the results", "spotlight.apps", 6., &[(3., "3"), (6., "6"), (9., "9"), (12., "12")]);
     p.group("Search in");
     let off: Vec<String> = p.a.store.get("spotlight", "off").as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
@@ -318,6 +351,11 @@ pub fn spotlight(p: &mut Page) {
             a.set("spotlight", "off", json!(l));
         }).icon(icon).words("spotlight results");
     }
+    p.group("App switcher");
+    p.slide("Icon cells", "switcher.size", 116., (56., 160., 4.), " px").words("alt tab size").note("Smaller when there are many apps");
+    p.switch("Name of the app", "switcher.names", true).words("alt tab label");
+    p.switch("Only this workspace", "switcher.here", false).words("alt tab windows");
+    p.pick("Appears after", "switcher.delay", 110., &[(0., "At once"), (110., "0.1 s"), (250., "0.25 s"), (500., "0.5 s")]).words("alt tab delay").note("A quicker Alt+Tab switches without showing it");
     p.group("Clipboard");
     p.switch("Clipboard history", "clipboard.history", true).note("Keeps what you copy, so Spotlight can bring it back");
     p.pick("Remember", "clipboard.max", 200., &[(50., "50 items"), (100., "100 items"), (200., "200 items"), (500., "500 items"), (1000., "1000 items")]).words("clipboard history length");
@@ -329,9 +367,9 @@ pub fn weather(p: &mut Page) {
     let city = p.a.store.str("weather", "city", "").to_string();
     p.field("City", &city, "From your time zone", |a, t| {
         crate::weather::set_place(a, &t);
-    }).words("place location");
+    }).undo(!city.is_empty(), |a| crate::weather::set_place(a, "")).words("place location");
     let f = p.a.store.bool("weather", "fahrenheit", false);
-    p.choice_by("Temperature", vec!["°C".into(), "°F".into()], Some(f as usize), |a, i| a.set("weather", "fahrenheit", (i == 1).into())).words("celsius fahrenheit");
+    p.choice_by("Temperature", vec!["°C".into(), "°F".into()], Some(f as usize), |a, i| a.set("weather", "fahrenheit", (i == 1).into())).or("weather.fahrenheit", false.into()).words("celsius fahrenheit");
     clock(p, "Clock");
     super::system::zone(p);
 }

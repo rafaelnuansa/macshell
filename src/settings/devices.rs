@@ -4,6 +4,82 @@ use crate::{app::{App, output}, audio, battery::{self, Look, Sample}, bright, di
 use serde_json::{Value, json};
 use std::{path::Path, rc::Rc};
 
+/// A saved network whose password is shown
+pub struct Share {
+    ssid: String,
+    /// None: still being read, or there is none to show
+    found: Option<(Input, qrcodegen::QrCode)>,
+    failed: bool,
+}
+fn share(a: &mut App, ssid: &str) {
+    let open = a.s.settings.data.share.take().is_some_and(|s| s.ssid == ssid);
+    if open {
+        return;
+    }
+    let id = ssid.to_string();
+    a.s.settings.data.share = Some(Share { ssid: id.clone(), found: None, failed: false });
+    net::password(a, ssid, move |a, k| {
+        let code = k.and_then(|(text, kind)| Some((qrcodegen::QrCode::encode_text(&net::qr_text(&id, kind, &text), qrcodegen::QrCodeEcc::Medium).ok()?, text)));
+        if let Some(s) = a.s.settings.data.share.as_mut().filter(|s| s.ssid == id) {
+            s.failed = code.is_none();
+            s.found = code.map(|(qr, text)| (Input { text, ..Input::secret() }, qr));
+        }
+        a.redraw("settings");
+    });
+}
+impl Drop for Share {
+    fn drop(&mut self) {
+        // Wipes the password
+        if let Some((i, _)) = &mut self.found { i.clear() }
+    }
+}
+const QR: f32 = 168.;
+fn share_row(p: &mut Page, ssid: &str) {
+    if p.a.s.settings.data.share.as_ref().is_some_and(|s| s.ssid == ssid) {
+        p.custom("", |_, _| QR + 28., draw_share).under();
+    }
+}
+fn draw_share(a: &mut App, ui: &mut Ui, b: R) {
+    let th = ui.th;
+    let Some(s) = &a.s.settings.data.share else { return };
+    let Some((key, qr)) = &s.found else {
+        let t = if s.failed { "There is no password to share for this network" } else { "Reading the password…" };
+        return ui.text(b, t, font(13.).color(th.dim()), Al::Center);
+    };
+    // White with a wide edge in every theme: cameras need it. Whole pixels keep it sharp.
+    let n = qr.size();
+    let dot = (QR * ui.c.s / (n + 8) as f32).floor().max(1.) / ui.c.s;
+    let side = dot * (n + 8) as f32;
+    let at = |v: f32| (v * ui.c.s).round() / ui.c.s;
+    let w = r(at(b.x + 14.), at(b.cy() - side / 2.), side, side);
+    ui.c.rect(w, 0., Col::WHITE);
+    for y in 0..n {
+        for x in (0..n).filter(|x| qr.get_module(*x, y)) {
+            ui.c.rect(r(w.x + (x + 4) as f32 * dot, w.y + (y + 4) as f32 * dot, dot, dot), 0., Col::BLACK);
+        }
+    }
+    let x = w.right() + 22.;
+    let wide = b.right() - x - 14.;
+    ui.text(r(x, b.y + 24., wide, 20.), &format!("Join “{}”", s.ssid), font(14.).semi(), Al::Left);
+    ui.para(x, b.y + 46., wide, "Point the camera of a phone at the code. Anyone who can see it can join.", font(12.).color(th.dim()), 3, Al::Left);
+    if key.text.is_empty() {
+        return ui.text(r(x, b.y + 108., wide, 18.), "This network needs no password", font(12.), Al::Left);
+    }
+    ui.text(r(x, b.y + 102., wide, 16.), "Password", font(11.5).color(th.dim()), Al::Left);
+    let f = r(x, b.y + 121., wide.min(300.), 32.);
+    ui.c.rect(f, 8., th.ink.a(0.07));
+    let hidden = key.secret;
+    ui.input_text(r(f.x + 11., f.y, f.w - 50., f.h), key, "", font(13.).mono(), false);
+    ui.icon_button(r(f.right() - 31., f.y + 2., 28., 28.), if hidden { "visibility" } else { "visibility_off" }, 17., true, |a| {
+        if let Some((k, _)) = a.s.settings.data.share.as_mut().and_then(|s| s.found.as_mut()) { k.secret = !k.secret }
+        a.redraw("settings");
+    });
+}
+/// Forget and Share, for a network with a saved password
+fn saved(ssid: &str) -> Vec<(&'static str, bool, super::Do<()>)> {
+    let (f, s) = (ssid.to_string(), ssid.to_string());
+    vec![("Forget", false, Rc::new(move |a, _| net::forget(a, &f))), ("Share", false, Rc::new(move |a, _| share(a, &s)))]
+}
 pub fn wifi(p: &mut Page) {
     let s = &p.a.s.net;
     let (on, ssid, error, joining, scanning, list) = (s.wifi_on, s.ssid.clone(), s.error.clone(), s.joining.clone(), s.scanning, s.networks.clone());
@@ -16,29 +92,37 @@ pub fn wifi(p: &mut Page) {
         return;
     }
     if !ssid.is_empty() {
-        let (known, n) = (list.iter().any(|w| w.ssid == ssid && w.known), ssid.clone());
-        let mut l: Vec<(&str, bool, super::Do<()>)> = vec![("Disconnect", false, Rc::new(|a, _| net::leave(a)))];
-        if known {
-            l.insert(0, ("Forget…", false, Rc::new(move |a, _| net::forget(a, &n))));
-        }
+        let known = list.iter().any(|w| w.ssid == ssid && w.known);
+        let mut l = if known { saved(&ssid) } else { vec![] };
+        l.push(("Disconnect", false, Rc::new(|a, _| net::leave(a))));
         p.group("");
-        p.buttons(ssid.clone(), l).note("Connected").icon("wifi");
+        p.buttons(ssid.clone(), l).note("Connected").icon("wifi").words("password qr code share");
+        share_row(p, &ssid);
     }
     p.group("Networks");
     for w in list.iter().filter(|w| w.ssid != ssid) {
         let (id, bars) = (w.ssid.clone(), match w.signal { 67.. => "Strong", 34.. => "Medium", _ => "Weak" });
         let about = format!("{bars} signal{}{}", if w.secure { ", secured" } else { "" }, if w.known { ", saved" } else { "" });
+        let icon = net::wifi_icon(w.signal);
         if joining == w.ssid {
-            p.text(&w.ssid, "Connecting…").note(about);
+            p.text(&w.ssid, "Connecting…").note(about).icon(icon);
         } else if w.secure && !w.known {
-            p.field(&w.ssid, "", "Password", move |a, t| net::join(a, &id, Some(&t))).secret().note(about);
-        } else {
-            let f = id.clone();
-            let mut l: Vec<(&str, bool, super::Do<()>)> = vec![("Connect", false, Rc::new(move |a, _| net::join(a, &id, None)))];
-            if w.known {
-                l.insert(0, ("Forget", false, Rc::new(move |a, _| net::forget(a, &f))));
+            if p.a.s.settings.data.join == w.ssid {
+                p.field(&w.ssid, "", "Password", move |a, t| {
+                    a.s.settings.data.join.clear();
+                    net::join(a, &id, Some(&t));
+                }).secret().note(about).icon(icon);
+            } else {
+                p.button(&w.ssid, "Connect", move |a| {
+                    a.s.settings.data.join = id.clone();
+                    super::edit(a, format!("Networks/{id}"), "", true);
+                }).note(about).icon(icon);
             }
-            p.buttons(&w.ssid, l).note(about);
+        } else {
+            let mut l = if w.known { saved(&w.ssid) } else { vec![] };
+            l.push(("Connect", false, Rc::new(move |a, _| net::join(a, &id, None))));
+            p.buttons(&w.ssid, l).note(about).icon(icon);
+            share_row(p, &w.ssid);
         }
     }
     p.button(if scanning { "Looking for networks…" } else { "Other networks" }, "Scan", net::scan);
@@ -218,12 +302,12 @@ pub fn battery(p: &mut Page) {
     if look.style != "text" {
         let shown = if !holds && look.percent == "inside" { "beside" } else { &look.percent };
         let (now, ids) = (place.iter().position(|o| o.0 == shown), place.iter().map(|o| o.0).collect::<Vec<_>>());
-        p.choice_by("Percentage", place.iter().map(|o| o.1.to_string()).collect(), now, move |a, i| a.set("battery", "percent", ids[i].into()));
+        p.choice_by("Percentage", place.iter().map(|o| o.1.to_string()).collect(), now, move |a, i| a.set("battery", "percent", ids[i].into())).reset("battery.percent");
     }
     p.choice("Battery colour", "battery.color", &look.color, &battery::COLORS).words("color");
     p.choice("Battery size", "battery.size", "medium", &[("small", "Small"), ("medium", "Medium"), ("large", "Large")]);
     p.slide("Red from", "battery.low", 20., (5., 50., 5.), "%").words("low warning");
-    p.foot("At 20% and below it turns red, whatever the colour.");
+    p.foot("At that charge and below it turns red, whatever the colour.");
 }
 
 pub fn displays(p: &mut Page) {

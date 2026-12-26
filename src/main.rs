@@ -1,6 +1,8 @@
 //! macshell: a light macOS-like shell for niri.
+#![recursion_limit = "256"]
 mod app;
 mod apps;
+mod apptheme;
 mod bar;
 mod dock;
 mod gfx;
@@ -31,6 +33,7 @@ mod kdl;
 mod lock;
 mod login;
 mod media;
+mod playing;
 mod net;
 mod notes;
 mod notify;
@@ -44,6 +47,7 @@ mod spotlight;
 mod skins;
 mod extras;
 mod stats;
+mod styles;
 mod switcher;
 mod tray;
 mod weather;
@@ -76,6 +80,7 @@ pub struct State {
     pub lock: lock::State,
     pub login: login::State,
     pub media: media::State,
+    pub playing: playing::State,
     pub net: net::State,
     pub notes: notes::State,
     pub notify: notify::State,
@@ -134,6 +139,7 @@ pub fn setting_changed(a: &mut App, section: &str) {
     match section {
         "look" => {
             wallpaper::changed(a);
+            apptheme::sync(a);
             greeter::publish(a);
         }
         "bar" | "clock" => {
@@ -191,7 +197,11 @@ pub fn window_closing(a: &mut App, name: &str) {
 
 fn main() {
     // Hands big buffers (pictures) back when freed; glibc would come to keep some per thread.
-    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 10) };
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 10);
+        // Every short-lived thread would leave a heap of its own behind.
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     match a.as_slice() {

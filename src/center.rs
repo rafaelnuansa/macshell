@@ -84,7 +84,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     shade(ui, 1. - shift);
     let win = ui.win;
     ui.press(ui.all(), |a, _| a.close_popup());
-    ui.scroll(ui.all(), move |a, dy| scroll(a, win, dy));
+    ui.list(ui.all(), move |a, dy| scroll(a, win, dy));
 
     let mut groups: Vec<(String, Vec<Rc<Data>>)> = vec![];
     for n in a.s.notify.notes.iter().filter(|n| n.kept) {

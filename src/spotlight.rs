@@ -65,6 +65,8 @@ impl Row {
 pub struct State {
     mode: Mode,
     input: Input,
+    /// All apps show before anything is typed
+    list: bool,
     rows: Vec<Row>,
     /// Only hits then, no headers
     grid: bool,
@@ -85,12 +87,12 @@ pub struct State {
 }
 impl Default for State {
     fn default() -> State {
-        State { mode: All, input: Input::default(), rows: vec![], grid: false, current: None, moved: false, scroll: 0., files: vec![], folders: vec![], sum: None, seq: 0, wait: None, width: Tween::still(0.), height: Tween::still(0.), rest: None }
+        State { mode: All, input: Input::default(), list: false, rows: vec![], grid: false, current: None, moved: false, scroll: 0., files: vec![], folders: vec![], sum: None, seq: 0, wait: None, width: Tween::still(0.), height: Tween::still(0.), rest: None }
     }
 }
 impl State {
     fn circles(&self) -> bool {
-        self.mode == All && self.input.text.is_empty()
+        self.mode == All && self.input.text.is_empty() && !self.list
     }
     fn hit(&self) -> Option<&Hit> {
         self.rows.get(self.current?)?.hit()
@@ -108,7 +110,7 @@ const CELL: f32 = 108.;
 /// Left, top and width of the open card on the screen, and how high the results may get
 fn place(a: &App, out: &str) -> (f32, f32, f32, f32) {
     let o = a.out(out);
-    let w = 680f32.min(o.w as f32 - 48.);
+    let w = (a.store.num("spotlight", "width", 680.) as f32).min(o.w as f32 - 48.);
     let y = (o.h as f32 * a.store.num("spotlight", "topPercent", 22.) as f32 / 100.).round();
     (((o.w as f32 - w) / 2.).round(), y, w, (o.h as f32 - y - PILL - 96.).clamp(120., 440.))
 }
@@ -141,7 +143,8 @@ fn open(a: &mut App, mode: &str, query: &str) {
     }));
     let mode = MODES.iter().find(|m| m.1 == mode).map_or(All, |m| m.0);
     let input = Input { from: None, ..Input::new(query) };
-    a.s.spotlight = State { mode, input, seq: a.s.spotlight.seq, ..State::default() };
+    let list = a.store.bool("spotlight", "list", false);
+    a.s.spotlight = State { mode, input, list, seq: a.s.spotlight.seq, ..State::default() };
     refresh(a);
     // Opens at its size, without growing into it
     let (w, h) = target(a, w, body);
@@ -224,6 +227,16 @@ fn wants_grid(a: &App) -> bool {
 fn rebuild(a: &mut App, reset: bool) {
     let old = if reset || !a.s.spotlight.moved { None } else { a.s.spotlight.hit().map(|h| h.key.clone()) };
     let mut rows = build(a);
+    if a.theme.kit == Kit::Omarchy {
+        // Walker shows a name and nothing else.
+        for r in &mut rows {
+            if let Row::Hit(h) = r {
+                if h.tag == "Application" {
+                    (h.sub, h.tag) = (String::new(), "");
+                }
+            }
+        }
+    }
     // Hints always use the list
     let grid = wants_grid(a) && rows.iter().any(|r| r.hit().is_some());
     if grid {
@@ -279,6 +292,9 @@ fn build(a: &mut App) -> Vec<Row> {
         }
         All => {
             if q.is_empty() {
+                if a.s.spotlight.list {
+                    out.extend(apps(a, "").into_iter().map(Row::Hit));
+                }
                 return out;
             }
             let more = q.chars().count() > 1;
@@ -667,7 +683,7 @@ fn view(a: &mut App, ui: &mut Ui) {
 
     // The text field
     let s = &a.s.spotlight;
-    let (lead, hold) = MODES.iter().find(|m| m.0 == s.mode).map_or(("search", "Spotlight Search".into()), |m| (m.2, format!("Search {}", m.3)));
+    let (lead, hold) = MODES.iter().find(|m| m.0 == s.mode).map_or(("search", if th.kit == Kit::Omarchy { "Search…" } else { "Spotlight Search" }.into()), |m| (m.2, format!("Search {}", m.3)));
     ui.glyph(r(card.x + 18., card.y, 26., PILL), lead, 26., dim);
     let mut right = card.right() - 14.;
     if let Some(h) = s.hit().filter(|_| !s.input.text.is_empty()) {
@@ -706,7 +722,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     let max = (s.content() - shown(s)).max(0.);
     let top = s.scroll.clamp(0., max);
     ui.set_clip(Some((area, 0.)));
-    ui.scroll(area, move |a, dy| {
+    ui.list(area, move |a, dy| {
         a.s.spotlight.scroll = (top + dy).clamp(0., max);
         a.redraw("Spotlight");
     });
@@ -753,6 +769,9 @@ fn view(a: &mut App, ui: &mut Ui) {
             picture(ui, r(c.cx() - 27., c.y + 10., 54., 54.), 0.);
             ui.text(r(c.x + 6., c.y + 71., c.w - 12., 16.), &h.name, font(12.), Al::Center);
             continue;
+        }
+        if on && th.kit == Kit::Omarchy {
+            ui.c.rect(r(b.x, b.y + 4., 3., b.h - 8.), 0., th.primary);
         }
         if on {
             ui.c.rect(b, 12., mark);

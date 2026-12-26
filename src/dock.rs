@@ -175,7 +175,8 @@ fn release(a: &mut App) {
     let mut t = a.s.dock.timer.take();
     a.cancel(&mut t);
     if a.s.dock.forced {
-        a.s.dock.timer = Some(a.after(2500, |a| {
+        let wait = (a.store.num("dock", "leave", 2.5) * 1000.) as u64;
+        a.s.dock.timer = Some(a.after(wait, |a| {
             a.s.dock.timer = None;
             let in_use = a.s.dock.docks.values().any(|d| d.grow.to > 0. || d.menu || d.drag.is_some());
             if in_use { release(a) } else { force(a, false) }

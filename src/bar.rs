@@ -383,7 +383,7 @@ fn turned(a: &mut App, ui: &mut Ui, id: &str, y: f32) -> f32 {
     const RIGHT: f32 = 600.;
     let (s, h) = (ui.c.s, height());
     let mut strip = tiny_skia::Pixmap::new((RIGHT * s).ceil() as u32, (h * s).ceil() as u32).unwrap();
-    let mut sub = Ui { c: Canvas::new(strip.as_mut(), s), g: &mut *ui.g, th: ui.th, win: ui.win, out: ui.out.clone(), w: RIGHT, h, mouse: None, down: None, focused: ui.focused, now: ui.now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, zoom: ui.zoom };
+    let mut sub = Ui { c: Canvas::new(strip.as_mut(), s), g: &mut *ui.g, th: ui.th, win: ui.win, out: ui.out.clone(), w: RIGHT, h, mouse: None, down: None, focused: ui.focused, now: ui.now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, from: 0., zoom: ui.zoom };
     sub.c.mute = true;
     let w = RIGHT - one(a, &mut sub, RIGHT, id);
     if w <= 0. {
@@ -504,7 +504,7 @@ pub const ITEMS: [(&str, &str, &str, &str); 11] = [
     ("stats", "System Monitor", "monitoring", "Processor, memory and more; click for details"),
     ("spaces", "Workspaces", "select_window", "Click or scroll to change workspace"),
     ("tray", "App Icons", "widgets", "Apps that run in the background"),
-    ("ai", "AI Usage", "auto_awesome", "Limits of Claude, Copilot and OpenCode"),
+    ("ai", "AI Usage", "smart_toy", "Limits of Claude, Copilot, Codex and others"),
     ("battery", "Battery", "battery_full", "Charge and power mode"),
     ("wifi", "Wi-Fi", "wifi", "Networks; click to choose one"),
     ("bluetooth", "Bluetooth", "bluetooth", "Devices; click to connect"),

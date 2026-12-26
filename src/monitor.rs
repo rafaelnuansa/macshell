@@ -22,6 +22,8 @@ pub struct State {
     /// Processor, memory, bytes per second in and out
     past: [VecDeque<f32>; 4],
     list: Vec<Program>,
+    /// By name; kept, as finding one takes a few reads
+    icons: HashMap<String, String>,
     by_memory: bool,
     scroll: f32,
     /// The program whose end button was clicked once
@@ -80,6 +82,7 @@ fn update(a: &mut App) {
             let before: &HashMap<_, _> = &old.procs;
             m.list = new.procs.iter().map(|(n, p)| Program { name: n.clone(), cpu: before.get(n).map_or(0., |o| p.ticks.saturating_sub(o.ticks) as f32 / all as f32), mem: p.bytes, pids: p.pids.clone() }).collect();
             sort(m);
+            find_icons(a);
         }
         a.redraw("monitor");
         if a.s.monitor.win.is_some() {
@@ -90,6 +93,25 @@ fn update(a: &mut App) {
             }));
         }
     });
+}
+/// The icon of a program: that of its app, or else of the window it was started from
+fn find_icons(a: &mut App) {
+    let new: Vec<Program> = a.s.monitor.list.iter().filter(|p| !a.s.monitor.icons.contains_key(&p.name)).cloned().collect();
+    for p in new {
+        let mut pid = p.pids.first().copied().unwrap_or(0);
+        let own = if p.name == "macshell" { Some(a.s.apps.icon("macshell")) } else { None };
+        let own = own.or(a.s.apps.lookup(&p.name).map(|e| e.icon.clone()).filter(|i| !i.is_empty()));
+        let icon = own.or_else(|| {
+            for _ in 0..6 {
+                if let Some(id) = a.s.niri.windows.iter().find(|w| w.pid == pid as i64).map(|w| w.app_id.clone()) {
+                    return Some(a.s.apps.icon(&id));
+                }
+                pid = stats::parent(pid)?;
+            }
+            None
+        });
+        a.s.monitor.icons.insert(p.name, icon.unwrap_or_default());
+    }
 }
 fn sort(m: &mut State) {
     let by_memory = m.by_memory;
@@ -206,9 +228,9 @@ fn view(a: &mut App, ui: &mut Ui) {
     card(ui, area);
     let most = (m.list.len() as f32 * ROW - area.h).max(0.);
     let scroll = m.scroll.clamp(0., most);
-    let (list, ask) = (m.list.clone(), m.ask.clone());
+    let (list, ask, icons) = (m.list.clone(), m.ask.clone(), m.icons.clone());
     a.s.monitor.scroll = scroll;
-    ui.scroll(area, move |a, dy| {
+    ui.list(area, move |a, dy| {
         a.s.monitor.scroll += dy;
         a.redraw("monitor");
     });
@@ -219,7 +241,11 @@ fn view(a: &mut App, ui: &mut Ui) {
         if ui.hover(k) {
             ui.c.rect(k, 0., th.ink.a(0.06));
         }
-        ui.text(r(k.x + 12., k.y, cpu_x - k.x - 24., ROW), &p.name, font(12.), Al::Left);
+        let at = r(k.x + 10., k.y + 5., 20., 20.);
+        if !icons.get(&p.name).is_some_and(|i| !i.is_empty() && ui.icon(at, i, 1.)) {
+            ui.glyph(at, "terminal", 17., th.dim());
+        }
+        ui.text(r(k.x + 38., k.y, cpu_x - k.x - 50., ROW), &p.name, font(12.), Al::Left);
         ui.text(r(cpu_x, k.y, 74., ROW), &format!("{:.1}%", p.cpu * 100.), font(12.), Al::Right);
         ui.text(r(mem_x, k.y, 74., ROW), &if p.mem < 1 << 30 { format!("{} MB", p.mem >> 20) } else { gb(p.mem) }, font(12.), Al::Right);
         // Ending these would end the session.

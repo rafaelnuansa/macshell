@@ -15,6 +15,10 @@ impl Store {
         s.reload();
         s
     }
+    #[cfg(test)]
+    pub fn empty() -> Store {
+        Store { dir: PathBuf::new(), data: json!({}), broken: true }
+    }
     pub fn reload(&mut self) {
         match fs::read_to_string(self.dir.join("settings.json")) {
             Err(_) => {}

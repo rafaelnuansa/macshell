@@ -49,6 +49,10 @@ pub fn niri_changed(a: &mut App) {
 }
 fn group(a: &mut App) -> Vec<Entry> {
     let mut wins = a.s.niri.windows.clone();
+    if a.store.bool("switcher", "here", false) {
+        let here: Vec<u64> = a.s.niri.spaces.iter().filter(|w| w.active).map(|w| w.id).collect();
+        wins.retain(|w| w.workspace.is_some_and(|s| here.contains(&s)));
+    }
     let recent = &a.s.switcher.recent;
     wins.sort_by_key(|w| recent.iter().position(|i| *i == w.id).unwrap_or(recent.len()));
     let mut l: Vec<Entry> = vec![];
@@ -101,7 +105,8 @@ fn step(a: &mut App, d: i32) {
     let s = &mut a.s.switcher;
     (s.open, s.shown, s.apps, s.current, s.rest, s.armed) = (true, false, apps, current, None, false);
     s.last_close = "";
-    a.after(110, move |a| if a.is_open(id) {
+    let wait = a.store.num("switcher", "delay", 110.) as u64;
+    a.after(wait, move |a| if a.is_open(id) {
         a.s.switcher.shown = true;
         a.redraw_win(id);
     });
@@ -168,9 +173,10 @@ fn view(a: &mut App, ui: &mut Ui) {
     const PAD: f32 = 26.;
     let (gap, pad) = (6., 18.);
     let n = a.s.switcher.apps.len().max(1) as f32;
-    let cell = (((a.out(&ui.out).w as f32 * 0.92 - pad * 2.) / n).floor() - gap).clamp(56., 116.);
+    let cell = (((a.out(&ui.out).w as f32 * 0.92 - pad * 2.) / n).floor() - gap).min(a.store.num("switcher", "size", 116.) as f32).max(56.);
+    let names = a.store.bool("switcher", "names", true);
     let icon = (cell * 0.83).round();
-    let (w, h) = (n * (cell + gap) - gap + pad * 2., pad + cell + 34.);
+    let (w, h) = (n * (cell + gap) - gap + pad * 2., pad + cell + if names { 34. } else { pad });
     ui.resize(w + 2. * PAD, h + 2. * PAD);
     let s = &a.s.switcher;
     if !s.shown {
@@ -191,7 +197,7 @@ fn view(a: &mut App, ui: &mut Ui) {
             ui.c.rect(t, t.w * 0.23, th.primary);
             ui.text(t, &e.name.chars().take(1).flat_map(char::to_uppercase).collect::<String>(), font(t.w * 0.5).color(th.on), Al::Center);
         }
-        if i == s.current {
+        if i == s.current && names {
             // Longer than its icon is fine, outside of the panel isn't
             let tw = ui.width(&e.name, font(13.)).min(cell * 1.7) + 2.;
             let x = (c.cx() - tw / 2.).max(b.x + 10.).min(b.right() - 10. - tw);

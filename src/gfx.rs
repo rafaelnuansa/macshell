@@ -181,6 +181,11 @@ impl Text {
         db.set_sans_serif_family(usual);
         Text { fonts: FontSystem::new_with_locale_and_db("en-US".into(), db), swash: SwashCache::new(), layouts: HashMap::new(), usual, weights: vec![] }
     }
+    /// Drops everything laid out and drawn
+    pub fn forget(&mut self) {
+        self.layouts = HashMap::new();
+        self.swash = SwashCache::new();
+    }
     /// Another font for all text, out of `families()`; the usual one when it is not there
     pub fn set_family(&mut self, name: &str, all: &[(String, String, bool)]) {
         let db = self.fonts.db_mut();
@@ -214,6 +219,9 @@ impl Text {
         }
         if self.layouts.len() > 600 {
             self.layouts.clear();
+        }
+        if self.swash.image_cache.len() > 3000 {
+            self.swash.image_cache.clear();
         }
         let fs = &mut self.fonts;
         let mut b = Buffer::new_empty(Metrics::new(f.size * s, f.line_height() * s));

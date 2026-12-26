@@ -214,7 +214,7 @@ fn view(a: &mut App, ui: &mut Ui) {
         let most = (l.len() as f32 * 34. - LIST).max(0.);
         a.s.dialogs.offset = a.s.dialogs.offset.min(most);
         let off = a.s.dialogs.offset;
-        ui.scroll(list, move |a, d| {
+        ui.list(list, move |a, d| {
             a.s.dialogs.offset = (a.s.dialogs.offset + d).clamp(0., most);
             a.redraw("LogoDialog");
         });

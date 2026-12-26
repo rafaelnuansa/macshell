@@ -47,9 +47,9 @@ pub fn show(a: &mut App, o: Osd) {
     } else {
         a.s.osd.enter = Some(Tween::new(0., 1., 200, Ease::Out));
         let (anchor, margin) = match a.store.str("osd", "position", "top") {
-            "bottom" => (Anchor::BOTTOM, (0, 0, 40, 0)),
+            "bottom" => (Anchor::BOTTOM, (0, 0, a.store.num("osd", "away", 40.) as i32, 0)),
             "center" => (Anchor::empty(), (0, 0, 0, 0)),
-            _ => (Anchor::TOP, (0, 0, 0, 0)),
+            _ => (Anchor::TOP, (a.store.num("osd", "away", 0.) as i32, 0, 0, 0)),
         };
         a.open(Spec { size: (300, 96), anchor, margin, zone: 0, fade: 260, ..Spec::layer("osd", "", view) });
     }

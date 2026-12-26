@@ -15,6 +15,7 @@ serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 zbus = "5"
 libc = "0.2"
+qrcodegen = "1.8"
 
 [profile.dev]
 opt-level = 1

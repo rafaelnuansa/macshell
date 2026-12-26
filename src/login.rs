@@ -253,16 +253,24 @@ pub fn form(a: &mut App, ui: &mut Ui, submit: fn(&mut App)) {
         };
     }
     let s = &a.s.login;
-    let b = r((ui.w / 2. - 105.).round() + dx, y, 210., 32.);
-    ui.c.rect(b, 16., white(0.2));
-    ui.c.border(b, 16., 1., white(if s.focus == 0 { 0.45 } else { 0.22 }));
+    // Omarchy: a wide box with a thick edge
+    let boxy = ui.th.kit == Kit::Omarchy;
+    let fw = if boxy { 380. } else { 210. };
+    let b = r((ui.w / 2. - fw / 2.).round() + dx, y, fw, 32.);
+    if boxy {
+        ui.c.rect(b.inset(-4.), 0., ui.th.base.a(0.8));
+        ui.c.border(b.inset(-4.), 0., 2., if s.focus == 0 { ui.th.primary } else { ui.th.primary.a(0.5) });
+    } else {
+        ui.c.rect(b, 16., white(0.2));
+        ui.c.border(b, 16., 1., white(if s.focus == 0 { 0.45 } else { 0.22 }));
+    }
     let caps = a.wl.mods.caps_lock;
     let empty = s.typed.is_empty();
     ui.press(b, |a, _| {
         a.s.login.focus = 0;
         redraw(a);
     });
-    let room = r(b.x + 14., b.y, 210. - 14. - if caps && !empty { 54. } else { 32. }, 32.);
+    let room = r(b.x + 14., b.y, fw - 14. - if caps && !empty { 54. } else { 32. }, 32.);
     let f = font(14.).color(Col::WHITE);
     let dots = if s.visible { 0 } else { s.typed.text().chars().count() };
     let w = if s.visible { ui.width(s.typed.text(), f) } else { dots as f32 * 9. };
