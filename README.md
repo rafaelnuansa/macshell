@@ -56,7 +56,7 @@ sh get.sh
 git clone https://github.com/rafaelnuansa/macshell.git
 cd macshell
 ./install.sh        # terminal installer
-./gui/install-gui.sh   # graphical installer (needs zenity)
+./gui/install-gui.sh   # graphical installer (GTK 4 + libadwaita; falls back to zenity)
 ```
 
 The installer also adds **macshell Installer** to your app menu, so you can install, update or
