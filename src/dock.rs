@@ -49,7 +49,11 @@ pub fn style(a: &App) -> &'static str {
 /// Distance to the screen edge; the taskbar of Windows has none.
 fn floor(a: &App) -> f32 {
     let style = style(a);
-    if style == "notch" || a.store.bool("dock", "attach", style == "full" || matches!(a.theme.style, "fluent" | "windows10")) { 0. } else { 6. }
+    if style == "notch" || a.store.bool("dock", "attach", style == "full" || matches!(a.theme.style, "fluent" | "windows10")) { 0. } else { a.store.num("dock", "below", 6.).clamp(0., 60.) as f32 }
+}
+/// Height of the strip that belongs to it: with the space below, and the one kept free above
+fn strip(a: &App) -> f32 {
+    a.store.num("dock", "iconSize", 50.) as f32 + 19. + floor(a) + a.store.num("dock", "above", 0.).clamp(0., 60.) as f32
 }
 /// A notch hangs on the edge with hollow corners at its foot.
 fn notch(b: R, k: f32, round: f32) -> Option<tiny_skia::Path> {
@@ -145,8 +149,7 @@ pub fn name_of(a: &mut App, key: &str) -> String {
 /// Whether a window of the visible workspace reaches into the dock's strip. niri doesn't say
 /// where tiled windows are, but they always fill the height.
 fn covered(a: &App, out: &str) -> bool {
-    let size = a.store.num("dock", "iconSize", 50.);
-    let h = a.out(out).h as f64 - (size + 19. + floor(a) as f64 + crate::bar::below() as f64);
+    let h = a.out(out).h as f64 - (strip(a) + crate::bar::below()) as f64;
     let Some(ws) = a.s.niri.spaces.iter().find(|w| w.output == out && w.active) else { return false };
     a.s.niri.windows.iter().filter(|w| w.workspace == Some(ws.id)).any(|w| w.pos.map_or(!w.floating, |p| p.1 + w.size.1 > h))
 }
@@ -170,7 +173,7 @@ pub fn update(a: &mut App) {
     let forced = a.s.dock.forced;
     let mode = mode(a).to_string();
     // Room kept free of windows
-    let zone = if mode == "always" { (a.store.num("dock", "iconSize", 50.) as f32 + 19. + floor(a)) as i32 } else if crate::bar::at_bottom() { 0 } else { -1 };
+    let zone = if mode == "always" { strip(a) as i32 } else if crate::bar::at_bottom() { 0 } else { -1 };
     edges(a, &mode);
     for o in outs {
         let busy = a.s.dock.docks.get(&o.name).is_some_and(|d| d.menu || d.drag.is_some());
@@ -389,7 +392,7 @@ fn view(a: &mut App, ui: &mut Ui) {
     let row = arrange(&keys, size, pointer, (peak - 1.) * amount);
     let style = style(a);
     let screen = a.out(&out).w as f32;
-    ui.resize(if style == "full" { screen } else { row.rest + 2. * SIDE }, (size * peak + 75.).max(175.));
+    ui.resize(if style == "full" { screen } else { row.rest + 2. * SIDE }, (size * peak + 75.).max(175.) + floor);
     let origin = match style {
         "full" if a.store.str("dock", "align", "center") == "left" => floor + PAD + 4.,
         "full" => ((ui.w - row.rest) / 2.).round(),

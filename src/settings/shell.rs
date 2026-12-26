@@ -458,6 +458,9 @@ pub fn dock(p: &mut Page) {
     p.choice("Under the pointer", "dock.hover", "theme", &[("theme", "Style"), ("plate", "Plate"), ("none", "Nothing")]).words("hover highlight");
     let attached = now == "full" || matches!(p.a.theme.style, "fluent" | "windows10");
     p.switch("At the very edge", "dock.attach", attached).off(now == "notch").words("attach taskbar screen gap floating");
+    let edge = now == "notch" || p.a.store.bool("dock", "attach", attached);
+    p.slide("Space below", "dock.below", 6., (0., 60., 2.), " px").off(edge).note(if edge { "Not when it is at the very edge" } else { "Between the Dock and the edge of the screen" }).words("margin bottom gap distance");
+    p.slide("Space above", "dock.above", 0., (0., 60., 2.), " px").off(mode != "always").note(if mode != "always" { "Only when the Dock always shows" } else { "Between the Dock and the windows" }).words("margin top gap distance");
     p.choice("Mark of open apps", "dock.mark", "dot", &[("dot", "Dot"), ("line", "Line"), ("none", "None")]).words("indicator running");
     p.group("");
     p.switch("Show running apps", "dock.running", true).note("Also those that are not kept in the Dock");
