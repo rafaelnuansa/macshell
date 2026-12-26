@@ -27,12 +27,14 @@ CSS = """
 .hero-sub { opacity: 0.7; }
 .credit { font-size: 9pt; opacity: 0.55; letter-spacing: 0.04em; }
 .log { font-family: monospace; font-size: 9pt; }
-.hello { font-size: 64pt; font-weight: 300; letter-spacing: -0.02em; }
 window.setup {
-    background: radial-gradient(circle at 30% 20%, #3b5bdb 0%, transparent 55%),
-                radial-gradient(circle at 80% 90%, #7048e8 0%, transparent 60%),
-                linear-gradient(160deg, #15203d, #1b1f3b);
+    background: radial-gradient(ellipse at 15% 10%, #5b9dff 0%, transparent 50%),
+                radial-gradient(ellipse at 90% 15%, #b58bff 0%, transparent 45%),
+                radial-gradient(ellipse at 75% 95%, #ff8fb1 0%, transparent 50%),
+                radial-gradient(ellipse at 10% 95%, #3ddac4 0%, transparent 45%),
+                linear-gradient(135deg, #3a63d8, #6d4fd0);
 }
+.hello { font-family: "Inter Display", "Inter", "Cantarell", sans-serif; font-size: 80pt; font-weight: 500; letter-spacing: -0.03em; color: #ffffff; }
 .dot { min-width: 8px; min-height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.28); }
 .dot.active { min-width: 22px; background: rgba(255, 255, 255, 0.95); }
 .info { color: rgba(255, 255, 255, 0.7); }
@@ -40,10 +42,6 @@ window.setup {
 
 # The pages after the greetings, in order: the dots at the bottom follow them.
 ORDER = ["welcome", "choose", "confirm", "progress", "done"]
-
-# Greetings shown one after another on the first screen, like the macOS setup assistant.
-GREETINGS = ["Hello", "Halo", "Bonjour", "Hola", "Hallo", "Ciao", "こんにちは", "你好",
-             "Привет", "مرحبا", "Olá", "Hello"]
 
 
 def logo(size):
@@ -89,8 +87,10 @@ class Installer(Adw.ApplicationWindow):
         self.stack.add_named(self.progress_page(), "progress")
         self.stack.add_named(self.done_page(), "done")
         self.stack.set_visible_child_name("hello")
-        self.hello_index = 0
-        self.hello_timer = GLib.timeout_add(1100, self.next_hello)
+        self.hello_done = False
+        self.hello_timer = 0
+        self.anims = []
+        GLib.idle_add(self.play_hello)
 
         # Like the macOS setup assistant: the whole screen, page dots at the bottom,
         # and a small info button in the corner.
@@ -123,11 +123,10 @@ class Installer(Adw.ApplicationWindow):
 
     def hello_page(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
-        self.hello_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=600)
-        for i, word in enumerate(GREETINGS):
-            self.hello_stack.add_named(label(word, ["hello"]), f"w{i}")
-        box.append(self.hello_stack)
-        # A click skips the greetings.
+        self.hello = label("Hello", ["hello"])
+        self.hello.set_opacity(0)
+        box.append(self.hello)
+        # A click skips the greeting.
         click = Gtk.GestureClick()
         click.connect("pressed", lambda *_: self.finish_hello())
         box.add_controller(click)
@@ -135,16 +134,33 @@ class Installer(Adw.ApplicationWindow):
         box.set_vexpand(True)
         return box
 
-    def next_hello(self):
-        self.hello_index += 1
-        if self.hello_index >= len(GREETINGS):
-            self.hello_timer = 0  # this timer is done; finish_hello must not remove it
-            self.finish_hello()
-            return False
-        self.hello_stack.set_visible_child_name(f"w{self.hello_index}")
-        return True
+    def tween(self, duration, start, end, apply, done=None):
+        """Animates a value from start to end, calling apply(value) on each frame."""
+        target = Adw.CallbackAnimationTarget.new(apply)
+        anim = Adw.TimedAnimation(widget=self, value_from=start, value_to=end, duration=duration, target=target)
+        anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
+        if done:
+            anim.connect("done", lambda *_: done())
+        self.anims.append(anim)  # keep it alive until it has run
+        anim.play()
+
+    def play_hello(self):
+        # Fades in while rising a little, holds, then fades out, like the macOS setup greeting.
+        self.tween(1100, 0, 1, lambda v: self.hello.set_opacity(v))
+        self.tween(1100, 18, 0, lambda v: self.hello.set_margin_bottom(int(v)))
+        self.hello_timer = GLib.timeout_add(2300, self.fade_out_hello)
+        return False
+
+    def fade_out_hello(self):
+        self.hello_timer = 0
+        if not self.hello_done:
+            self.tween(800, 1, 0, lambda v: self.hello.set_opacity(v), self.finish_hello)
+        return False
 
     def finish_hello(self):
+        if self.hello_done:
+            return
+        self.hello_done = True
         if self.hello_timer:
             GLib.source_remove(self.hello_timer)
             self.hello_timer = 0
