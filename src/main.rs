@@ -6,6 +6,7 @@ mod apptheme;
 mod bar;
 mod desktop;
 mod dock;
+mod doll;
 mod gfx;
 mod icons;
 mod ipc;

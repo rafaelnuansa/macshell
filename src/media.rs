@@ -61,7 +61,7 @@ pub fn start(a: &mut App) {
         }
         crate::playing::changed(a);
         a.redraw("bar");
-        crate::desktop::redraw(a, &["music", "anime"]);
+        crate::desktop::redraw(a, &["music", "anime", "chibi"]);
         a.redraw("controlCenter");
         a.redraw("notifications");
         a.redraw("lock");

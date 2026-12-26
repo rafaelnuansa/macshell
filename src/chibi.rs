@@ -1,138 +1,182 @@
-//! Small anime characters, drawn here: they blink, sleep at night, listen along to music and
-//! talk when clicked. Also the item "sys:anime" of the bar.
-use crate::{app::App, bar, desktop, extras, gfx::*, media, ui::*};
-use smithay_client_toolkit::reexports::calloop::RegistrationToken;
-use std::collections::HashMap;
+//! Small anime characters: they blink, sleep at night, listen along to music, wave, jump and
+//! talk, by themselves and when spoken to. Also the item "sys:anime" of the bar.
+use crate::{app::{App, Spec}, bar, desktop, doll::{self, Mood, Pose}, extras, gfx::*, media, ui::*, weather};
+use smithay_client_toolkit::{reexports::calloop::RegistrationToken, seat::keyboard::Keysym as K};
+use std::{collections::HashMap, time::Instant};
 
-/// Id, name, hair, eyes, clothes, and what is on the head: hair tails, animal ears
-pub const WHO: [(&str, &str, u32, u32, u32, &str); 6] = [
-    ("yuki", "Yuki", 0xb9cdf2, 0x4a7fe0, 0x5b6ee1, "tails"),
-    ("hana", "Hana", 0xf7a8c4, 0xd6457f, 0xffffff, "long"),
-    ("kuro", "Kuro", 0x34344a, 0xe0a526, 0x8b5cf6, "cat"),
-    ("momo", "Momo", 0xf29a4a, 0x3f9b63, 0xc8413b, "fox"),
-    ("sora", "Sora", 0x3f7fc4, 0x1fa6a0, 0x2f3b52, "short"),
-    ("mint", "Mint", 0x7fdcc4, 0x7a52c7, 0x39404f, "bun"),
-];
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Mood {
-    Open,
-    Blink,
-    Happy,
-    Asleep,
+#[derive(Clone, Copy, PartialEq)]
+enum Act {
+    Wave,
+    Hop,
+    Pout,
 }
+/// Which widget it is about; 0: the one in the bar
+type Id = u64;
 #[derive(Default)]
 pub struct State {
     timer: Option<RegistrationToken>,
     blink: bool,
     round: usize,
-    /// Which widget speaks (0: the one in the bar), what, and until when it is happy
-    says: Option<(u64, &'static str)>,
+    says: Option<(Id, String)>,
     quiet: Option<RegistrationToken>,
-    drawn: HashMap<(usize, Mood, bool, u32), Img>,
+    act: Option<(Id, Act, Instant)>,
+    /// Clicks in a row, and when the last one was
+    pats: Option<(Id, u32, Instant)>,
+    held: Option<Id>,
+    /// What is being typed to one
+    chat: Option<(Id, Input)>,
+    /// The minute it last thought of saying something
+    minute: String,
+    drawn: HashMap<(&'static str, Mood, Pose, bool, bool, u32), Img>,
 }
-fn svg_of(i: usize, mood: Mood, music: bool) -> String {
-    let (_, _, hair, eyes, cloth, head) = WHO[i];
-    let h = |c: Col| format!("#{:06x}", c.to_hex());
-    let (hair, eye) = (Col::hex(hair), Col::hex(eyes));
-    let (dark, light, line) = (h(hair.mix(Col::BLACK, 0.2)), h(hair.mix(Col::WHITE, 0.4)), h(hair.mix(Col::BLACK, 0.62)));
-    let (hair, cloth_dark, cloth) = (h(hair), h(Col::hex(cloth).mix(Col::BLACK, 0.22)), h(Col::hex(cloth)));
-    let back = match head {
-        "tails" => format!("<path d='M44 66C8 60-4 112 12 176C16 190 24 196 28 188C36 164 36 128 54 100Z M156 66C192 60 204 112 188 176C184 190 176 196 172 188C164 164 164 128 146 100Z'/><circle cx='40' cy='72' r='9' fill='{cloth}'/><circle cx='160' cy='72' r='9' fill='{cloth}'/>"),
-        "long" | "fox" => "<path d='M34 96C26 140 22 176 34 206C60 214 140 214 166 206C178 176 174 140 166 96Z'/>".into(),
-        "bun" => "<circle cx='52' cy='36' r='22'/><circle cx='148' cy='36' r='22'/><path d='M38 96C34 124 36 146 46 158L154 158C164 146 166 124 162 96Z'/>".into(),
-        _ => "<path d='M38 96C32 126 36 150 50 160L150 160C164 150 168 126 162 96Z'/>".into(),
-    };
-    let ears = match head {
-        "cat" | "fox" => {
-            let y = if head == "fox" { 0 } else { 10 };
-            format!("<path d='M42 74L38 {y}L86 36Z M158 74L162 {y}L114 36Z' fill='{hair}' stroke='{line}' stroke-width='3' stroke-linejoin='round'/><path d='M50 58L47 {}L72 40Z M150 58L153 {}L128 40Z' fill='#ffc3cf'/>", y + 19, y + 19)
-        }
-        _ => String::new(),
-    };
-    let eye = |x: i32| match mood {
-        Mood::Open => format!("<ellipse cx='{x}' cy='124' rx='13' ry='17' fill='#fff'/><ellipse cx='{x}' cy='125' rx='11.5' ry='15.5' fill='{}'/><ellipse cx='{x}' cy='131' rx='9' ry='9' fill='{}'/><ellipse cx='{x}' cy='123' rx='5' ry='7.5' fill='#1d1826'/><circle cx='{}' cy='117' r='4.6' fill='#fff'/><circle cx='{}' cy='132' r='2.4' fill='#fff'/><path d='M{} 117Q{x} 98 {} 117' fill='none' stroke='#2a2030' stroke-width='4.5' stroke-linecap='round'/>", h(eye.mix(Col::BLACK, 0.3)), h(eye.mix(Col::WHITE, 0.25)), x - 4, x + 4, x - 14, x + 14),
-        Mood::Happy => format!("<path d='M{} 130Q{x} 108 {} 130' fill='none' stroke='#2a2030' stroke-width='4.5' stroke-linecap='round'/>", x - 12, x + 12),
-        _ => format!("<path d='M{} 122Q{x} 136 {} 122' fill='none' stroke='#2a2030' stroke-width='4.5' stroke-linecap='round'/>", x - 12, x + 12),
-    };
-    let mouth = match mood {
-        Mood::Happy => "<path d='M90 146Q100 166 110 146Z' fill='#d8455c' stroke='#7c2436' stroke-width='2.5' stroke-linejoin='round'/>",
-        Mood::Asleep => "<ellipse cx='100' cy='151' rx='4' ry='3' fill='#b3485a'/>",
-        _ => "<path d='M92 148Q96 153 100 148Q104 153 108 148' fill='none' stroke='#8a3a48' stroke-width='3' stroke-linecap='round'/>",
-    };
-    let phones = if music { "<path d='M36 104C30 6 170 6 164 104' fill='none' stroke='#2b2b34' stroke-width='9'/><rect x='24' y='92' width='22' height='42' rx='10' fill='#ff5c8a' stroke='#2b2b34' stroke-width='3'/><rect x='154' y='92' width='22' height='42' rx='10' fill='#ff5c8a' stroke='#2b2b34' stroke-width='3'/>" } else { "" };
-    let sleep = if mood == Mood::Asleep { "<path d='M160 40h16l-16 18h16M182 14h12l-12 14h12' fill='none' stroke='#8fa8ff' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round'/>" } else { "" };
-    format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 224'>\
-<g fill='{dark}' stroke='{line}' stroke-width='3'>{back}</g>{ears}\
-<path d='M54 224C54 186 74 172 100 172C126 172 146 186 146 224Z' fill='{cloth}' stroke='{line}' stroke-width='3'/><path d='M80 176L100 200L120 176L112 170H88Z' fill='{cloth_dark}'/><path d='M88 164V174Q100 186 112 174V164Z' fill='#f6cdb8'/>\
-<path d='M46 98C44 146 72 170 100 172C128 170 156 146 154 98C150 50 50 50 46 98Z' fill='#ffe6d8' stroke='{line}' stroke-width='3'/>\
-<ellipse cx='62' cy='144' rx='10' ry='5.5' fill='#ff8fa3' opacity='.55'/><ellipse cx='138' cy='144' rx='10' ry='5.5' fill='#ff8fa3' opacity='.55'/>{}{}{mouth}\
-<path d='M38 124C24 36 68 20 100 20C132 20 176 36 162 124C158 112 154 98 149 88C146 98 138 104 128 107C131 97 129 86 125 78C116 93 98 104 78 107C86 97 89 88 89 80C78 94 62 100 52 102C46 108 42 114 38 124Z' fill='{hair}' stroke='{line}' stroke-width='3' stroke-linejoin='round'/>\
-<path d='M62 50Q82 34 108 36' fill='none' stroke='{light}' stroke-width='7' stroke-linecap='round' opacity='.8'/>{phones}{sleep}</svg>", eye(74), eye(126))
-}
-fn index(id: &str) -> usize {
-    WHO.iter().position(|w| w.0 == id).unwrap_or(0)
-}
-/// `key`: the widget it stands in, 0 for the bar
-fn mood(a: &App, key: u64) -> Mood {
-    let c = &a.s.chibi;
+pub const KINDS: [&str; 2] = ["anime", "chibi"];
+const WAVE: u128 = 1400;
+const HOP: u128 = 760;
+
+fn asleep(a: &App) -> bool {
     let hour: u32 = bar::time("%H", None).parse().unwrap_or(12);
-    match () {
-        _ if c.says.is_some_and(|s| s.0 == key) => Mood::Happy,
-        _ if media::active(a).is_some_and(|p| p.playing) => if c.blink { Mood::Happy } else { Mood::Open },
-        _ if a.store.bool("anime", "sleep", true) && !(6..23).contains(&hour) => Mood::Asleep,
-        _ if c.blink => Mood::Blink,
-        _ => Mood::Open,
+    a.store.bool("anime", "sleep", true) && !(6..23).contains(&hour) && !media::active(a).is_some_and(|p| p.playing)
+}
+fn look(a: &App, key: Id) -> (Mood, Pose) {
+    let c = &a.s.chibi;
+    let act = c.act.filter(|x| x.0 == key).map(|x| (x.1, x.2.elapsed().as_millis()));
+    match act {
+        _ if c.held == Some(key) => (Mood::Wow, Pose::Held),
+        Some((Act::Hop, t)) if t < HOP => (Mood::Happy, Pose::Jump),
+        Some((Act::Wave, t)) if t < WAVE => (Mood::Happy, Pose::Wave(t / 230 % 2 == 0)),
+        Some((Act::Pout, _)) => (Mood::Pout, Pose::Stand),
+        _ if c.says.as_ref().is_some_and(|s| s.0 == key) => (Mood::Talk, Pose::Stand),
+        _ if asleep(a) => (Mood::Asleep, Pose::Sit),
+        _ if c.blink => (if media::active(a).is_some_and(|p| p.playing) { Mood::Happy } else { Mood::Blink }, Pose::Stand),
+        _ => (Mood::Open, Pose::Stand),
     }
 }
-/// Fits it into `b`, standing on its lower edge
-pub fn draw(a: &mut App, ui: &mut Ui, b: R, id: &str, key: u64) {
-    let (i, m) = (index(id), mood(a, key));
+/// Fits it into `b`, standing on its lower edge. `whole`: from head to foot, or else the bust
+pub fn draw(a: &mut App, ui: &mut Ui, b: R, id: &str, key: Id, whole: bool) {
+    let (who, (mood, pose)) = (doll::find(id), look(a, key));
     let music = media::active(a).is_some_and(|p| p.playing);
-    let w = b.w.min(b.h * 200. / 224.);
+    let tall = if whole { 1.42 } else { 1.12 };
+    let w = b.w.min(b.h / tall);
     let px = (w * ui.c.s).round() as u32;
+    let mut y = b.bottom() - w * tall;
+    if let (Some((_, act, from)), false) = (a.s.chibi.act.filter(|x| x.0 == key), ui.th.calm) {
+        let t = from.elapsed().as_millis();
+        if act == Act::Hop && t < HOP {
+            // Twice up and down
+            y -= (t as f32 / HOP as f32 * std::f32::consts::TAU).sin().abs() * w * 0.09;
+        }
+        // One frame more, to be back at rest
+        if t < match act { Act::Hop => HOP, Act::Wave => WAVE, Act::Pout => 0 } {
+            ui.again();
+        }
+    }
     let l = &mut a.s.chibi.drawn;
     // A few sizes and moods are all there is; other screens or sizes start again.
     if l.len() > 40 {
         l.clear();
     }
-    let img = l.entry((i, m, music, px)).or_insert_with(|| {
-        let s = svg_of(i, m, music);
-        Img::new(svg(s.as_bytes(), px, (px as f32 * 1.12).round() as u32).unwrap_or_else(|| tiny_skia::Pixmap::new(1, 1).unwrap()))
+    let img = l.entry((who.id, mood, pose, music, whole, px)).or_insert_with(|| {
+        let s = if whole { doll::chibi(who, mood, pose, music) } else { doll::bust(who, mood, music) };
+        Img::new(svg(s.as_bytes(), px, (px as f32 * tall).round() as u32).unwrap_or_else(|| tiny_skia::Pixmap::new(1, 1).unwrap()))
     }).clone();
-    ui.c.image(&img, r(b.cx() - w / 2., b.bottom() - w * 1.12, w, w * 1.12), 0., 1.);
+    ui.c.image(&img, r(b.cx() - w / 2., y, w, w * tall), 0., 1.);
 }
-pub fn says(a: &App, key: u64) -> Option<&'static str> {
-    a.s.chibi.says.filter(|s| s.0 == key).map(|s| s.1)
+/// What it says, in a bubble that ends at `y`
+pub fn bubble(a: &App, ui: &mut Ui, b: R, y: f32, key: Id) {
+    let Some(t) = says(a, key).map(String::from) else { return };
+    let f = font(12.).medium();
+    let most = ui.w - 8. - 20.;
+    let (tw, th) = ui.measure(&t, f, most, 3);
+    let tw = tw.min(most) + 1.;
+    let s = r(b.cx() - tw / 2. - 10., (y - th - 10.).max(2.), tw + 20., th + 10.);
+    ui.c.shadow(s, 13., 8., 2., 0.25);
+    ui.c.rect(s, 13., Col::WHITE);
+    ui.c.rect(r(s.cx() - 3., s.bottom() + 2., 6., 6.), 3., Col::WHITE);
+    ui.para(s.x + 10., s.y + 5., tw, &t, f.color(Col::hex(0x2a2030)), 3, Al::Center);
+}
+fn says(a: &App, key: Id) -> Option<&str> {
+    a.s.chibi.says.as_ref().filter(|s| s.0 == key).map(|s| s.1.as_str())
 }
 fn redraw(a: &mut App) {
     if extras::is_on(a, "anime") {
         a.redraw("bar");
     }
-    desktop::redraw(a, &["anime"]);
+    desktop::redraw(a, &KINDS);
 }
-/// A click: it is happy and says something
-pub fn pat(a: &mut App, key: u64) {
-    let hour: u32 = bar::time("%H", None).parse().unwrap_or(12);
-    let c = &mut a.s.chibi;
-    c.round += 1;
-    let s = [
-        match hour { 5..=10 => "Good morning!", 11..=17 => "Good afternoon!", 18..=22 => "Good evening!", _ => "Still awake? Rest soon!" },
-        "You're doing great!", "Ganbatte!", "Drink some water~", "Hehe, that tickles!", "Time for a short break?", "One thing at a time.", "Nya~",
-    ];
-    c.says = Some((key, s[(c.round - 1) % s.len()]));
-    let mut t = c.quiet.take();
+fn say(a: &mut App, key: Id, text: String, act: Option<Act>) {
+    let mut t = a.s.chibi.quiet.take();
     a.cancel(&mut t);
-    a.s.chibi.quiet = Some(a.after(3000, |a| {
-        (a.s.chibi.quiet, a.s.chibi.says) = (None, None);
+    // Longer ones need more time to read.
+    let wait = 2400 + 60 * text.chars().count() as u64;
+    let c = &mut a.s.chibi;
+    c.says = Some((key, text));
+    c.act = act.map(|x| (key, x, Instant::now()));
+    a.s.chibi.quiet = Some(a.after(wait, |a| {
+        let c = &mut a.s.chibi;
+        (c.quiet, c.says, c.act) = (None, None, None);
         redraw(a);
     }));
     redraw(a);
+}
+fn hello() -> &'static str {
+    match bar::time("%H", None).parse().unwrap_or(12) { 5..=10 => "Good morning!", 11..=17 => "Good afternoon!", 18..=22 => "Good evening!", _ => "Still awake? Rest soon!" }
+}
+/// A click: it jumps and says something. Too many of them it does not like.
+pub fn pat(a: &mut App, key: Id) {
+    let c = &mut a.s.chibi;
+    c.round += 1;
+    let n = c.pats.filter(|p| p.0 == key && p.2.elapsed().as_millis() < 1200).map_or(1, |p| p.1 + 1);
+    c.pats = Some((key, n, Instant::now()));
+    if n > 4 {
+        return say(a, key, "Hey! That's enough!".into(), Some(Act::Pout));
+    }
+    let round = c.round;
+    let l = [hello(), if key == 0 { "You're doing great!" } else { "Right-click me and we can talk!" }, "Ganbatte!", "Drink some water~", "Hehe, that tickles!", "Time for a short break?", "One thing at a time.", "Nya~"];
+    say(a, key, l[(round - 1) % l.len()].into(), Some(Act::Hop));
+}
+/// The pointer came over it
+pub fn greet(a: &mut App, key: Id) {
+    let c = &a.s.chibi;
+    if c.says.is_none() && c.held.is_none() && !a.theme.calm && !asleep(a) {
+        a.s.chibi.act = Some((key, Act::Wave, Instant::now()));
+        redraw(a);
+    }
+}
+/// It is carried to another place, or put down.
+pub fn hold(a: &mut App, key: Id, on: bool) {
+    a.s.chibi.held = on.then_some(key);
+    say(a, key, if on { "Whoa, where are we going?" } else { "I like it here!" }.into(), (!on).then_some(Act::Hop));
+}
+/// With each new minute: now and then one of those in sight says something.
+pub fn minute(a: &mut App) {
+    let now = bar::time("%H:%M", None);
+    let every = match a.store.str("anime", "chatter", "some") { "off" => return, "often" => 5, _ => 15 };
+    let n: usize = now[3..].parse().unwrap_or(1);
+    if a.s.chibi.minute == now || n % every != 0 || a.s.chibi.says.is_some() || asleep(a) {
+        return;
+    }
+    let l = desktop::in_sight(a, &KINDS);
+    if l.is_empty() {
+        return;
+    }
+    a.s.chibi.round += 1;
+    a.s.chibi.minute = now;
+    let round = a.s.chibi.round;
+    let b = &a.s.battery;
+    let text = match round % 4 {
+        _ if b.present && !b.plugged && b.level <= 20 => format!("Only {}% left. Where is the charger?", b.level),
+        0 => answer(a, "music").filter(|_| media::active(a).is_some_and(|p| p.playing)).unwrap_or_else(|| "It's so quiet. Some music?".into()),
+        1 => "Don't forget to stretch!".into(),
+        2 => format!("It's {} already!", bar::time("%H:%M", None)),
+        _ => "How is it going?".into(),
+    };
+    say(a, l[round % l.len()], text, Some(Act::Wave));
 }
 /// Blinks while one can be seen
 pub fn update(a: &mut App) {
     let mut t = a.s.chibi.timer.take();
     a.cancel(&mut t);
-    let shown = extras::is_on(a, "anime") || desktop::seen(a, "anime");
+    let shown = extras::is_on(a, "anime") || !desktop::in_sight(a, &KINDS).is_empty();
     if !shown || a.theme.calm || a.wl.lock.is_some() {
         if a.s.chibi.blink {
             a.s.chibi.blink = false;
@@ -152,31 +196,137 @@ pub fn update(a: &mut App) {
 }
 pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     let z = bar::height() - 3.;
-    let words = says(a, 0).filter(|_| bar::side().is_none());
+    let words = says(a, 0).filter(|_| bar::side().is_none()).map(String::from);
     let f = font(12.).medium();
-    let tw = words.map_or(0., |t| ui.width(t, f) + 8.);
+    let tw = words.as_ref().map_or(0., |t| ui.width(t, f) + 8.);
     let w = z * 0.9 + tw + 10.;
     let x = right - w;
     bar::button(ui, x, w, false, |a, n| if n == 3 { crate::ipc::shell(a, &["settings", "open", "desktop"]); } else { pat(a, 0) });
     let who = a.store.str("anime", "who", "yuki").to_string();
-    draw(a, ui, r(x + 5., 2., z * 0.9, z), &who, 0);
+    draw(a, ui, r(x + 5., 2., z * 0.9, z), &who, 0, false);
     if let Some(t) = words {
-        ui.text(r(x + 9. + z * 0.9, 0., tw, bar::height()), t, f, Al::Left);
+        ui.text(r(x + 9. + z * 0.9, 0., tw, bar::height()), &t, f, Al::Left);
     }
     x
+}
+
+// ---- talking with one
+/// What a sentence is about, by the words in it: English, and the same in Indonesian
+fn topic(q: &str) -> &'static str {
+    const WORDS: [(&str, &[&str]); 13] = [
+        ("time", &["time", "clock", "jam", "pukul"]), ("date", &["date", "day", "tanggal", "hari"]), ("battery", &["battery", "power", "charge", "baterai", "batre", "batere"]),
+        ("weather", &["weather", "rain", "sunny", "temperature", "cuaca", "hujan", "suhu", "panas"]), ("music", &["music", "song", "playing", "lagu", "musik"]),
+        ("name", &["name", "who", "nama", "siapa"]), ("joke", &["joke", "funny", "lucu", "lelucon"]), ("love", &["love", "cute", "pretty", "suka", "sayang", "cinta", "imut"]),
+        ("thanks", &["thanks", "thank", "thx", "makasih", "terima", "arigato"]), ("tired", &["tired", "sad", "stress", "stressed", "sleepy", "capek", "lelah", "sedih", "ngantuk"]),
+        ("how", &["how", "kabar"]), ("bye", &["bye", "goodbye", "night", "dadah"]), ("hello", &["hello", "hi", "hey", "halo", "hai", "hei", "pagi", "siang", "sore", "malam"]),
+    ];
+    let q = q.to_lowercase();
+    let l: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).collect();
+    WORDS.iter().find(|w| w.1.iter().any(|x| l.contains(x))).map_or("", |w| w.0)
+}
+/// "open firefox": the part after the verb
+fn wanted(q: &str) -> Option<String> {
+    let q = q.trim().to_lowercase();
+    let rest = ["open ", "start ", "launch ", "run ", "buka ", "jalankan "].iter().find_map(|v| q.strip_prefix(v))?;
+    Some(rest.trim().to_string()).filter(|r| !r.is_empty())
+}
+fn answer(a: &mut App, q: &str) -> Option<String> {
+    if let Some(name) = wanted(q) {
+        let l = &a.s.apps.list;
+        let shown = || l.iter().filter(|e| !e.hidden);
+        let e = shown().find(|e| e.name.to_lowercase() == name).or_else(|| shown().find(|e| e.name.to_lowercase().contains(&name))).cloned();
+        return Some(match e {
+            Some(e) => {
+                a.launch(&e, None);
+                format!("Here comes {}!", e.name)
+            }
+            None => format!("I can't find an app called {name}."),
+        });
+    }
+    let b = &a.s.battery;
+    Some(match topic(q) {
+        "time" => format!("It's {}.", bar::time("%H:%M", None)),
+        "date" => format!("It's {}.", bar::time("%A, %-d %B", None)),
+        "battery" if !b.present => "This computer has no battery.".into(),
+        "battery" => format!("{}%{}", b.level, if b.plugged { ", and it's plugged in." } else if b.level <= 20 { ". It needs the charger!" } else { ". That will do for now." }),
+        "weather" => match &a.s.weather.now {
+            Some(w) => format!("{} in {}.", weather::degrees(a, w.temp), w.city),
+            None => {
+                weather::shown(a);
+                "Let me look outside. Ask me again in a moment!".into()
+            }
+        },
+        "music" => match media::active(a) {
+            Some(p) if p.playing && p.artist.is_empty() => format!("♪ {}", p.title),
+            Some(p) if p.playing => format!("♪ {} by {}", p.title, p.artist),
+            _ => "Nothing is playing.".into(),
+        },
+        "joke" => "Why do programmers like the dark? Light attracts bugs!".into(),
+        "love" => "Ehehe… you make me blush!".into(),
+        "thanks" => "You're welcome!".into(),
+        "tired" => "Take a break. You did a lot today, and I'm proud of you.".into(),
+        "how" => "I'm great! And you?".into(),
+        "bye" => "Good night! See you soon.".into(),
+        "hello" => hello().into(),
+        _ => return None,
+    })
+}
+/// Opens a line to type in, next to it
+pub fn talk(a: &mut App, key: Id) {
+    let Some((out, b)) = desktop::place_of(a, key) else { return };
+    let o = a.out(&out);
+    let (w, h) = (270., 56.);
+    let x = (b.cx() - w / 2.).clamp(4., (o.w as f32 - w - 4.).max(4.));
+    // Below it, or above where there is no room
+    let y = if b.bottom() + h < o.h as f32 { b.bottom() } else { b.y - h - 24. };
+    let margin = (y.max(0.) as i32, 0, 0, x as i32);
+    a.open_popup(Spec { size: (w as u32, h as u32), margin, fade: 100, ..Spec::layer("chat", &out, view).keys(typed) }, 0., Some(|a| a.s.chibi.chat = None));
+    a.s.chibi.chat = Some((key, Input::default()));
+    say(a, key, "I'm listening!".into(), Some(Act::Wave));
+}
+fn typed(a: &mut App, _: u32, k: &crate::ui::Key) {
+    match k.sym {
+        K::Escape => a.close_popup(),
+        K::Return | K::KP_Enter if !k.repeat => {
+            let Some((key, i)) = &mut a.s.chibi.chat else { return };
+            let (key, q) = (*key, i.text.trim().to_string());
+            i.clear();
+            if q.is_empty() {
+                return a.close_popup();
+            }
+            a.s.chibi.round += 1;
+            let text = if topic(&q) == "name" {
+                format!("I'm {}! Nice to meet you.", desktop::who(a, key))
+            } else {
+                let odd = a.s.chibi.round % 2 == 0;
+                answer(a, &q).unwrap_or_else(|| if odd { "Hmm, I don't know that yet." } else { "Ask me about the time, the weather, music or the battery, or say “open Files”." }.into())
+            };
+            let act = matches!(topic(&q), "love" | "thanks" | "joke").then_some(Act::Hop);
+            say(a, key, text, act);
+        }
+        _ => if let Some((_, i)) = &mut a.s.chibi.chat {
+            i.key(k);
+        },
+    }
+}
+fn view(a: &mut App, ui: &mut Ui) {
+    let Some((_, i)) = &a.s.chibi.chat else { return };
+    let b = ui.all().inset(8.);
+    let th = ui.th;
+    ui.c.shadow(b, 14., 8., 2., 0.3);
+    ui.c.rect(b, 14., th.raised.a(1.));
+    ui.input(b.inset(4.), i, "Say something…", true, |_| {});
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn all_can_be_drawn() {
-        for i in 0..WHO.len() {
-            for m in [Mood::Open, Mood::Blink, Mood::Happy, Mood::Asleep] {
-                let p = svg(svg_of(i, m, i % 2 == 0).as_bytes(), 100, 112).unwrap();
-                // The face is there, and the corner is clear.
-                assert!(p.pixel(50, 68).unwrap().alpha() == 255 && p.pixel(0, 111).unwrap().alpha() == 0, "{} {m:?}", WHO[i].0);
-            }
+    fn understands() {
+        for (q, t) in [("What time is it?", "time"), ("jam berapa sekarang", "time"), ("Is it going to rain", "weather"), ("Halo!", "hello"), ("which", ""), ("", "")] {
+            assert_eq!(topic(q), t, "{q}");
         }
+        assert_eq!(wanted(" Open Firefox "), Some("firefox".into()));
+        assert!(wanted("open").is_none() && wanted("opener").is_none());
     }
 }

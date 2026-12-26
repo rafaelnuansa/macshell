@@ -254,6 +254,11 @@ impl Ui<'_> {
         let f = self.inked(f);
         self.c.para(&mut self.g.text, x, y, w, s, f, lines, al)
     }
+    /// Width and height of a text in lines
+    pub fn measure(&mut self, s: &str, f: Font, w: f32, lines: u32) -> (f32, f32) {
+        let f = self.sized(f);
+        self.g.text.measure(s, f, Some(w), lines)
+    }
     pub fn width(&mut self, s: &str, f: Font) -> f32 {
         let f = self.sized(f);
         self.g.text.width(s, f)

@@ -1,6 +1,6 @@
 //! Pages about parts of the shell: menu bar, dock, control center, notifications and so on
 use super::Page;
-use crate::{ai, app::App, bar, chibi, desktop as desk, extras, dock, gfx::*, ipc::shell, plugins, stats, ui::Ui};
+use crate::{ai, app::App, bar, chibi, desktop as desk, extras, dock, doll, gfx::*, ipc::shell, plugins, stats, ui::Ui};
 use serde_json::json;
 use std::rc::Rc;
 
@@ -661,7 +661,7 @@ fn options(p: &mut Page, id: &str) {
             p.switch("Bold", "user.bold", false).under();
         }
         "sys:anime" => {
-            let who: Vec<_> = chibi::WHO.iter().map(|w| (w.0, w.1)).collect();
+            let who: Vec<_> = doll::BUSTS.iter().chain(&doll::CHIBIS).map(|w| (w.id, w.name)).collect();
             p.choice("Who", "anime.who", "yuki", &who).under();
             p.switch("Sleeps at night", "anime.sleep", true).under().note("From 23:00 to 6:00, unless music plays");
         }
@@ -762,7 +762,8 @@ pub fn desktop(p: &mut Page) {
     p.tiles("Add a widget", names, None, (84., 52.), move |a, ui, b, i| {
         ui.c.rect(b, 10., ui.th.ink.a(0.07));
         match kind(i).0 {
-            "anime" => chibi::draw(a, ui, r(b.x, b.y + 3., b.w, b.h - 3.), "yuki", u64::MAX),
+            "anime" => chibi::draw(a, ui, r(b.x, b.y + 3., b.w, b.h - 3.), "yuki", u64::MAX, false),
+            "chibi" => chibi::draw(a, ui, r(b.x, b.y + 1., b.w, b.h - 2.), "aiko", u64::MAX, true),
             "cat" => crate::cat::draw(a, ui, b.cx() - 28., b.y + 6., 1.27),
             _ => ui.glyph(b, kind(i).2, 26., ui.th.primary),
         }
@@ -782,6 +783,14 @@ pub fn desktop(p: &mut Page) {
         p.buttons(name, vec![
             (["Small", "Medium", "Large"][size], false, Rc::new(move |a: &mut App, _| desk::change(a, id, |w| w.size = (size + 1) % 3)) as super::Do<()>),
             ("Remove", false, Rc::new(move |a, _| desk::remove(a, id))),
-        ]).icon(k.2).note(if w.kind == "anime" { "A right click on it changes who it is" } else { k.1 });
+        ]).icon(k.2).note(k.1);
+        if chibi::KINDS.contains(&w.kind.as_str()) {
+            let l = desk::cast(&w.kind);
+            p.choice_by("Who", l.iter().map(|c| c.name.to_string()).collect(), l.iter().position(|c| c.id == w.arg), move |a, i| desk::change(a, id, |w| w.arg = l[i].id.into())).under().words("anime chibi character");
+            p.choice_by("Show", desk::WHEN.iter().map(|x| x.1.to_string()).collect(), desk::WHEN.iter().position(|x| x.0 == w.when), move |a, i| desk::change(a, id, |w| w.when = desk::WHEN[i].0.into())).under().words("always hide app window visible");
+        }
     }
+    p.group("Characters");
+    p.choice("Talk by themselves", "anime.chatter", "some", &[("off", "Never"), ("some", "Now and then"), ("often", "Often")]).words("anime chibi speak").note("Click one to pat it, or right-click it and choose Talk");
+    p.switch("Sleep at night", "anime.sleep", true).words("anime chibi").note("From 23:00 to 6:00, unless music plays");
 }

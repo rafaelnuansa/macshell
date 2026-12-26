@@ -1,17 +1,19 @@
 //! The desktop: widgets that lie on the wallpaper, and the menu of a right click there.
 //! "desktop.widgets" holds [{ id, kind, arg, x, y, size, out }]; places are from the corner of
 //! the screen. Each widget is a window of its own, so the wallpaper is never drawn again.
-use crate::{app::{App, Spec}, bar, battery, cat, center, chibi, gfx::*, ipc::shell, media, menu::{self, At, Item, item, line}, playing, settings, spotlight, stats, sys, ui::*, weather};
+use crate::{app::{App, Spec}, bar, battery, cat, center, chibi, doll, gfx::*, ipc::shell, media, menu::{self, At, Item, item, line}, playing, settings, spotlight, stats, sys, ui::*, weather};
 use serde_json::{Value, json};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 use std::{collections::HashMap, io::{Read, Seek, Write}, os::unix::fs::OpenOptionsExt, sync::{Arc, mpsc::{Receiver, sync_channel}}};
 
 /// Id, name, glyph
-pub const KINDS: [(&str, &str, &str); 14] = [
+pub const KINDS: [(&str, &str, &str); 15] = [
     ("clock", "Clock", "schedule"), ("analog", "Round Clock", "timer"), ("hello", "Greeting", "badge"), ("calendar", "Calendar", "calendar_month"), ("weather", "Weather", "partly_cloudy_day"),
     ("monitor", "System Monitor", "monitoring"), ("battery", "Battery", "battery_full"), ("music", "Now Playing", "music_note"), ("photo", "Picture or GIF", "image"), ("note", "Latest Note", "sticky_note_2"),
-    ("folder", "Folder", "folder"), ("app", "App", "apps"), ("anime", "Anime Friend", "star"), ("cat", "Bongo Cat", "pets"),
+    ("folder", "Folder", "folder"), ("app", "App", "apps"), ("chibi", "Chibi", "mood"), ("anime", "Anime Friend", "star"), ("cat", "Bongo Cat", "pets"),
 ];
+/// When a character shows
+pub const WHEN: [(&str, &str); 3] = [("", "On the desktop"), ("top", "Always, above windows"), ("free", "Hide when an app is open")];
 const SIZES: [&str; 3] = ["Small", "Medium", "Large"];
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Widget {
@@ -23,6 +25,8 @@ pub struct Widget {
     y: f32,
     pub size: usize,
     out: String,
+    /// One of `WHEN`
+    pub when: String,
 }
 #[derive(Default)]
 pub struct State {
@@ -62,13 +66,13 @@ fn read(v: &Value) -> Option<Widget> {
     let kind = v["kind"].as_str().filter(|k| KINDS.iter().any(|x| x.0 == *k))?;
     let n = |k: &str| v[k].as_f64().filter(|n| n.is_finite()).unwrap_or(0.);
     let t = |k: &str| v[k].as_str().unwrap_or("").to_string();
-    Some(Widget { id: v["id"].as_u64()?, kind: kind.into(), arg: t("arg"), x: n("x") as f32, y: n("y") as f32, size: (n("size") as usize).min(2), out: t("out") })
+    Some(Widget { id: v["id"].as_u64()?, kind: kind.into(), arg: t("arg"), x: n("x") as f32, y: n("y") as f32, size: (n("size") as usize).min(2), out: t("out"), when: t("when") })
 }
 pub fn all(a: &App) -> Vec<Widget> {
     a.store.get("desktop", "widgets").as_array().into_iter().flatten().filter_map(read).collect()
 }
 fn save(a: &mut App, l: &[Widget]) {
-    let v: Vec<Value> = l.iter().map(|w| json!({ "id": w.id, "kind": w.kind, "arg": w.arg, "x": w.x.round(), "y": w.y.round(), "size": w.size, "out": w.out })).collect();
+    let v: Vec<Value> = l.iter().map(|w| json!({ "id": w.id, "kind": w.kind, "arg": w.arg, "x": w.x.round(), "y": w.y.round(), "size": w.size, "out": w.out, "when": w.when })).collect();
     a.set("desktop", "widgets", v.into());
 }
 pub fn change(a: &mut App, id: u64, f: impl FnOnce(&mut Widget)) {
@@ -95,6 +99,7 @@ fn dims(w: &Widget) -> (f32, f32) {
         "photo" => s([(158., 158.), (330., 186.), (500., 282.)]),
         "folder" => s([(96., 104.), (240., 200.), (330., 290.)]),
         "app" => s([(84., 92.), (104., 112.), (132., 140.)]),
+        "chibi" => s([(150., 204.), (190., 284.), (270., 396.)]),
         "anime" => s([(130., 180.), (190., 247.), (280., 348.)]),
         "cat" => s([(132., 96.), (220., 156.), (352., 246.)]),
         "note" => s([(200., 158.), (260., 220.), (330., 330.)]),
@@ -105,7 +110,7 @@ pub fn name(a: &mut App, w: &Widget) -> String {
     match w.kind.as_str() {
         "app" => a.s.apps.lookup(&w.arg).map_or(w.arg.clone(), |e| e.name.clone()),
         "folder" | "photo" if !w.arg.is_empty() => spotlight::split(&w.arg).1.into(),
-        "anime" => chibi::WHO.iter().find(|c| c.0 == w.arg).map_or("Anime Friend", |c| c.1).into(),
+        "anime" | "chibi" => doll::find(&w.arg).name.into(),
         k => KINDS.iter().find(|x| x.0 == k).map_or("", |x| x.1).into(),
     }
 }
@@ -157,9 +162,17 @@ pub fn wish(a: &mut App, kind: &'static str, out: &str, at: Option<(f32, f32)>) 
     let o = out.to_string();
     match kind {
         "folder" | "photo" => settings::ask(a, kind == "folder", move |a, p| add_at(a, kind, &p, &o, at)),
-        "anime" => add_at(a, kind, chibi::WHO[all(a).iter().filter(|w| w.kind == "anime").count() % chibi::WHO.len()].0, out, at),
+        "anime" | "chibi" => {
+            let l = cast(kind);
+            add_at(a, kind, l[all(a).iter().filter(|w| w.kind == kind).count() % l.len()].id, out, at)
+        }
         k => add_at(a, k, "", out, at),
     }
+}
+
+/// Who a character can be
+pub fn cast(kind: &str) -> &'static [doll::Who] {
+    if kind == "chibi" { &doll::CHIBIS } else { &doll::BUSTS }
 }
 
 // ---- what shows
@@ -169,15 +182,27 @@ fn find(a: &App, id: u64) -> Option<&Widget> {
 fn has(a: &App, kind: &str) -> bool {
     a.s.desktop.list.iter().any(|w| w.kind == kind)
 }
-/// No tiled window lies over the desktop of that screen.
-fn free(a: &App, out: &str) -> bool {
+/// No window hides it: a tiled one covers the desktop.
+fn free(a: &App, w: &Widget) -> bool {
     let n = &a.s.niri;
-    let Some(s) = n.spaces.iter().find(|s| s.active && s.output == out) else { return true };
-    !n.windows.iter().any(|w| w.workspace == Some(s.id) && !w.floating)
+    let Some(s) = n.spaces.iter().find(|s| s.active && s.output == w.out) else { return true };
+    w.when == "top" || !n.windows.iter().any(|x| x.workspace == Some(s.id) && (!x.floating || w.when == "free"))
 }
 /// One of that kind is there and not behind windows: worth moving
 pub fn seen(a: &App, kind: &str) -> bool {
-    a.wl.lock.is_none() && a.s.desktop.list.iter().any(|w| w.kind == kind && free(a, &w.out))
+    a.wl.lock.is_none() && a.s.desktop.list.iter().any(|w| w.kind == kind && free(a, w))
+}
+pub fn in_sight(a: &App, kinds: &[&str]) -> Vec<u64> {
+    if a.wl.lock.is_some() {
+        return vec![];
+    }
+    a.s.desktop.list.iter().filter(|w| kinds.contains(&w.kind.as_str()) && free(a, w)).map(|w| w.id).collect()
+}
+pub fn place_of(a: &App, id: u64) -> Option<(String, R)> {
+    find(a, id).map(|w| (w.out.clone(), r(w.x, w.y, dims(w).0, dims(w).1)))
+}
+pub fn who(a: &App, id: u64) -> &'static str {
+    find(a, id).map_or("", |w| doll::find(&w.arg).name)
 }
 /// Draws the widgets of these kinds again
 pub fn redraw(a: &mut App, kinds: &[&str]) {
@@ -213,22 +238,9 @@ pub fn update(a: &mut App) {
         let (o, (ww, wh)) = (a.out(&w.out), dims(w));
         (w.x, w.y) = (w.x.min(o.w as f32 - ww).max(0.), w.y.min(o.h as f32 - wh).max(0.));
     }
-    let open: Vec<(u32, u64, String)> = a.wins.iter().filter(|w| w.spec.name == NAME && a.is_open(w.id)).map(|w| (w.id, w.spec.arg, w.spec.output.clone())).collect();
-    for (win, id, out) in &open {
-        if !l.iter().any(|w| w.id == *id && w.out == *out) {
-            a.close(*win);
-        }
-    }
-    for w in &l {
-        let (ww, wh) = dims(w);
-        let (size, margin) = (((ww + 2. * PAD) as u32, (wh + 2. * PAD) as u32), ((w.y - PAD) as i32, 0, 0, (w.x - PAD) as i32));
-        match open.iter().find(|o| o.1 == w.id && o.2 == w.out) {
-            Some(o) => a.place(o.0, |s| (s.size, s.margin) = (size, margin)),
-            None => _ = a.open(Spec { size, margin, layer: Layer::Bottom, arg: w.id, fade: 160, ..Spec::layer(NAME, &w.out, view) }),
-        }
-    }
     a.s.desktop.pics.retain(|id, p| l.iter().any(|w| w.id == *id && w.arg == p.of.0));
     a.s.desktop.list = l;
+    windows(a);
     if has(a, "note") {
         note_changed(a);
     } else {
@@ -240,6 +252,25 @@ pub fn update(a: &mut App) {
     stats::update(a);
     minute(a);
     wake(a);
+}
+/// A window for each widget that is to show now
+fn windows(a: &mut App) {
+    let l: Vec<Widget> = a.s.desktop.list.iter().filter(|w| w.when != "free" || free(a, w)).cloned().collect();
+    let open: Vec<(u32, u64, String)> = a.wins.iter().filter(|w| w.spec.name == NAME && a.is_open(w.id)).map(|w| (w.id, w.spec.arg, w.spec.output.clone())).collect();
+    for (win, id, out) in &open {
+        if !l.iter().any(|w| w.id == *id && w.out == *out) {
+            a.close(*win);
+        }
+    }
+    for w in &l {
+        let (ww, wh) = dims(w);
+        let (size, margin) = (((ww + 2. * PAD) as u32, (wh + 2. * PAD) as u32), ((w.y - PAD) as i32, 0, 0, (w.x - PAD) as i32));
+        let layer = if w.when == "top" { Layer::Top } else { Layer::Bottom };
+        match open.iter().find(|o| o.1 == w.id && o.2 == w.out) {
+            Some(o) => a.place(o.0, |s| (s.size, s.margin, s.layer) = (size, margin, layer)),
+            None => _ = a.open(Spec { size, margin, layer, arg: w.id, fade: 160, ..Spec::layer(NAME, &w.out, view) }),
+        }
+    }
 }
 /// With each new minute
 pub fn minute(a: &mut App) {
@@ -262,7 +293,8 @@ pub fn minute(a: &mut App) {
             redraw(a, &["folder"]);
         });
     }
-    redraw(a, &["clock", "analog", "hello", "calendar", "anime"]);
+    redraw(a, &["clock", "analog", "hello", "calendar", "anime", "chibi"]);
+    chibi::minute(a);
 }
 /// Notes were saved
 pub fn note_changed(a: &mut App) {
@@ -280,6 +312,9 @@ pub fn note_changed(a: &mut App) {
 }
 /// Moving things go on when they can be seen again.
 pub fn wake(a: &mut App) {
+    if a.s.desktop.list.iter().any(|w| w.when == "free") {
+        windows(a);
+    }
     chibi::update(a);
     cat::update(a);
     let l: Vec<u64> = a.s.desktop.pics.iter().filter(|(_, p)| !p.runs && p.moves()).map(|p| *p.0).collect();
@@ -289,7 +324,7 @@ pub fn wake(a: &mut App) {
 }
 /// The next frame, for as long as it can be seen
 fn step(a: &mut App, id: u64) {
-    let on = find(a, id).is_some_and(|w| free(a, &w.out)) && a.wl.lock.is_none() && !a.theme.calm;
+    let on = find(a, id).is_some_and(|w| free(a, w)) && a.wl.lock.is_none() && !a.theme.calm;
     let Some(p) = a.s.desktop.pics.get_mut(&id).filter(|p| p.moves()) else { return };
     p.runs = on;
     if on {
@@ -456,9 +491,17 @@ fn widget_menu(a: &mut App, id: u64, out: &str, at: (f32, f32)) {
         l.push(item(s, move |a| change(a, id, |w| w.size = i)).check(w.size == i));
     }
     match w.kind.as_str() {
-        "anime" => {
+        "anime" | "chibi" => {
+            l.insert(2, item("Talk…", move |a| chibi::talk(a, id)));
+            l.insert(3, line());
             l.push(line());
-            l.extend(chibi::WHO.iter().map(|c| item(c.1, move |a| change(a, id, |w| w.arg = c.0.into())).check(w.arg == c.0)));
+            l.extend(WHEN.map(|(k, name)| item(name, move |a| change(a, id, |w| w.when = k.into())).check(w.when == k)));
+            l.push(line());
+            let kind = w.kind.clone();
+            l.push(sub("Who  ›", move |a| {
+                let now = find(a, id).map_or(String::new(), |w| w.arg.clone());
+                cast(&kind).iter().map(|c| item(c.name, move |a| change(a, id, |w| w.arg = c.id.into())).check(now == c.id)).collect()
+            }));
         }
         "photo" => l.extend([line(), item("Another Picture…", move |a| settings::ask(a, false, move |a, p| change(a, id, |w| w.arg = p)))]),
         "folder" => l.extend([line(), item("Another Folder…", move |a| settings::ask(a, true, move |a, p| change(a, id, |w| w.arg = p)))]),
@@ -473,7 +516,7 @@ fn click(a: &mut App, id: u64) {
     match w.kind.as_str() {
         "app" => if let Some(e) = a.s.apps.lookup(&w.arg) { a.launch(&e, None) },
         "folder" => sys::open_path(a, &w.arg),
-        "anime" => chibi::pat(a, id),
+        "anime" | "chibi" => chibi::pat(a, id),
         "cat" => cat::pat(a),
         "monitor" => shell(a, &["monitor", "open"]),
         "battery" => open(a, "battery"),
@@ -509,6 +552,9 @@ fn hand(a: &mut App, id: u64, ev: Ev) {
                     if let Some(d) = &mut a.s.desktop.drag {
                         d.win = Some(win);
                     }
+                    if chibi::KINDS.contains(&w.kind.as_str()) {
+                        chibi::hold(a, id, true);
+                    }
                 }
             }
         }
@@ -518,6 +564,9 @@ fn hand(a: &mut App, id: u64, ev: Ev) {
                 Some(win) => {
                     change(a, id, |x| (x.x, x.y, x.out) = (d.at.0, d.at.1, w.out));
                     a.close(win);
+                    if chibi::KINDS.contains(&w.kind.as_str()) {
+                        chibi::hold(a, id, false);
+                    }
                 }
                 None if inside => click(a, id),
                 None => {}
@@ -536,10 +585,15 @@ fn view(a: &mut App, ui: &mut Ui) {
     if ghost {
         ui.input_only(vec![]);
     } else {
+        // Above windows only the figure itself takes the pointer.
+        let b = if w.kind == "chibi" { r(b.cx() - b.h * 0.2, b.y + 60., b.h * 0.4, b.h - 60.) } else { b };
         ui.input_only(vec![b]);
+        if w.kind == "chibi" {
+            ui.enter(b, move |a, on| if on { chibi::greet(a, id) });
+        }
         ui.on(b, move |a, ev| hand(a, id, ev));
     }
-    let bare = matches!(w.kind.as_str(), "clock" | "hello" | "app" | "anime" | "cat" | "photo") || w.kind == "folder" && w.size == 0;
+    let bare = matches!(w.kind.as_str(), "clock" | "hello" | "app" | "anime" | "chibi" | "cat" | "photo") || w.kind == "folder" && w.size == 0;
     let round = match ui.th.kit { Kit::Mac => 22., Kit::Material => 28., Kit::Fluent => 8., Kit::Gnome => 14., Kit::Omarchy => 0. };
     let look = a.store.str("desktop", "look", "glass");
     if bare || look == "clear" {
@@ -568,7 +622,14 @@ fn view(a: &mut App, ui: &mut Ui) {
         "note" => note(a, ui, i),
         "folder" if w.size > 0 => folder(a, ui, i, &w),
         "folder" | "app" => icon(a, ui, b, &w),
-        "anime" => anime(a, ui, b, &w),
+        "anime" => {
+            chibi::draw(a, ui, r(b.x, b.y + 34., b.w, b.h - 34.), &w.arg, id, false);
+            chibi::bubble(a, ui, b, b.y + 28., id);
+        }
+        "chibi" => {
+            chibi::draw(a, ui, r(b.x, b.y + 40., b.w, b.h - 40.), &w.arg, id, true);
+            chibi::bubble(a, ui, b, b.y + 44., id);
+        }
         _ => cat::draw(a, ui, b.x, b.y + b.h - 30. * b.w / 44., b.w / 44.),
     }
     if !ghost && a.s.desktop.drag.as_ref().is_some_and(|d| d.id == id && d.win.is_some()) {
@@ -772,17 +833,6 @@ fn folder(a: &mut App, ui: &mut Ui, b: R, w: &Widget) {
         ui.icon(r(c.cx() - 18., c.y + 4., 36., 36.), spotlight::file_icon(name, *dir), 1.);
         ui.text(r(c.x + 3., c.y + 41., c.w - 6., 16.), name, font(10.5), Al::Center);
     }
-}
-fn anime(a: &mut App, ui: &mut Ui, b: R, w: &Widget) {
-    chibi::draw(a, ui, r(b.x, b.y + 34., b.w, b.h - 34.), &w.arg, w.id);
-    let Some(t) = chibi::says(a, w.id) else { return };
-    let f = font(12.).medium();
-    let tw = (ui.width(t, f) + 20.).min(b.w + 2. * PAD - 8.);
-    let s = r(b.cx() - tw / 2., b.y + 2., tw, 26.);
-    ui.c.shadow(s, 13., 8., 2., 0.25);
-    ui.c.rect(s, 13., Col::WHITE);
-    ui.c.rect(r(s.cx() - 3., s.bottom() + 2., 6., 6.), 3., Col::WHITE);
-    ui.text(s, t, f.color(Col::hex(0x2a2030)), Al::Center);
 }
 
 #[cfg(test)]
