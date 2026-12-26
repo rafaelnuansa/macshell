@@ -13,6 +13,8 @@ pub struct Theme {
     pub shadow: f32,
     pub light: bool,
     pub calm: bool, // reduce motion
+    /// The large controls of Android
+    pub bold: bool,
     pub ink: Col,
     pub primary: Col,
     /// Text on `primary`
@@ -317,6 +319,9 @@ impl Ui<'_> {
                 self.c.border(b, 11., 2. * (1. - k), th.ink.a(0.45));
                 let size = 12. + 4. * k;
                 knob(self, size, 5. - 2. * k, size / 2., th.ink.a(0.6).mix(th.on, k));
+                if th.bold && k > 0.5 {
+                    self.glyph(r(x + 3. + k * 16., y + 3., 16., 16.), "check", 12., th.primary);
+                }
             }
             Kit::Fluent => {
                 let b = r(x, y + 1., 38., 20.);
@@ -366,6 +371,14 @@ impl Ui<'_> {
         let (knob, thick) = match th.kit { Kit::Material => (4., 4.), Kit::Omarchy => (8., 6.), Kit::Gnome => (18., 7.), Kit::Fluent => (18., 4.), Kit::Mac => (18., 5.) };
         let x = b.x + (b.w - knob) * v;
         let track = r(b.x, b.cy() - thick / 2., b.w, thick);
+        if th.bold {
+            // A thick track that leaves room around the handle
+            let (y, right) = (b.cy() - 7., b.x + b.w);
+            self.c.rect(r(b.x, y, (x - 4. - b.x).max(0.), 14.), 5., th.primary);
+            self.c.rect(r(x + 8., y, (right - x - 8.).max(0.), 14.), 5., th.primary.a(0.25));
+            self.c.rect(r(x, b.cy() - 12., 4., 24.), 2., th.primary);
+            return knob;
+        }
         let radius = if th.kit == Kit::Omarchy { 0. } else { thick / 2. };
         self.c.rect(track, radius, th.ink.a(0.18));
         self.c.rect(r(b.x, track.y, x - b.x + knob / 2., thick), radius, th.primary);
@@ -586,6 +599,32 @@ pub enum Ease {
     In,   // cubic
     Back, // a little too far, then back
     Linear,
+    Move, // as `look.ease` says, for what comes and goes
+}
+thread_local!(static CURVE: std::cell::Cell<Curve> = const { std::cell::Cell::new(Curve::Smooth) });
+#[derive(Clone, Copy, PartialEq)]
+pub enum Curve {
+    Smooth,
+    Spring,
+    Snappy,
+}
+impl Curve {
+    pub fn named(s: &str) -> Curve {
+        match s { "spring" => Curve::Spring, "snappy" => Curve::Snappy, _ => Curve::Smooth }
+    }
+    pub fn at(self, t: f32) -> f32 {
+        match self {
+            Curve::Smooth => 1. - (1. - t).powi(3),
+            Curve::Spring => 1. + 2.2 * (t - 1.).powi(3) + 1.2 * (t - 1.).powi(2),
+            Curve::Snappy => 1. - (1. - t).powi(6),
+        }
+    }
+}
+pub fn set_curve(c: Curve) {
+    CURVE.set(c);
+}
+pub fn curve() -> Curve {
+    CURVE.get()
 }
 #[derive(Clone, Copy)]
 pub struct Tween {
@@ -617,9 +656,10 @@ impl Tween {
         }
         let t = now.saturating_duration_since(self.start).as_secs_f32() / self.dur.as_secs_f32();
         let k = match self.ease {
-            Ease::Out => 1. - (1. - t).powi(3),
+            Ease::Out => Curve::Smooth.at(t),
             Ease::In => t.powi(3),
-            Ease::Back => 1. + 2.2 * (t - 1.).powi(3) + 1.2 * (t - 1.).powi(2),
+            Ease::Back => Curve::Spring.at(t),
+            Ease::Move => curve().at(t),
             Ease::Linear => t,
         };
         self.from + (self.to - self.from) * k

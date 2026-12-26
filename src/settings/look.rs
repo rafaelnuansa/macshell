@@ -44,7 +44,7 @@ pub fn appearance(p: &mut Page) {
     }
     p.group("Style");
     let now = crate::styles::of(&p.a.store).id;
-    p.tiles("Style", STYLES.iter().map(|s| s.name.to_string()).collect(), STYLES.iter().position(|s| s.id == now), (104., 66.), |_, ui, b, i| draw_style(ui, b, &STYLES[i]), |a, i| crate::styles::choose(a, STYLES[i].id)).words("os system macos material windows fluent gnome omarchy hyprland");
+    p.tiles("Style", STYLES.iter().map(|s| s.name.to_string()).collect(), STYLES.iter().position(|s| s.id == now), (104., 66.), |_, ui, b, i| draw_style(ui, b, &STYLES[i]), |a, i| crate::styles::choose(a, STYLES[i].id)).words("os system macos material windows fluent gnome omarchy hyprland android chromeos ipad ios kde plasma ubuntu elementary");
     p.switch("Also arrange the bar, Dock and windows", "look.arrange", true).words("layout style").note("Each style keeps its own arrangement for when you come back");
     p.button("Arrangement of this style", "Reset", crate::styles::reset).words("layout default style");
     p.foot("The style is how things are built and where they are. Colours are separate, below.");
@@ -103,7 +103,6 @@ pub fn appearance(p: &mut Page) {
     p.choice("Corners", "look.corners", "theme", &[("theme", "Style"), ("square", "Square"), ("small", "Small"), ("medium", "Medium"), ("large", "Large")]).words("round radius");
     p.choice("Edges", "look.edges", "theme", &[("theme", "Style"), ("none", "None"), ("thin", "Thin"), ("thick", "Thick")]).words("border line");
     p.slide("Transparency", "look.transparency", 25., (0., 60., 5.), "%").words("glass blur opacity").note("Of menus, panels and the Dock; 0 is solid");
-    p.switch("Reduce motion", "look.reduceMotion", false).words("animation").note("No sliding, growing or fading");
     let fonts = p.a.s.settings.data.fonts.clone();
     p.group("Font");
     p.slide("Text size", "look.textSize", 100., (80., 125., 5.), "%").late().words("font size bigger smaller large small").note("Of all text in macshell; the bar has a size of its own on top");
@@ -131,6 +130,42 @@ fn draw_style(ui: &mut Ui, b: R, s: &crate::styles::Style) {
     let lines = |ui: &mut Ui, x: f32, y: f32| for (i, w) in [26., 18.].into_iter().enumerate() {
         ui.c.rect(at(x, y + i as f32 * 6., w, 3.), 0., ink.a(0.5));
     };
+    // Bar (top, height, inset, corners), corners of the window, Dock (width, height, corners)
+    let mini = match s.id {
+        "ipados" => Some(((0., 5., 0., 0.), 9., (50., 11., 5.5))),
+        "android17" => Some(((0., 5., 0., 0.), 12., (56., 12., 6.))),
+        "chromeos" => Some(((56., 10., 0., 0.), 6., (0., 0., 0.))),
+        "windows10" => Some(((57., 9., 0., 0.), 0., (0., 0., 0.))),
+        "plasma" => Some(((53., 10., 4., 3.), 3., (0., 0., 0.))),
+        "ubuntu" => Some(((0., 6., 0., 0.), 6., (62., 11., 3.))),
+        "elementary" => Some(((0., 5., 0., 0.), 4., (40., 9., 2.))),
+        _ => None,
+    };
+    if let Some(((y, h, pad, round), corner, (dw, dh, dr))) = mini {
+        let dark = matches!(s.id, "windows10" | "ubuntu");
+        let glass = if matches!(s.id, "ipados" | "android17" | "elementary") { 0.35 } else { 1. };
+        soft(ui, at(pad, y, b.w - 2. * pad, h), round, if dark { Col::BLACK } else { th.base.a(glass) });
+        let on = if dark { Col::WHITE } else { ink };
+        let (wy, wh) = if y > 0. { (7., 41.) } else { (11., 38.) };
+        soft(ui, at(17., wy, 70., wh), corner, win);
+        lines(ui, 26., wy + 9.);
+        soft(ui, at(56., wy + wh - 14., 23., 8.), corner.min(4.), p);
+        if y > 0. {
+            let x = if s.id == "chromeos" { 38. } else { pad + 4. };
+            for i in 0..4 {
+                soft(ui, at(x + i as f32 * 8., y + h / 2. - 2.5, 5., 5.), if s.id == "chromeos" { 2.5 } else { round.min(1.) }, if i == 0 { p } else { on.a(0.6) });
+            }
+        } else {
+            soft(ui, at(if s.id == "ubuntu" { 45. } else { 5. }, 2., 13., 2.), 1., on.a(0.9));
+            soft(ui, at(b.w - 15., 2., 10., 2.), 1., on.a(0.6));
+            let dock = at((b.w - dw) / 2., 64. - dh, dw, dh);
+            soft(ui, dock, dr, th.base.a(0.8));
+            for i in 0..4 {
+                soft(ui, r(dock.cx() - 17. + i as f32 * 9., dock.cy() - 3., 6., 6.), dr.min(3.), if i == 0 { p } else { ink.a(0.5) });
+            }
+        }
+        return;
+    }
     match s.kit {
         Kit::Mac => {
             ui.c.rect(at(0., 0., b.w, 6.), 0., th.base.a(0.6));

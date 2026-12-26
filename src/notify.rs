@@ -671,7 +671,7 @@ fn view(a: &mut App, ui: &mut Ui) {
                     c.x.go(0., 200, Ease::Out);
                 }
             }
-            None => cards.push(Card { data, x: Tween::new(W, 0., 380, Ease::Out), y: Tween::still(0.), h: Tween::still(0.), size: Tween::still(1.), text: Tween::still(1.), leaving: false, placed: false }),
+            None => cards.push(Card { data, x: Tween::new(W, 0., 380, Ease::Move), y: Tween::still(0.), h: Tween::still(0.), size: Tween::still(1.), text: Tween::still(1.), leaving: false, placed: false }),
         }
     }
     for c in cards.iter_mut().filter(|c| !c.leaving) {

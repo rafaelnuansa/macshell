@@ -87,7 +87,7 @@ fn reload_config(a: &mut App) {
     });
 }
 /// A number from our own settings, or else from the config
-fn setting(p: &Page, s: &str, k: &str, path: &[&str], or: f64) -> f32 {
+pub(super) fn setting(p: &Page, s: &str, k: &str, path: &[&str], or: f64) -> f32 {
     let c = || kdl::last(&p.a.s.settings.data.config, path).and_then(|n| n.arg().parse().ok()).unwrap_or(or);
     p.a.store.get(s, k).as_f64().unwrap_or_else(c) as f32
 }
@@ -135,9 +135,6 @@ pub fn windows(p: &mut Page) {
     p.slide_by("Blur grain", (noise * 100.).round(), (0., 20., 1.), "%", |a, v| set_window(a, "noise", number(v / 100.))).reset("windows.noise").late().off(blur == 0.).words("noise frosted");
     let dim = p.a.store.num("windows", "inactive", 100.) as f32;
     p.slide_by("Opacity of inactive windows", dim, (50., 100., 5.), "%", |a, v| set_window(a, "inactive", number(v))).reset("windows.inactive").late().words("transparency dim");
-    let speed = setting(p, "windows", "slowdown", &["animations", "slowdown"], 1.);
-    let l = [0., 0.5, 1., 2.];
-    p.choice_by("Animations", ["Off", "Fast", "Normal", "Slow"].map(String::from).to_vec(), l.iter().position(|x| *x == speed), move |a, i| set_window(a, "slowdown", number(l[i]))).reset("windows.slowdown").words("speed motion");
     p.group("Overview");
     let corner = p.a.store.get("windows", "corner").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["gestures", "hot-corners", "off"]).is_none());
     p.switch_by("Open at the top left corner", corner, |a, on| set_window(a, "corner", on.into())).reset("windows.corner").words("hot corner mission control");
@@ -155,7 +152,7 @@ pub fn windows(p: &mut Page) {
     }
     p.foot("Press Mod+Shift+W in a window to choose how its app opens.");
 }
-fn set_window(a: &mut App, key: &str, v: Value) {
+pub(super) fn set_window(a: &mut App, key: &str, v: Value) {
     a.set("windows", key, v);
     write_windows(a);
 }
@@ -224,11 +221,7 @@ pub fn write_windows(a: &mut App) {
     if let Some(n) = w["zoom"].as_f64() {
         t += &format!("overview {{ zoom {n}; }}\n");
     }
-    match w["slowdown"].as_f64() {
-        Some(0.) => t += "animations { off; }\n",
-        Some(n) => t += &format!("animations {{\n    on\n    slowdown {n}\n}}\n"),
-        None => {}
-    }
+    t += &super::motion::kdl(w);
     let mut cursor = w["pointer"].as_f64().map_or(String::new(), |n| format!("xcursor-size {n}; "));
     if let Some(n) = w["cursor"].as_str() {
         cursor += &format!("xcursor-theme {}; ", kdl::quote(n));

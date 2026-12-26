@@ -80,7 +80,7 @@ pub fn theme(s: &Store, light: bool) -> Theme {
         primary = c;
     }
     let mac = k.id == "macos";
-    let mut glass = if mac { if light { Col(0.97, 0.97, 0.98, st.glass.max(0.78)) } else { Col(0.12, 0.12, 0.135, st.glass) } } else { base.a(st.glass) };
+    let mut glass = if mac { if light { Col(0.97, 0.97, 0.98, st.glass.max(0.78)) } else { Col(0.12, 0.12, 0.135, st.glass) } } else if st.id == "android17" { base.mix(primary, 0.1).a(st.glass) } else { base.a(st.glass) };
     // 25 is the look it is designed for, 0 is opaque
     glass.3 = (1. - (1. - glass.3) * s.num("look", "transparency", 25.) as f32 / 25.).clamp(0.05, 1.);
     // Without blur the text behind shows through sharp and makes menus unreadable.
@@ -96,6 +96,7 @@ pub fn theme(s: &Store, light: bool) -> Theme {
         shadow: s.num("look", "shadow", 100.) as f32 / 100.,
         light,
         calm: s.bool("look", "reduceMotion", false),
+        bold: st.id == "android17",
         ink,
         primary,
         on: on(primary),

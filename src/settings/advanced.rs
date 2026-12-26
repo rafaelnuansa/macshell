@@ -1,6 +1,6 @@
-//! Advanced: how things move, and copies of all settings
+//! Advanced: copies of all settings
 use super::Page;
-use crate::{app::App, ui::Tween};
+use crate::app::App;
 use serde_json::{Value, json};
 use std::{path::PathBuf, rc::Rc};
 
@@ -61,23 +61,6 @@ fn read(p: PathBuf) -> Option<Value> {
 }
 
 pub fn page(p: &mut Page) {
-    let calm = p.a.theme.calm;
-    p.group("Motion");
-    p.slide("Animation speed", "look.speed", 100., (25., 300., 25.), "%").off(calm).words("fast slow duration").note("Of the bar, Dock, menus and popups; windows have their own on the Compositor page");
-    p.choice("Popups", "look.popup", "slide", &[("slide", "Slide in"), ("fade", "Fade in"), ("none", "At once")]).off(calm).words("animation menu open");
-    p.custom("Try it", |_, _| 40., |a, ui, b| {
-        let t = a.s.settings.data.demo.unwrap_or(Tween::still(0.));
-        let k = ui.tween(&t);
-        let c = ui.th.primary;
-        ui.c.rect(crate::gfx::r(b.x + 14. + k * (b.w - 48.), b.y + 10., 20., 20.), 10., c);
-        ui.click(b, |a| {
-            let from = a.s.settings.data.demo.map_or(0., |t| t.to);
-            a.s.settings.data.demo = Some(Tween::new(from, 1. - from, 400, crate::ui::Ease::Out));
-            a.redraw("settings");
-        });
-    });
-    p.foot("Click the dot to see the speed.");
-
     p.group("Copies of your settings");
     p.button("All settings", "Save a Copy", |a| if backup(a) { crate::osd::toast(a, "Copy saved", "", false) }).words("backup export profile");
     for n in p.a.s.settings.data.backups.clone().into_iter().take(10) {

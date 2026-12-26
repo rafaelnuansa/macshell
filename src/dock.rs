@@ -129,9 +129,9 @@ pub fn update(a: &mut App) {
             a.s.dock.trash = std::fs::read_dir(format!("{}/.local/share/Trash/files", crate::sys::home())).map_or(0, |d| d.count());
             let win = a.open(Spec { layer: if forced { Layer::Overlay } else { Layer::Top }, anchor: Anchor::BOTTOM, size: (600, 175), zone, ..Spec::layer("Dock", &o.name, view) });
             let from = if a.theme.calm { 0. } else { 1. };
-            a.s.dock.docks.insert(o.name.clone(), Dock { win, slide: Tween::new(from, 0., 260, Ease::Out), grow: Tween::still(0.), pointer: 0., pressed: None, drag: None, menu: false });
+            a.s.dock.docks.insert(o.name.clone(), Dock { win, slide: Tween::new(from, 0., 260, Ease::Move), grow: Tween::still(0.), pointer: 0., pressed: None, drag: None, menu: false });
         } else if let (true, Some(d)) = (open, a.s.dock.docks.get_mut(&o.name)) {
-            d.slide.go(if show { 0. } else { 1. }, 260, if show { Ease::Out } else { Ease::In });
+            d.slide.go(if show { 0. } else { 1. }, 260, if show { Ease::Move } else { Ease::In });
             let win = d.win;
             if a.win(win).is_some_and(|w| w.spec.zone != zone) {
                 a.place(win, |s| s.zone = zone);

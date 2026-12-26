@@ -5,6 +5,7 @@ mod advanced;
 mod apptheme;
 mod devices;
 mod look;
+mod motion;
 mod pictures;
 mod shell;
 mod storage;
@@ -42,7 +43,7 @@ impl Def {
         Def { parent: Some(parent), ..self }
     }
 }
-pub static PAGES: [Def; 29] = [
+pub static PAGES: [Def; 30] = [
     page("appearance", "Appearance", "contrast", "dark light accent colour color theme themes font corners nord dracula gruvbox catppuccin material", look::appearance).load(look::load_themes).head("Desktop"),
     page("wallpaper", "Wallpaper", "wallpaper", "background picture desktop", pictures::build).load(pictures::load),
     page("apptheme", "App Themes", "palette", "gtk icons cursor pointer font text size buttons colours apps alacritty", apptheme::page).load(apptheme::load),
@@ -55,6 +56,7 @@ pub static PAGES: [Def; 29] = [
     page("media", "Now Playing", "music_note", "music lyrics cover song player spotify", shell::media).under("plugins"),
     page("dock", "Dock", "dock_to_bottom", "icons size hide pins", shell::dock),
     page("windows", "Compositor", "web_asset", "niri windows rules floating gaps corners blur shadow animations overview", system::windows).load(system::load_compositor),
+    page("motion", "Animations", "animation", "motion speed spring bounce popup window open close effects preset", motion::page).load(system::load_compositor),
     page("wifi", "Wi-Fi", "wifi", "wireless internet password", devices::wifi).load(|a, on| {
         a.s.settings.data.join.clear();
         a.s.settings.data.share = None;
@@ -74,7 +76,7 @@ pub static PAGES: [Def; 29] = [
     page("apps", "Default Apps", "apps", "browser mail open with", system::apps).load(system::load_apps),
     page("startup", "Login Items", "rocket_launch", "autostart start open at login", system::startup).load(system::load_startup),
     page("storage", "Storage", "hard_drive", "disk space free full folders size", storage::page).load(storage::load),
-    page("advanced", "Advanced", "tune", "animation speed backup restore reset export import json", advanced::page).load(advanced::load),
+    page("advanced", "Advanced", "tune", "backup restore reset export import json", advanced::page).load(advanced::load),
     page("about", "About", "info", "version computer memory disk", system::about).load(system::load_about),
 ];
 

@@ -549,6 +549,18 @@ impl<'a> Canvas<'a> {
             d[len - n..].fill(0);
         }
     }
+    /// Shrinks everything drawn so far towards the middle of the top (0) or bottom (1).
+    pub fn scale(&mut self, k: f32, y: f32) {
+        // shortcut: a whole large screen takes too long for one frame, so that only fades
+        if k == 1. || self.px.width() * self.px.height() > 2_500_000 {
+            return;
+        }
+        let old = self.px.as_ref().to_owned();
+        let (w, h) = (old.width() as f32, old.height() as f32);
+        self.px.fill(tiny_skia::Color::TRANSPARENT);
+        let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+        self.px.draw_pixmap(0, 0, old.as_ref(), &paint, Transform::from_row(k, 0., 0., k, w / 2. * (1. - k), h * y * (1. - k)), None);
+    }
     /// Multiplies everything drawn so far, to fade a whole window
     pub fn fade(&mut self, a: f32) {
         let k = (a.clamp(0., 1.) * 256.) as u32;
