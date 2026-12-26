@@ -18,6 +18,8 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)
 LOGO = os.path.join(ROOT, "assets", "macshell-logo.svg")
+HELLO = os.path.join(HERE, "hello.svg")
+BACKGROUND = os.path.join(HERE, "background.svg")
 LOG = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "macshell-install.log")
 APP_ID = "io.github.rafaelnuansa.macshell.Installer"
 VERSION = "0.1.0"
@@ -27,14 +29,7 @@ CSS = """
 .hero-sub { opacity: 0.7; }
 .credit { font-size: 9pt; opacity: 0.55; letter-spacing: 0.04em; }
 .log { font-family: monospace; font-size: 9pt; }
-window.setup {
-    background: radial-gradient(ellipse at 15% 10%, #5b9dff 0%, transparent 50%),
-                radial-gradient(ellipse at 90% 15%, #b58bff 0%, transparent 45%),
-                radial-gradient(ellipse at 75% 95%, #ff8fb1 0%, transparent 50%),
-                radial-gradient(ellipse at 10% 95%, #3ddac4 0%, transparent 45%),
-                linear-gradient(135deg, #3a63d8, #6d4fd0);
-}
-.hello { font-family: "Inter Display", "Inter", "Cantarell", sans-serif; font-size: 80pt; font-weight: 500; letter-spacing: -0.03em; color: #ffffff; }
+window.setup { background-color: #2a1638; }
 .dot { min-width: 8px; min-height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.28); }
 .dot.active { min-width: 22px; background: rgba(255, 255, 255, 0.95); }
 .info { color: rgba(255, 255, 255, 0.7); }
@@ -108,7 +103,11 @@ class Installer(Adw.ApplicationWindow):
         about.connect("clicked", self.show_about)
 
         self.dots.set_visible(False)  # the greetings have no dots
-        overlay = Gtk.Overlay(child=self.stack)
+        # The blurred background sits under everything else.
+        background = Gtk.Picture.new_for_filename(BACKGROUND)
+        background.set_content_fit(Gtk.ContentFit.COVER)
+        overlay = Gtk.Overlay(child=background)
+        overlay.add_overlay(self.stack)
         overlay.add_overlay(self.dots)
         overlay.add_overlay(about)
         self.set_content(overlay)
@@ -123,7 +122,9 @@ class Installer(Adw.ApplicationWindow):
 
     def hello_page(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
-        self.hello = label("Hello", ["hello"])
+        # "Hello" in a joined script, drawn as an SVG (see hello.svg for the font credit).
+        self.hello = Gtk.Picture.new_for_filename(HELLO)
+        self.hello.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.hello.set_opacity(0)
         box.append(self.hello)
         # A click skips the greeting.

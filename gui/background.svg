@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Soft, blurred colour field for the setup screen; drawn with a blur so it reads like a blurred wallpaper. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <filter id="blur" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="150"/>
+    </filter>
+  </defs>
+  <rect width="1920" height="1080" fill="#2a1638"/>
+  <g filter="url(#blur)">
+    <ellipse cx="380" cy="260" rx="520" ry="380" fill="#ff9a62"/>
+    <ellipse cx="1480" cy="180" rx="560" ry="360" fill="#ff5f8f"/>
+    <ellipse cx="1620" cy="860" rx="600" ry="420" fill="#b45cff"/>
+    <ellipse cx="260" cy="900" rx="520" ry="380" fill="#ffc48a"/>
+    <ellipse cx="960" cy="540" rx="420" ry="300" fill="#7a3cc4"/>
+  </g>
+</svg>
