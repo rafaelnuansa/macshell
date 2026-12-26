@@ -1232,7 +1232,8 @@ const TILES: [u32; 7] = [0x0a84ff, 0x5e5ce6, 0x8e8e93, 0x30b0c7, 0x34c759, 0xff9
 /// One line of the sidebar; `tile` is the colour macOS puts behind its icon
 fn entry(ui: &mut Ui, b: R, icon: &str, on: bool, over: bool, tile: Option<u32>) {
     let th = ui.th;
-    let (hot, k) = (ui.anim(b, over, 120), ui.anim(r(b.x, b.y, 1., 1.), on, 160));
+    // Known by their place: at the same one, these two would undo each other forever.
+    let (hot, k) = (ui.anim(b, over, 120), ui.anim(r(b.x + 1., b.y, 1., 1.), on, 160));
     let (radius, fill) = match th.kit {
         Kit::Mac => (7., th.primary),
         Kit::Material => (b.h / 2., th.primary.a(0.24)),
