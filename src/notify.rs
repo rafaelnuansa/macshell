@@ -638,21 +638,86 @@ pub fn tile(ui: &mut Ui, b: R, behind: bool) {
     ui.c.border(b, 18., th.line, th.edge);
 }
 
+pub const STYLES: [(&str, &str); 6] = [("card", "Card"), ("glass", "Glass"), ("compact", "Compact"), ("tinted", "Tinted"), ("stripe", "Stripe"), ("outline", "Outline")];
+/// Corner in px and opacity in percent, as long as none is chosen
+pub fn usual(style: &str) -> (f32, f32) {
+    match style { "glass" => (18., 55.), "compact" => (14., 100.), "stripe" => (10., 100.), "outline" => (4., 100.), _ => (18., 100.) }
+}
+#[derive(Clone, Copy)]
+struct Skin {
+    style: &'static str,
+    corner: f32,
+    solid: f32,
+}
+fn skin(a: &App) -> Skin {
+    let own = a.store.str("notifications", "style", "card");
+    let style = STYLES.iter().find(|s| s.0 == own).map_or("card", |s| s.0);
+    let (corner, solid) = usual(style);
+    Skin { style, corner: a.store.num("notifications", "corner", corner as f64) as f32, solid: a.store.num("notifications", "opacity", solid as f64) as f32 / 100. }
+}
+fn plate(ui: &mut Ui, b: R, behind: bool, critical: bool, s: Skin) {
+    let th = ui.th;
+    let key = if critical { th.red } else { th.primary };
+    let c = match s.style { "tinted" => th.raised.mix(key, 0.3), "outline" => th.base, _ => th.raised };
+    let c = if behind { c.mix(Col::BLACK, if th.light { 0.06 } else { 0.24 }) } else { c };
+    if s.solid < 1. {
+        ui.blur(b, s.corner);
+    }
+    ui.c.rect(b, s.corner, c.a(s.solid));
+    match s.style {
+        "outline" => ui.c.border(b, s.corner, 1.5, key),
+        _ if critical => ui.c.border(b, s.corner, 1., th.red.a(0.8)),
+        _ => ui.c.border(b, s.corner, th.line, th.edge),
+    }
+    if s.style == "stripe" {
+        ui.c.rect(r(b.x + 4., b.y + 8., 3.5, (b.h - 16.).max(0.)), 1.75, key);
+    }
+}
+/// A sample banner as it looks now, or in another style, in the middle of `b` at the scale `k`
+pub fn preview(a: &App, ui: &mut Ui, b: R, style: Option<&'static str>, k: f32) {
+    let d = Rc::new(Data { id: 1, app: "Chibi".into(), icon: "material:chat".into(), title: "Aiko".into(), body: "The tea is ready. Shall we take a short break together?".into(), ..Data::default() });
+    let s = style.map_or_else(|| skin(a), |style| Skin { style, corner: usual(style).0, solid: usual(style).1 / 100. });
+    let k = k.min(b.w / W);
+    let scale = ui.c.s * k;
+    let l = look(a, ui, &d, false, s);
+    let h = l.height;
+    let Some(mut p) = Pixmap::new((W * scale).ceil() as u32, (h * scale).ceil() as u32) else { return };
+    let mut sub = ui.part(p.as_mut(), scale, W, h);
+    // Laid out again: the text belongs to one scale.
+    let l = look(a, &mut sub, &d, false, s);
+    let still = Tween::still;
+    // One that is leaving takes no pointer.
+    banner(&mut sub, &Card { data: d, x: still(0.), y: still(0.), h: still(h), size: still(1.), text: still(1.), leaving: true, placed: true }, &l, false, false, 0);
+    drop(sub);
+    let q = b.mid(W * k, h * k);
+    ui.c.image(&p, r(q.x, q.y, p.width() as f32 / ui.c.s, p.height() as f32 / ui.c.s), 0., 1.);
+}
+/// Shows a real one, also in Focus; it does not stay in the history.
+pub fn sample(a: &mut App) {
+    let wait = (a.store.num("notifications", "seconds", 5.) * 1000.) as u64;
+    show(a, Data { app_name: "macshell".into(), icon_name: "material:chat".into(), title: "Aiko".into(), body: "The tea is ready. Shall we take a short break together?".into(), urgency: 1, wait, ..Data::default() }, true, false);
+}
+
 struct Look {
+    skin: Skin,
+    icon: f32, // its size
+    pad: f32,
     words: Words,
     width: f32,
     height: f32, // of the card
     picture: bool,
     secret: bool,
 }
-fn look(a: &App, ui: &mut Ui, d: &Data, open: bool) -> Look {
+fn look(a: &App, ui: &mut Ui, d: &Data, open: bool, skin: Skin) -> Look {
+    let compact = skin.style == "compact";
+    let (icon, pad) = if compact { (26., 9.) } else { (40., 12.) };
     let secret = !open && d.id > 0 && a.store.bool("notifications", "hidePreviews", false);
     let own = d.icon.starts_with("material:") || ui.g.icons.get(&d.icon, (40. * ui.c.s).round() as u32, ui.th.light).is_some();
     let picture = !secret && own && d.picture.is_some();
-    let width = W - 24. - 26. - 52. - if picture { 50. } else { 0. };
-    let words = words(ui, if secret && !d.body.is_empty() { "Notification" } else { &d.body }, width, if open { 8 } else { 2 });
+    let width = W - 24. - 26. - (icon + 12.) - if picture { icon + 10. } else { 0. };
+    let words = words(ui, if secret && !d.body.is_empty() { "Notification" } else { &d.body }, width, if open { 8 } else if compact { 1 } else { 2 });
     let buttons = if open && buttons(d).next().is_some() { 38. } else { 0. };
-    Look { height: (40f32.max(18. + words.h) + buttons + 24.).max(64.), words, width, picture, secret }
+    Look { skin, icon, pad, height: icon.max(18. + words.h) + buttons + 2. * pad, words, width, picture, secret }
 }
 fn buttons(d: &Data) -> impl Iterator<Item = &(String, String)> {
     d.actions.iter().filter(|x| x.0 != "default" && !x.1.is_empty()).take(3)
@@ -694,11 +759,12 @@ fn view(a: &mut App, ui: &mut Ui) {
             None => groups.push((key, vec![i])),
         }
     }
+    let skin = skin(a);
     let (mut top, mut boxes, mut bottom) = (8., vec![], 0f32);
     for (key, ix) in groups {
         let open = a.s.notify.hover.as_ref() == Some(&key);
         let fan = open && ix.len() > 1;
-        let looks: Vec<Look> = ix.iter().enumerate().map(|(k, i)| look(a, ui, &cards[*i].data, open && (fan || k == 0))).collect();
+        let looks: Vec<Look> = ix.iter().enumerate().map(|(k, i)| look(a, ui, &cards[*i].data, open && (fan || k == 0), skin)).collect();
         let (mut y, front) = (0., looks[0].height);
         let mut offsets = vec![];
         for (k, l) in looks.iter().enumerate() {
@@ -730,7 +796,7 @@ fn view(a: &mut App, ui: &mut Ui) {
         top += height + 10.;
     }
     for c in cards.iter_mut().filter(|c| c.leaving) {
-        let l = look(a, ui, &c.data, false);
+        let l = look(a, ui, &c.data, false, skin);
         bottom = bottom.max(banner(ui, c, &l, false, false, 0));
     }
     a.s.notify.cards = cards;
@@ -758,10 +824,7 @@ fn banner(ui: &mut Ui, c: &Card, l: &Look, behind: bool, open: bool, others: usi
     let (x, y, h, k, alpha) = (ui.tween(&c.x), ui.tween(&c.y), ui.tween(&c.h), ui.tween(&c.size), ui.tween(&c.text));
     let w = W - 24.;
     let b = r(12. + x + w * (1. - k) / 2., y + h * (1. - k), w * k, h * k);
-    tile(ui, b, behind);
-    if d.critical() {
-        ui.c.border(b, 18., 1., th.red.a(0.8));
-    }
+    plate(ui, b, behind, d.critical(), l.skin);
     if alpha <= 0. {
         return y + h;
     }
@@ -771,21 +834,21 @@ fn banner(ui: &mut Ui, c: &Card, l: &Look, behind: bool, open: bool, others: usi
     if h < l.height {
         ui.set_clip(Some((b, 0.)));
     }
-    let (left, top) = (b.x + 12., b.y + 12.);
+    let (left, top) = (b.x + 12., b.y + l.pad);
     let ink = th.ink.a(alpha);
     let text_h = 18. + l.words.h;
-    let by = top + ((text_h.min(60.) - 40.) / 2.).max(0.);
-    badge(ui, d, r(left, by, 40., 40.), alpha);
+    let by = top + ((text_h.min(l.icon + 20.) - l.icon) / 2.).max(0.);
+    badge(ui, d, r(left, by, l.icon, l.icon), alpha);
     if let (true, Some(p)) = (l.picture, &d.picture) {
-        ui.c.image(p, r(b.right() - 14. - 40., by, 40., 40.), 8., alpha);
+        ui.c.image(p, r(b.right() - 14. - l.icon, by, l.icon, l.icon), 8., alpha);
     }
     let title = if d.title.is_empty() { &d.app } else { &d.title };
     let when = if others > 0 { format!("+{others} more") } else if d.id == 0 || d.app == *title { "now".into() } else { d.app.clone() };
     let small = font(11.).color(ink.a(0.5 * alpha));
     let ww = (ui.width(&when, small) + 1.).min(110.);
-    let tx = left + 52.;
+    let tx = left + l.icon + 12.;
     // One line without a text stands in the middle.
-    let ty = if text_h < 40. && l.words.h == 0. { top + 11. } else { top + ((40. - text_h) / 2.).max(0.) };
+    let ty = if l.words.h == 0. { top + l.icon / 2. - 9. } else { top + ((l.icon - text_h) / 2.).max(0.) };
     ui.text(r(tx, ty, l.width - ww - 8., 17.), title, font(13.).bold().color(ink), Al::Left);
     ui.text(r(tx + l.width - ww, ty, ww, 17.), &when, small, Al::Right);
     l.words.draw(ui, tx, ty + 18., if l.secret { alpha * 0.7 } else { alpha });
@@ -793,7 +856,7 @@ fn banner(ui: &mut Ui, c: &Card, l: &Look, behind: bool, open: bool, others: usi
         let n = buttons(d).count() as f32;
         let bw = (b.right() - 14. - tx - 6. * (n - 1.)) / n.max(1.);
         for (i, (key, label)) in buttons(d).enumerate() {
-            let q = r(tx + i as f32 * (bw + 6.), b.y + l.height - 12. - 28., bw, 28.);
+            let q = r(tx + i as f32 * (bw + 6.), b.y + l.height - l.pad - 28., bw, 28.);
             let key = key.clone();
             let over = ui.click(q, move |a| invoke(a, uid, &key));
             ui.c.rect(q, 8., th.ink.a(if over { 0.22 } else { 0.12 }));

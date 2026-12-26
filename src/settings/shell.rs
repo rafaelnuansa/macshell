@@ -557,6 +557,19 @@ pub fn notifications(p: &mut Page) {
         p.pick("Focus until", "notifications.to", 420., &hours).then(super::minute);
     }
     p.group("Banners");
+    use crate::notify;
+    p.custom("Preview", |_, _| 104., |a, ui, b| {
+        // Colours behind it, so that a clear one shows
+        let th = ui.th;
+        ui.c.gradient(b, 10., th.primary.mix(th.base, 0.35), th.primary.mix(th.base, 0.8));
+        notify::preview(a, ui, b.inset(4.), None, 1.);
+    }).words("banner style look");
+    let now = p.a.store.str("notifications", "style", "card").to_string();
+    p.tiles("Style", notify::STYLES.iter().map(|s| s.1.to_string()).collect(), notify::STYLES.iter().position(|s| s.0 == now), (130., 50.), |a, ui, b, i| notify::preview(a, ui, b, Some(notify::STYLES[i].0), 0.33), |a, i| a.set("notifications", "style", notify::STYLES[i].0.into())).reset("notifications.style").words("banner look glass compact outline");
+    let (corner, solid) = notify::usual(&now);
+    p.slide("Corners", "notifications.corner", corner, (0., 24., 1.), " px").words("radius round banner");
+    p.slide("Opacity", "notifications.opacity", solid, (20., 100., 5.), "%").words("transparency blur glass banner");
+    p.button("Try it", "Show", notify::sample).note("Also in Focus").words("test notification banner");
     p.pick("Show for", "notifications.seconds", 5., &[(3., "3 s"), (5., "5 s"), (10., "10 s"), (20., "20 s")]).words("time timeout").note("Unless the app asks for another time");
     p.choice("Position", "notifications.position", "right", &[("left", "Left"), ("center", "Centre"), ("right", "Right")]);
     p.link("Volume and brightness display", super::def("osd").map_or("", |d| d.name), |a| super::go(a, "osd")).words("osd overlay");
