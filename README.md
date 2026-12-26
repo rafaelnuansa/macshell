@@ -34,21 +34,46 @@ Goals, in order: it works, it looks and feels like macOS, it is light on RAM and
 
 ## Install
 
+### Online (one command)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rafaelnuansa/macshell/main/get.sh | sh
+```
+
+This downloads macshell to `~/.local/src/macshell` (or updates it) and starts the installer.
+Inside niri it opens the graphical installer; in a terminal it asks in the terminal. Want to read
+the script first? Download it, check it, then run it:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/rafaelnuansa/macshell/main/get.sh
+less get.sh
+sh get.sh
+```
+
+### From a clone
+
 ```sh
 git clone https://github.com/rafaelnuansa/macshell.git
 cd macshell
-./install.sh
+./install.sh        # terminal installer
+./gui/install-gui.sh   # graphical installer (needs zenity)
 ```
 
-The installer checks your system (Rust 1.85+, systemd, niri, jq), explains what it will do,
-asks before it changes anything, and shows a clear summary at the end. It asks for your sudo
-password once, before the long build.
+The installer also adds **macshell Installer** to your app menu, so you can install, update or
+remove macshell from there.
+
+### The installer
+
+It checks your system (Rust 1.85+, systemd, niri, jq), explains what it will do, asks before it
+changes anything, and shows a clear summary at the end. It asks for your sudo password once,
+before the long build.
 
 | Option | What it does |
 | --- | --- |
 | `./install.sh` | Install, or update an installed copy |
 | `./install.sh --greeter` | Also make macshell the login screen |
-| `./install.sh --uninstall` | Remove the program and service; your settings stay |
+| `./install.sh --no-start` | Install without starting it or enabling it at login |
+| `./install.sh --uninstall` | Remove the program, service and app menu entry; your settings stay |
 | `./install.sh --yes` | Answer yes to every question (for scripts) |
 | `./install.sh --dry-run` | Show every step without changing anything |
 

@@ -5,6 +5,7 @@
 #   ./install.sh --greeter     also make macshell the login screen (asks for sudo)
 #   ./install.sh --uninstall   remove the program and its service; keeps your settings
 #   ./install.sh --yes         answer yes to every question (for scripts)
+#   ./install.sh --no-start    install, but do not start macshell or enable it at login
 #   ./install.sh --dry-run     show what would happen, change nothing
 #   ./install.sh --help
 set -Eeuo pipefail
@@ -15,8 +16,9 @@ BIN=/usr/local/bin/macshell
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}/macshell
 NIRI_DIR=$HOME/.config/niri/macshell
 UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+LAUNCHER=${XDG_DATA_HOME:-$HOME/.local/share}/applications/macshell-installer.desktop
 
-MODE=install GREETER=0 YES=0 DRY=0
+MODE=install GREETER=0 YES=0 DRY=0 NO_START=0
 
 if [ -t 1 ]; then
     B=$'\e[1m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' C=$'\e[36m' N=$'\e[0m'
@@ -38,16 +40,21 @@ macshell installer
   ./install.sh --greeter     also make macshell the login screen (asks for sudo)
   ./install.sh --uninstall   remove the program and its service; keeps your settings
   ./install.sh --yes         answer yes to every question (for scripts)
+  ./install.sh --no-start    install, but do not start macshell or enable it at login
   ./install.sh --dry-run     show what would happen, change nothing
   ./install.sh --help        this text
 EOF
 }
 
-# Answers a yes/no question. With no terminal or --yes, takes the default.
+# Uses the graphical password prompt when the GUI installer sets SUDO_ASKPASS.
+sudo() { command sudo ${SUDO_ASKPASS:+-A} "$@"; }
+
+# Answers a yes/no question. --yes says yes to all; with no terminal, takes the default.
 ask() {
     local hint reply
     if [ "$2" = y ]; then hint="[Y/n]"; else hint="[y/N]"; fi
-    if [ "$YES" = 1 ] || [ ! -t 0 ]; then [ "$2" = y ]; return; fi
+    if [ "$YES" = 1 ]; then return 0; fi
+    if [ ! -t 0 ]; then [ "$2" = y ]; return; fi
     read -r -p "  $1 $hint " reply || reply=
     reply=${reply:-$2}
     [[ $reply =~ ^[yY] ]]
@@ -68,6 +75,7 @@ while [ $# -gt 0 ]; do
         --uninstall) MODE=uninstall ;;
         -y|--yes) YES=1 ;;
         --dry-run) DRY=1 ;;
+        --no-start) NO_START=1 ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
@@ -160,6 +168,30 @@ install_files() {
     run install -m 644 niri/macshell.service "$UNIT_DIR/"
     run systemctl --user daemon-reload
     ok "service installed"
+    install_launcher
+}
+
+# An app menu entry that opens the graphical installer, for updates and removal.
+install_launcher() {
+    if [ "$DRY" = 1 ]; then
+        echo "  (dry run) write $LAUNCHER"
+        return
+    fi
+    mkdir -p "$(dirname "$LAUNCHER")"
+    cat > "$LAUNCHER" <<EOF
+[Desktop Entry]
+Type=Application
+Name=macshell Installer
+Comment=Install, update or remove macshell
+Exec="$PWD/gui/install-gui.sh"
+Icon=$PWD/assets/logo.svg
+Terminal=false
+Categories=Settings;System;
+EOF
+    if command -v update-desktop-database >/dev/null; then
+        update-desktop-database "$(dirname "$LAUNCHER")" 2>/dev/null || true
+    fi
+    ok "installer added to your app menu"
 }
 
 finish() {
@@ -168,7 +200,9 @@ finish() {
     local default=n
     # Only offer a start when this is a niri session, where the shell can show up right away.
     if [ -n "${NIRI_SOCKET:-}" ]; then default=y; fi
-    if ask "Start macshell now and at every login?" "$default"; then
+    if [ "$NO_START" = 1 ]; then
+        echo "  Start it later with:  systemctl --user enable --now macshell"
+    elif ask "Start macshell now and at every login?" "$default"; then
         run systemctl --user enable macshell
         run systemctl --user restart macshell
         ok "macshell started"
@@ -215,6 +249,7 @@ uninstall_mode() {
     run systemctl --user daemon-reload || true
     run sudo rm -f "$BIN"
     run rm -rf "$DATA"
+    run rm -f "$LAUNCHER"
     ok "macshell is removed"
     warn "your niri files in $NIRI_DIR still start macshell; remove them if you no longer want it"
     if [ "$GREETER" = 1 ]; then
