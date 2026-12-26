@@ -28,7 +28,18 @@ CSS = """
 .credit { font-size: 9pt; opacity: 0.55; letter-spacing: 0.04em; }
 .log { font-family: monospace; font-size: 9pt; }
 .hello { font-size: 64pt; font-weight: 300; letter-spacing: -0.02em; }
+window.setup {
+    background: radial-gradient(circle at 30% 20%, #3b5bdb 0%, transparent 55%),
+                radial-gradient(circle at 80% 90%, #7048e8 0%, transparent 60%),
+                linear-gradient(160deg, #15203d, #1b1f3b);
+}
+.dot { min-width: 8px; min-height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.28); }
+.dot.active { min-width: 22px; background: rgba(255, 255, 255, 0.95); }
+.info { color: rgba(255, 255, 255, 0.7); }
 """
+
+# The pages after the greetings, in order: the dots at the bottom follow them.
+ORDER = ["welcome", "choose", "confirm", "progress", "done"]
 
 # Greetings shown one after another on the first screen, like the macOS setup assistant.
 GREETINGS = ["Hello", "Halo", "Bonjour", "Hola", "Hallo", "Ciao", "こんにちは", "你好",
@@ -64,7 +75,8 @@ def column(spacing=18, margin=32):
 
 class Installer(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="macshell installer", default_width=620, default_height=700)
+        super().__init__(application=app, title="macshell installer", default_width=1024, default_height=720)
+        self.add_css_class("setup")
         self.action = "install"
         self.running = False
         self.status = 0
@@ -80,18 +92,32 @@ class Installer(Adw.ApplicationWindow):
         self.hello_index = 0
         self.hello_timer = GLib.timeout_add(1100, self.next_hello)
 
-        header = Adw.HeaderBar()
-        title = Adw.WindowTitle(title="macshell", subtitle="by Rafael Nuansa")
-        header.set_title_widget(title)
-        about = Gtk.Button(icon_name="help-about-symbolic", tooltip_text="About")
+        # Like the macOS setup assistant: the whole screen, page dots at the bottom,
+        # and a small info button in the corner.
+        self.dots = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=28)
+        self.dot_items = []
+        for _ in ORDER:
+            dot = Gtk.Box(valign=Gtk.Align.CENTER)
+            dot.add_css_class("dot")
+            self.dots.append(dot)
+            self.dot_items.append(dot)
+        about = Gtk.Button(icon_name="help-about-symbolic", tooltip_text="About macshell",
+                           halign=Gtk.Align.END, valign=Gtk.Align.START, margin_top=14, margin_end=14)
+        about.add_css_class("flat")
+        about.add_css_class("info")
         about.connect("clicked", self.show_about)
-        header.pack_end(about)
 
-        view = Adw.ToolbarView()
-        view.add_top_bar(header)
-        view.set_content(self.stack)
-        self.set_content(view)
+        self.dots.set_visible(False)  # the greetings have no dots
+        overlay = Gtk.Overlay(child=self.stack)
+        overlay.add_overlay(self.dots)
+        overlay.add_overlay(about)
+        self.set_content(overlay)
+        self.set_decorated(False)
+        self.fullscreen()
         self.connect("close-request", self.on_close)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.on_key)
+        self.add_controller(keys)
 
     # Pages
 
@@ -242,8 +268,14 @@ class Installer(Adw.ApplicationWindow):
         return box
 
     def scroll(self, child):
-        clamp = Adw.Clamp(maximum_size=520, child=child)
-        return Gtk.ScrolledWindow(child=clamp, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        clamp = Adw.Clamp(maximum_size=560, child=child, valign=Gtk.Align.CENTER)
+        return Gtk.ScrolledWindow(child=clamp, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+
+    def on_key(self, _ctrl, keyval, _code, _state):
+        if keyval == Gdk.KEY_Escape and not self.running:
+            self.close()
+            return True
+        return False
 
     # Flow
 
@@ -251,6 +283,12 @@ class Installer(Adw.ApplicationWindow):
         if name == "confirm":
             self.fill_confirm()
         self.stack.set_visible_child_name(name)
+        self.dots.set_visible(name in ORDER)
+        for i, dot in enumerate(self.dot_items):
+            if name == ORDER[i]:
+                dot.add_css_class("active")
+            else:
+                dot.remove_css_class("active")
 
     def set_action(self, action):
         self.action = action
@@ -377,6 +415,8 @@ class InstallerApp(Adw.Application):
         provider.load_from_string(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        # The setup screen is dark on purpose, like the macOS setup assistant.
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
 
     def on_activate(self, _app):
         win = self.get_active_window() or Installer(self)
