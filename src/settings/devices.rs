@@ -134,6 +134,9 @@ pub fn sound(p: &mut Page) {
         let l = outs.clone();
         p.choice_by("Output device", names(&outs), outs.iter().position(|d| d.current), move |a, i| audio::choose_output(a, &l[i].name)).words("speaker headphones");
     }
+    const STEPS: [(f64, &str); 5] = [(0., "As the key says"), (1., "1%"), (2., "2%"), (5., "5%"), (10., "10%")];
+    p.pick("Step of the volume keys", "sound.step", 0., &STEPS).words("keyboard amount");
+    p.slide("Loudest allowed", "sound.limit", 100., (30., 100., 5.), "%").words("limit maximum hearing").note("For the keys and sliders of macshell");
     p.group("Input");
     p.slide_by("Input volume", mic * 100., (0., 100., 1.), "%", |a, v| audio::set_mic(a, v / 100.)).words("microphone");
     p.switch_by("Mute microphone", mic_muted, |a, on| audio::set_mic_mute(a, on, false));
@@ -307,6 +310,7 @@ fn one_display(p: &mut Page, o: &Value, count: usize, active: &[Value]) {
     }
     if p.a.s.bright.present && (display::built_in(o) || count == 1) {
         p.slide_by("Brightness", p.a.s.bright.level * 100., (1., 100., 1.), "%", |a, v| bright::set(a, v / 100., false));
+        p.pick("Step of the brightness keys", "display.step", 0., &[(0., "As the key says"), (1., "1%"), (2., "2%"), (5., "5%"), (10., "10%")]).words("keyboard amount");
     }
     let modes: Vec<Value> = o["modes"].as_array().cloned().unwrap_or_default();
     let size = |m: &Value| format!("{} × {}", m["width"], m["height"]);
@@ -328,7 +332,7 @@ fn one_display(p: &mut Page, o: &Value, count: usize, active: &[Value]) {
     if display::turn(o).ends_with("90") || display::turn(o).ends_with("270") {
         (w, h) = (h, w);
     }
-    let mut scales: Vec<f64> = [3., 2.5, 2., 1.75, 1.5, 1.25, 1.1, 1.].into_iter().filter(|s| *s == 1. || w.max(h) / s >= 960.).collect();
+    let mut scales: Vec<f64> = [3., 2.5, 2., 1.75, 1.5, 1.25, 1.1, 1., 0.9, 0.8, 0.75].into_iter().filter(|s| *s <= 1. || w.max(h) / s >= 960.).collect();
     if !scales.iter().any(|s| (s - scale).abs() < 0.01) {
         scales.push(scale);
         scales.sort_by(|a, b| b.total_cmp(a));

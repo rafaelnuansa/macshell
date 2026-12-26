@@ -106,6 +106,8 @@ pub struct Ui<'a> {
     pub(crate) want: Option<(u32, u32)>,
     pub(crate) again: bool,
     pub(crate) clip: Option<R>,
+    /// Times the size of all text
+    pub zoom: f32,
 }
 
 impl Ui<'_> {
@@ -195,7 +197,11 @@ impl Ui<'_> {
 
     // ---- shorthands; the font takes the theme's ink unless it has a colour
     fn inked(&self, f: Font) -> Font {
+        let f = self.sized(f);
         if f.color.is_some() { f } else { f.color(self.th.ink) }
+    }
+    fn sized(&self, f: Font) -> Font {
+        Font { size: f.size * self.zoom, line: f.line * self.zoom, ..f }
     }
     /// One line in the vertical middle of the box
     pub fn text(&mut self, b: R, s: &str, f: Font, al: Al) {
@@ -208,9 +214,11 @@ impl Ui<'_> {
         self.c.para(&mut self.g.text, x, y, w, s, f, lines, al)
     }
     pub fn width(&mut self, s: &str, f: Font) -> f32 {
+        let f = self.sized(f);
         self.g.text.width(s, f)
     }
     pub fn height(&mut self, s: &str, f: Font, w: f32, lines: u32) -> f32 {
+        let f = self.sized(f);
         self.g.text.measure(s, f, Some(w), lines).1
     }
     /// Material Symbols glyph
@@ -525,6 +533,14 @@ pub struct Key {
     pub repeat: bool,
 }
 
+thread_local!(static SPEED: std::cell::Cell<f32> = const { std::cell::Cell::new(1.) });
+/// How fast all animations run: `look.speed`
+pub fn set_speed(k: f32) {
+    SPEED.set(k.clamp(0.25, 3.));
+}
+pub fn speed() -> f32 {
+    SPEED.get()
+}
 #[derive(Clone, Copy, PartialEq)]
 pub enum Ease {
     Out,  // cubic
@@ -545,7 +561,7 @@ impl Tween {
         Tween { from: v, to: v, start: Instant::now(), dur: Duration::ZERO, ease: Ease::Out }
     }
     pub fn new(from: f32, to: f32, ms: u64, ease: Ease) -> Tween {
-        Tween { from, to, start: Instant::now(), dur: Duration::from_millis(ms), ease }
+        Tween { from, to, start: Instant::now(), dur: Duration::from_millis(ms).div_f32(speed()), ease }
     }
     /// Heads for another value from wherever it is now
     pub fn go(&mut self, to: f32, ms: u64, ease: Ease) {

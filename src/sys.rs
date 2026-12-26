@@ -84,13 +84,7 @@ pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
             let l = !a.theme.light;
             set_light(a, l);
         }
-        ["apps", "monitor"] => {
-            let best = ["missioncenter", "resources", "gnome-system-monitor", "plasma-systemmonitor"].into_iter().find(|c| crate::apps::on_path(c));
-            match best {
-                Some(c) => a.niri_spawn(&[c]),
-                None => a.niri_spawn(&["alacritty", "-e", "btop"]),
-            }
-        }
+        ["apps", "monitor"] => crate::monitor::open(a),
         ["apps", "update"] => a.niri_spawn(&["alacritty", "-e", "arch-update"]),
         ["apps", "shortcuts"] => a.niri("ShowHotkeyOverlay", json!(null)),
         // Click anywhere to copy that colour.

@@ -10,7 +10,7 @@ use zbus::zvariant::{Signature, Type};
 
 const IFACE: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
-const HISTORY: usize = 100;
+const HISTORY: usize = 100; // without a setting
 const PICTURES: usize = 30; // older entries lose theirs, to save memory
 const THUMB: u32 = 80;
 // Why a notification closed, as in the specification
@@ -176,7 +176,10 @@ impl Server {
             let muted = a.s.apps.lookup(if entry.is_empty() { &app_name } else { &entry }).is_some_and(|e| a.store.get("notifications", "muted").as_array().is_some_and(|l| l.iter().any(|m| *m == *e.id)));
             let d = Data { id, app_name, entry, icon_name, title, body, urgency, actions, resident, wait, picture: picture.map(Rc::new), ..Data::default() };
             // With the center open they appear there.
-            let popup = !muted && (!focus(a) && a.popup() != "notifications" || d.critical());
+            let popup = !muted && (!focus(a) && a.popup() != "notifications" || d.critical() && a.store.bool("notifications", "urgent", true));
+            if popup && a.store.bool("notifications", "sound", false) {
+                crate::app::run(&["pw-play", "/usr/share/sounds/freedesktop/stereo/message.oga"]);
+            }
             show(a, d, popup, !transient);
         });
         id
@@ -291,6 +294,7 @@ fn show(a: &mut App, mut d: Data, popup: bool, kept: bool) {
     }
     let (uid, live) = (d.uid, d.id > 0);
     let held = a.s.notify.hover == Some(d.group());
+    let most = a.store.num("notifications", "history", HISTORY as f64) as usize;
     let l = &mut a.s.notify.notes;
     l.insert(0, Note { data: Rc::new(d), kept, popup, live, timer: None });
     for n in l.iter_mut().skip(PICTURES) {
@@ -298,7 +302,7 @@ fn show(a: &mut App, mut d: Data, popup: bool, kept: bool) {
             d.picture = None;
         }
     }
-    let extra: Vec<u64> = l.iter().filter(|n| n.kept).skip(HISTORY).map(|n| n.data.uid).collect();
+    let extra: Vec<u64> = l.iter().filter(|n| n.kept).skip(most).map(|n| n.data.uid).collect();
     for e in extra {
         finish(a, e, EXPIRED, false);
     }
@@ -448,7 +452,7 @@ fn load_history(a: &mut App) {
     let text = std::fs::read_to_string(a.store.dir.join("notifications.json")).unwrap_or_default();
     let v: Value = serde_json::from_str(&text).unwrap_or_default();
     let week = now() - 7 * 86_400_000;
-    for i in v.as_array().into_iter().flatten().take(HISTORY) {
+    for i in v.as_array().into_iter().flatten().take(a.store.num("notifications", "history", HISTORY as f64) as usize) {
         let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
         let mut d = Data { time: i["timestamp"].as_f64().unwrap_or(0.) as i64, app_name: s("appName"), entry: s("desktopEntry"), icon_name: s("appIcon"), title: s("summary"), body: s("htmlBody"), urgency: i["urgency"].as_u64().unwrap_or(1) as u8, ..Data::default() };
         if d.time > week {

@@ -8,6 +8,12 @@ use std::collections::HashMap;
 /// What pages load while they are open
 #[derive(Default)]
 pub struct Data {
+    /// Copies of the settings, newest first
+    pub backups: Vec<String>,
+    /// Reset was clicked once
+    pub sure: bool,
+    /// The dot that shows the animation speed
+    pub demo: Option<crate::ui::Tween>,
     /// Connections: name, up, details
     pub net: Vec<(String, bool, Vec<(String, String)>)>,
     pub themes: Vec<String>,
@@ -93,15 +99,31 @@ pub fn windows(p: &mut Page) {
     p.choice_by("New windows open", ["A third", "Half", "Two thirds", "Full width"].map(String::from).to_vec(), l.iter().position(|x| (x - width).abs() < 0.01), move |a, i| set_window(a, "width", number(l[i]))).words("size default column");
     let alone = p.a.store.get("windows", "alone").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["layout", "always-center-single-column"]).is_some_and(|n| n.arg() != "false"));
     p.switch_by("Centre a window that is alone", alone, |a, on| set_window(a, "alone", on.into()));
+    let edge = setting(p, "windows", "struts", &["layout", "struts", "left"], 0.);
+    p.slide_by("Extra room at the sides", edge, (0., 80., 4.), " px", |a, v| set_window(a, "struts", number(v))).late().words("struts margin peek").note("To see the next window");
+    let tabs = p.a.store.get("windows", "tabbed").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["layout", "default-column-display"]).is_some_and(|n| n.arg() == "tabbed"));
+    p.switch_by("Stack columns as tabs", tabs, |a, on| set_window(a, "tabbed", on.into())).words("tabbed").note("For new columns");
+    let above = p.a.store.get("windows", "above").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["layout", "empty-workspace-above-first"]).is_some());
+    p.switch_by("Empty workspace before the first", above, |a, on| set_window(a, "above", on.into()));
     p.group("Focus and effects");
     let ring = setting(p, "windows", "ring", &["layout", "focus-ring", "width"], 0.);
-    p.slide_by("Ring around the active window", ring, (0., 8., 1.), " px", |a, v| set_window(a, "ring", number(v))).late().words("border focus").note("In the accent colour; 0 is none");
+    p.slide_by("Ring around the active window", ring, (0., 8., 1.), " px", |a, v| set_window(a, "ring", number(v))).late().words("border focus").note("0 is none");
+    let kind = p.a.store.str("windows", "ringColor", "accent").to_string();
+    let at = match kind.as_str() { "accent" => 0, "gradient" => 1, _ => 2 };
+    p.choice_by("Ring colour", ["Accent", "Gradient", "Custom"].map(String::from).to_vec(), Some(at), |a, i| set_window(a, "ringColor", ["accent", "gradient", "#ff9f0a"][i].into())).off(ring == 0.).words("color border");
+    if at == 2 && ring > 0. {
+        super::shell::color(p, "Custom ring colour", &kind, |a, c| set_window(a, "ringColor", c.into()));
+    }
     let shadow = p.a.store.get("windows", "shadow").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["layout", "shadow", "on"]).is_some());
     p.switch_by("Shadows", shadow, |a, on| set_window(a, "shadow", on.into()));
     let soft = setting(p, "windows", "softness", &["layout", "shadow", "softness"], 30.);
     p.slide_by("Shadow size", soft, (5., 80., 5.), " px", |a, v| set_window(a, "softness", number(v))).late().off(!shadow).words("softness");
     let blur = setting(p, "windows", "blur", &["blur", "passes"], 3.);
     p.slide_by("Blur strength", blur, (0., 6., 1.), "", |a, v| set_window(a, "blur", number(v))).late().words("glass transparency background").note("Behind menus, the bar and the Dock; 0 is none");
+    let sat = setting(p, "windows", "saturation", &["blur", "saturation"], 1.5);
+    p.slide_by("Blur colour", sat * 100., (0., 300., 25.), "%", |a, v| set_window(a, "saturation", number(v / 100.))).late().off(blur == 0.).words("saturation vivid");
+    let noise = setting(p, "windows", "noise", &["blur", "noise"], 0.02);
+    p.slide_by("Blur grain", (noise * 100.).round(), (0., 20., 1.), "%", |a, v| set_window(a, "noise", number(v / 100.))).late().off(blur == 0.).words("noise frosted");
     let dim = p.a.store.num("windows", "inactive", 100.) as f32;
     p.slide_by("Opacity of inactive windows", dim, (50., 100., 5.), "%", |a, v| set_window(a, "inactive", number(v))).late().words("transparency dim");
     let speed = setting(p, "windows", "slowdown", &["animations", "slowdown"], 1.);
@@ -128,6 +150,10 @@ fn set_window(a: &mut App, key: &str, v: Value) {
     a.set("windows", key, v);
     write_windows(a);
 }
+/// The other end of the gradient: the accent with its channels turned
+fn ring_end(c: Col) -> Col {
+    Col(c.2, c.0, c.1, 1.)
+}
 /// Also when the accent changed, which colours the ring
 pub fn write_windows(a: &mut App) {
     let accent = a.theme.primary.to_hex();
@@ -144,8 +170,23 @@ pub fn write_windows(a: &mut App) {
     }
     match w["ring"].as_f64() {
         Some(0.) => t += "    focus-ring { off; }\n",
-        Some(n) => t += &format!("    focus-ring {{\n        on\n        width {n}\n        active-color \"#{accent:06x}\"\n    }}\n"),
+        Some(n) => {
+            let color = match w["ringColor"].as_str() {
+                Some("gradient") => format!("active-gradient from=\"#{accent:06x}\" to=\"#{:06x}\" angle=45", ring_end(a.theme.primary).to_hex()),
+                own => format!("active-color \"#{:06x}\"", own.and_then(crate::skins::hex).map_or(accent, |c| c.to_hex())),
+            };
+            t += &format!("    focus-ring {{\n        on\n        width {n}\n        {color}\n    }}\n");
+        }
         None => {}
+    }
+    if let Some(n) = w["struts"].as_f64() {
+        t += &format!("    struts {{ left {n}; right {n}; }}\n");
+    }
+    if let Some(on) = w["tabbed"].as_bool() {
+        t += &format!("    default-column-display \"{}\"\n", if on { "tabbed" } else { "normal" });
+    }
+    if let Some(on) = w["above"].as_bool() {
+        t += &format!("    empty-workspace-above-first {on}\n");
     }
     if let Some(on) = w["alone"].as_bool() {
         t += &format!("    always-center-single-column {on}\n");
@@ -160,8 +201,13 @@ pub fn write_windows(a: &mut App) {
     t += "}\n";
     match w["blur"].as_f64() {
         Some(0.) => t += "blur { off; }\n",
-        Some(n) => t += &format!("blur {{ on; passes {n}; }}\n"),
-        None => {}
+        n => {
+            let part = |k: &str, v: Option<f64>| v.map_or(String::new(), |v| format!("{k} {v}; "));
+            let l = part("passes", n) + &part("saturation", w["saturation"].as_f64()) + &part("noise", w["noise"].as_f64());
+            if !l.is_empty() {
+                t += &format!("blur {{ {}{l}}}\n", if n.is_some() { "on; " } else { "" });
+            }
+        }
     }
     if let Some(on) = w["corner"].as_bool() {
         t += &format!("gestures {{ hot-corners {{ {}; }}; }}\n", if on { "top-left" } else { "off" });
@@ -174,8 +220,15 @@ pub fn write_windows(a: &mut App) {
         Some(n) => t += &format!("animations {{\n    on\n    slowdown {n}\n}}\n"),
         None => {}
     }
-    if let Some(n) = w["pointer"].as_f64() {
-        t += &format!("cursor {{ xcursor-size {n}; }}\n");
+    let mut cursor = w["pointer"].as_f64().map_or(String::new(), |n| format!("xcursor-size {n}; "));
+    if let Some(on) = w["hideTyping"].as_bool() {
+        cursor += &format!("hide-when-typing {on}; ");
+    }
+    if let Some(n) = w["hideIdle"].as_f64().filter(|n| *n > 0.) {
+        cursor += &format!("hide-after-inactive-ms {}; ", n * 1000.);
+    }
+    if !cursor.is_empty() {
+        t += &format!("cursor {{ {cursor}}}\n");
     }
     if let Some(n) = w["inactive"].as_f64().filter(|n| *n < 100.) {
         t += &format!("window-rule {{\n    match is-focused=false\n    opacity {}\n}}\n", n / 100.);
@@ -326,6 +379,11 @@ pub fn input(p: &mut Page) {
     p.group("Pointer");
     let size = setting(p, "windows", "pointer", &["cursor", "xcursor-size"], 24.);
     p.slide_by("Pointer size", size, (16., 64., 4.), " px", |a, v| set_window(a, "pointer", number(v))).late().words("cursor").note("Apps that are open follow when started again");
+    let typing = p.a.store.get("windows", "hideTyping").as_bool().unwrap_or_else(|| kdl::last(&p.a.s.settings.data.config, &["cursor", "hide-when-typing"]).is_some_and(|n| n.arg() != "false"));
+    p.switch_by("Hide while typing", typing, |a, on| set_window(a, "hideTyping", on.into())).words("cursor pointer");
+    let idle = p.a.store.num("windows", "hideIdle", 0.);
+    let l = [0., 1., 3., 5., 10.];
+    p.choice_by("Hide when it rests", ["Never", "1 s", "3 s", "5 s", "10 s"].map(String::from).to_vec(), l.iter().position(|x| *x == idle), move |a, i| set_window(a, "hideIdle", number(l[i] as f32))).words("cursor pointer inactive");
     for (k, name) in POINTER {
         let on = kdl::last(&p.a.s.settings.data.config, &["input", k]).is_some();
         p.switch_by(name, on, move |a, on| write_input(a, Some((k, on)))).words("mouse cursor");

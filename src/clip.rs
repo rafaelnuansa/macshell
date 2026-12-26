@@ -19,9 +19,26 @@ pub struct Entry {
 /// How many entries are shown at once
 pub const SHOWN: usize = 30;
 
-/// Follows the setting clipboard.history; call it again after changing that.
+/// The program that listens has its limit from the start, so it starts again.
+pub fn changed(a: &mut App) {
+    if let Some(mut c) = a.s.clip.watcher.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    start(a);
+}
+/// Forgets everything that was copied
+pub fn wipe(a: &mut App) {
+    a.bg(|| output(&["cliphist", "wipe"]).1, |a, ok| {
+        (a.s.clip.entries, a.s.clip.read) = (None, None);
+        a.s.clip.thumbs.clear();
+        crate::osd::toast(a, if ok { "Clipboard history cleared" } else { "Could not clear it" }, "", !ok);
+    });
+}
+/// Follows the setting clipboard.history.
 pub fn start(a: &mut App) {
     let on = a.store.bool("clipboard", "history", true);
+    let most = a.store.num("clipboard", "max", 200.).to_string();
     let s = &mut a.s.clip;
     if !on {
         if let Some(mut c) = s.watcher.take() {
@@ -31,7 +48,7 @@ pub fn start(a: &mut App) {
     }
     if on && s.watcher.is_none() {
         let mut c = Command::new("wl-paste");
-        c.args(["--watch", "cliphist", "-max-items", "200", "store"]).stdin(Stdio::null()).stdout(Stdio::null());
+        c.args(["--watch", "cliphist", "-max-items", &most, "store"]).stdin(Stdio::null()).stdout(Stdio::null());
         // Ends together with the shell, however that ends
         unsafe {
             c.pre_exec(|| {

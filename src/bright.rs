@@ -66,7 +66,7 @@ pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
         ["down", n] => (-1., n),
         _ => return None,
     };
-    let v = (a.s.bright.level * 100.).round() + by * n.parse::<f32>().ok()?;
+    let v = (a.s.bright.level * 100.).round() + by * a.store.get("display", "step").as_f64().filter(|n| *n > 0.).map_or(n.parse::<f32>().ok()?, |n| n as f32);
     set(a, v / 100., true);
     Some(String::new())
 }

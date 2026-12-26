@@ -1,6 +1,7 @@
 //! The Settings window. A page is a function that lists its rows, e.g.
 //! `p.switch("Magnification", "dock.magnify", true)`; drawing, the keyboard and the search
 //! follow from that. To add a page, write such a function and give it a line in `PAGES`.
+mod advanced;
 mod devices;
 mod look;
 mod pictures;
@@ -39,7 +40,7 @@ impl Def {
         Def { parent: Some(parent), ..self }
     }
 }
-pub static PAGES: [Def; 25] = [
+pub static PAGES: [Def; 26] = [
     page("appearance", "Appearance", "contrast", "dark light accent colour color theme themes font corners nord dracula gruvbox catppuccin material", look::appearance).load(look::load_themes).head("Desktop"),
     page("wallpaper", "Wallpaper", "wallpaper", "background picture desktop", pictures::build).load(pictures::load),
     page("bar", "Bar", "toolbar", "menu bar panel top bottom position floating items widgets", shell::bar),
@@ -64,6 +65,7 @@ pub static PAGES: [Def; 25] = [
     page("lock", "Lock Screen", "lock", "sleep idle password login", system::lock),
     page("apps", "Default Apps", "apps", "browser mail open with", system::apps).load(system::load_apps),
     page("startup", "Login Items", "rocket_launch", "autostart start open at login", system::startup).load(system::load_startup),
+    page("advanced", "Advanced", "tune", "animation speed backup restore reset export import json", advanced::page).load(advanced::load),
     page("about", "About", "info", "version computer memory disk", system::about).load(system::load_about),
 ];
 
@@ -1114,8 +1116,8 @@ fn height(a: &App, ui: &mut Ui, row: &Row, w: f32) -> f32 {
             lines as f32 * (size.1 + 34.) + 14.
         }
         _ if row.note.is_empty() => 42.,
-        // A switch leaves the text all the width `draw_row` allows.
-        k => 30. + ui.height(&row.note, font(11.5), w * if matches!(k, Kind::Switch(..)) { 0.62 } else { 0.55 }, 0).max(15.) + 6.,
+        // A switch leaves the text all the width `draw_row` allows, a slider the least.
+        k => 30. + ui.height(&row.note, font(11.5), w * match k { Kind::Switch(..) => 0.62, Kind::Slide { .. } | Kind::Choice(..) => 0.42, _ => 0.55 }, 0).max(15.) + 6.,
     }
 }
 fn tile_grid(n: usize, tw: f32, w: f32) -> (usize, usize) {

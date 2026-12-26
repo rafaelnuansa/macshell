@@ -255,7 +255,8 @@ impl Look {
         let st = STYLES.iter().find(|s| s.id == id).unwrap_or(&STYLES[0]);
         Look {
             style: st.id.into(),
-            percent: a.store.str("battery", "percent", st.percent).into(),
+            // No room beside it in a bar at the side
+            percent: match a.store.str("battery", "percent", st.percent) { "beside" if crate::bar::side().is_some() => "hidden", p => p }.into(),
             color: a.store.str("battery", "color", st.color).into(),
             scale: match a.store.str("battery", "size", "medium") { "small" => 0.88, "large" => 1.12, _ => 1. },
             low: a.store.num("battery", "low", 20.) as u8,
@@ -404,7 +405,8 @@ pub fn draw(ui: &mut Ui, l: &Look, s: &Sample, x: f32, cy: f32) {
     let nub = |ui: &mut Ui, h: f32, gap: f32, c: Col| ui.c.rect(r(b.right() + gap, snap(b.cy() - h / 2.), tip - gap, h), (tip - gap) / 2., c);
     // Number and bolt in the middle of the body
     let content = |ui: &mut Ui, size: f32, c: Col| {
-        let f = font(size).bold().color(c);
+        // The body does not grow with the text of the bar.
+        let f = font(size / ui.zoom).bold().color(c);
         let text = if l.inside() { s.level.to_string() } else { String::new() };
         let tw = if text.is_empty() { 0. } else { ui.width(&text, f) };
         let bh = (size * 1.02).round();
@@ -452,7 +454,7 @@ pub fn draw(ui: &mut Ui, l: &Look, s: &Sample, x: f32, cy: f32) {
             if s.charging || (s.plugged && !l.inside()) {
                 bolt(ui, b.mid(7.5 * k, 11. * k), fill);
             } else if l.inside() {
-                ui.text(b, &s.level.to_string(), font(if s.level > 99 { 7. } else { 9. } * k).bold(), Al::Center);
+                ui.text(b, &s.level.to_string(), font(if s.level > 99 { 7. } else { 9. } * k / ui.zoom).bold(), Al::Center);
             }
         }
         "vertical" => {

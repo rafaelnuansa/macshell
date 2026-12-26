@@ -82,6 +82,37 @@ pub fn list(a: &App, out: &str) -> Vec<Workspace> {
     v.sort_by_key(|w| w.idx);
     v
 }
+/// Scrolling goes to the next workspace, one for each notch.
+pub fn wheel(a: &mut App, out: &str, dy: f32) {
+    let s = &mut a.s.spaces;
+    if s.wheel * dy < 0. { s.wheel = 0. }
+    s.wheel += dy;
+    if s.wheel.abs() >= 48. {
+        let d = s.wheel.signum() as i32;
+        s.wheel = 0.;
+        let l = list(a, out);
+        if let Some(n) = l.iter().position(|w| w.active).and_then(|i| l.get((i as i32 + d) as usize)) {
+            a.focus_space(n.id);
+        }
+    }
+}
+/// In a bar at the side: a dot or capsule each, under one another from `y`. Returns the height.
+pub fn column(a: &mut App, ui: &mut Ui, y: f32) -> f32 {
+    let look = Look::of(a);
+    let spaces: Vec<Workspace> = list(a, &ui.out).into_iter().filter(|w| look.empty || w.active || w.urgent || !a.windows_of(w.id).is_empty()).collect();
+    let mut at = y;
+    for ws in spaces {
+        let used = !a.windows_of(ws.id).is_empty();
+        let b = r(0., at, ui.w, if ws.active { 32. } else { 18. });
+        let (id, active, th) = (ws.id, ws.active, ui.th);
+        let over = ui.press(b, move |a, n| if n == 3 { a.niri("ToggleOverview", serde_json::json!(null)) } else if !active { a.focus_space(id) });
+        let d = b.mid(if over { 11. } else { 9. }, if ws.active { 26. } else if over { 11. } else { 9. });
+        let c = if ws.urgent { th.red } else if ws.active || look.rainbow { look.color(ws.idx, &th) } else { th.ink.a(if used { 0.6 } else { 0.3 }) };
+        ui.c.rect(d, if look.shape == "square" { 2. } else { d.w / 2. }, c);
+        at += b.h + look.gap;
+    }
+    at - y
+}
 pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     let look = Look::of(a);
     let spaces: Vec<Workspace> = list(a, &ui.out).into_iter().filter(|w| look.empty || w.active || w.urgent || !a.windows_of(w.id).is_empty()).collect();
@@ -114,22 +145,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     let total = slots.iter().map(|s| s.w + look.gap).sum::<f32>();
     let left = right - total;
     let out = ui.out.clone();
-    ui.scroll(r(left, 0., total, height()), move |a, dy| {
-        if !a.store.bool("spaces", "wheel", true) {
-            return;
-        }
-        let s = &mut a.s.spaces;
-        if s.wheel * dy < 0. { s.wheel = 0. }
-        s.wheel += dy;
-        if s.wheel.abs() >= 48. {
-            let d = s.wheel.signum() as i32;
-            s.wheel = 0.;
-            let l = list(a, &out);
-            if let Some(n) = l.iter().position(|w| w.active).and_then(|i| l.get((i as i32 + d) as usize)) {
-                a.focus_space(n.id);
-            }
-        }
-    });
+    ui.scroll(r(left, 0., total, height()), move |a, dy| if a.store.bool("spaces", "wheel", true) { wheel(a, &out, dy) });
     let mut x = left;
     for s in slots {
         let b = r(x, 0., s.w, height());

@@ -182,7 +182,7 @@ fn pactl(a: &mut App, of: fn(&mut App) -> &mut Latest, cmd: &'static str, dev: &
     write(a, of, move || drop(output(&["pactl", cmd, dev, &v])));
 }
 pub fn set_volume(a: &mut App, v: f32, osd: bool) {
-    let v = v.clamp(0., 1.);
+    let v = v.clamp(0., (a.store.num("sound", "limit", 100.) as f32 / 100.).clamp(0.1, 1.));
     a.s.audio.volume = v;
     pactl(a, |a| &mut a.s.audio.out, "set-sink-volume", "@DEFAULT_SINK@", v);
     if osd {
@@ -256,8 +256,11 @@ pub fn device_icon(d: &Device) -> &'static str {
 }
 pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
     match args {
-        ["up", n] => step(a, n.parse::<f32>().ok()? / 100.),
-        ["down", n] => step(a, -n.parse::<f32>().ok()? / 100.),
+        [way @ ("up" | "down"), n] => {
+            // The setting goes before what the key says.
+            let by = a.store.get("sound", "step").as_f64().filter(|n| *n > 0.).map_or(n.parse::<f32>().ok()?, |n| n as f32) / 100.;
+            step(a, if *way == "up" { by } else { -by });
+        }
         ["mute"] => set_mute(a, !a.s.audio.muted, true),
         ["micmute"] => set_mic_mute(a, !a.s.audio.mic_muted, true),
         ["nextOutput"] => {

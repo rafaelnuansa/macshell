@@ -8,6 +8,7 @@ mod icons;
 mod ipc;
 mod menu;
 mod menus;
+mod monitor;
 mod niri;
 mod spaces;
 mod store;
@@ -57,6 +58,7 @@ pub struct State {
     pub apps: apps::Apps,
     pub bar: bar::State,
     pub menu: menu::State,
+    pub monitor: monitor::State,
     pub dock: dock::State,
     pub spaces: spaces::State,
     pub sys: sys::State,
@@ -143,6 +145,7 @@ pub fn setting_changed(a: &mut App, section: &str) {
         "battery" => greeter::publish(a),
         "stats" => stats::update(a),
         "ai" => ai::changed(a),
+        "clipboard" => clip::changed(a),
         "lock" => {
             lock::settings_changed(a);
             greeter::publish(a);
@@ -179,6 +182,7 @@ pub fn niri_changed(a: &mut App, before: &[niri::Window]) {
 /// The compositor closed one of our normal windows.
 pub fn window_closing(a: &mut App, name: &str) {
     match name {
+        "monitor" => monitor::closing(a),
         "notes" => notes::closing(a),
         "settings" => settings::closing(a),
         _ => {}

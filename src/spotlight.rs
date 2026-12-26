@@ -241,7 +241,9 @@ fn rebuild(a: &mut App, reset: bool) {
 fn build(a: &mut App) -> Vec<Row> {
     let q = a.s.spotlight.input.text.trim().to_string();
     let mut out = vec![];
-    let mut add = |title, l: Vec<Hit>| if !l.is_empty() {
+    let off: Vec<String> = a.store.get("spotlight", "off").as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+    let all = matches!(a.s.spotlight.mode, All);
+    let mut add = |title: &'static str, l: Vec<Hit>| if !l.is_empty() && !(all && off.iter().any(|o| o == title)) {
         out.push(Row::Head(title));
         out.extend(l.into_iter().map(Row::Hit));
     };
@@ -281,8 +283,8 @@ fn build(a: &mut App) -> Vec<Row> {
             }
             let more = q.chars().count() > 1;
             let mut apps = apps(a, &q);
-            apps.truncate(6);
-            let mut acts = if more { actions(&q) } else { vec![] };
+            apps.truncate(a.store.num("spotlight", "apps", 6.) as usize);
+            let mut acts = if more && !off.iter().any(|o| o == "Actions") { actions(&q) } else { vec![] };
             acts.truncate(3);
             if let Some(v) = &a.s.spotlight.sum {
                 add("Calculator", vec![Hit { key: "calc".into(), icon: "accessories-calculator".into(), name: v.clone(), sub: format!("{q} ="), tag: "Copy", big: true, run: Do::Copy(v.clone()) }]);

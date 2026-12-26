@@ -10,12 +10,16 @@ fn item_of(all: &[[String; 4]], id: &str) -> (String, String) {
 }
 pub fn bar(p: &mut Page) {
     p.group("Position and shape");
-    p.choice("Position", "bar.position", "top", &[("top", "Top"), ("bottom", "Bottom")]).words("place screen edge");
+    p.choice("Position", "bar.position", "top", &[("top", "Top"), ("bottom", "Bottom"), ("left", "Left"), ("right", "Right")]).words("place screen edge side vertical");
     p.choice("Style", "bar.style", "full", &[("full", "Full width"), ("floating", "Floating"), ("islands", "Islands"), ("pills", "Pills")]).words("shape rounded");
     let full = p.a.store.str("bar", "style", "full") == "full";
     p.slide("Space around it", "bar.margin", 6., (0., 24., 1.), " px").off(full).words("margin gap");
     p.slide("Corners", "bar.corner", 12., (0., 24., 1.), " px").off(full).words("radius round");
-    p.slide("Bar height", "bar.height", bar::HEIGHT, (26., 48., 2.), " px");
+    if bar::side().is_some() {
+        p.slide("Bar width", "bar.width", 48., (40., 64., 2.), " px");
+    } else {
+        p.slide("Bar height", "bar.height", bar::HEIGHT, (26., 48., 2.), " px");
+    }
     p.slide("Space between items", "bar.gap", 6., (0., 24., 1.), " px").words("gap");
     p.slide("Icon size", "bar.iconSize", 17., (12., 22., 1.), " px").note("Of the app icons in the bar");
 
@@ -23,6 +27,12 @@ pub fn bar(p: &mut Page) {
     p.choice("Bar colour", "bar.color", "theme", &[("theme", "Theme"), ("accent", "Accent"), ("black", "Black")]).words("background");
     p.slide("Bar opacity", "bar.opacity", 43., (0., 100., 5.), "%").words("transparency");
     p.choice("Text colour", "bar.ink", "auto", &[("auto", "Automatic"), ("light", "Light"), ("dark", "Dark")]).words("ink icons");
+
+    p.switch("Line at the edge", "bar.line", false).off(!full).words("border separator");
+    p.group("Text and use");
+    p.slide("Text size", "bar.textSize", 100., (85., 120., 5.), "%").words("font larger smaller");
+    p.choice("Scrolling on the bar", "bar.scroll", "none", &[("none", "Nothing"), ("spaces", "Workspaces"), ("volume", "Volume"), ("brightness", "Brightness")]).words("mouse wheel").note("Where no item takes it");
+    screens(p, "bar");
 
     let all = plugins::all(p.a);
     for (z, title) in bar::ZONES.iter().zip(["Left side", "Middle", "Right side"]) {
@@ -50,6 +60,23 @@ pub fn bar(p: &mut Page) {
         // Saves, and lets the bar follow
         a.set("bar", "position", "top".into());
     }).note("Back to how it was at first, with the plugins it came with").words("default");
+}
+/// With several screens, a switch for each one
+fn screens(p: &mut Page, part: &'static str) {
+    let l: Vec<String> = p.a.outs.iter().map(|o| o.name.clone()).collect();
+    if l.len() < 2 {
+        return;
+    }
+    for o in l {
+        let label = p.a.s.display.list.iter().find(|d| crate::display::name(d) == o).map_or(o.clone(), crate::display::label);
+        p.switch_by(format!("Show on {label}"), !bar::hidden_on(p.a, part, &o), move |a, on| {
+            let mut off: Vec<String> = a.store.get(part, "off").as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).filter(|x| *x != o).collect();
+            if !on {
+                off.push(o.clone());
+            }
+            a.set(part, "off", json!(off));
+        }).words("monitor display screen");
+    }
 }
 /// Name, shape, fill, label, colour, icons on all
 type Preset = (&'static str, &'static str, &'static str, &'static str, &'static str, bool);
@@ -139,6 +166,7 @@ pub fn stats(p: &mut Page) {
     p.choice("Memory as", "stats.memory", "percent", &[("percent", "Percentage"), ("used", "Gigabytes")]).words("ram");
     p.choice("Most active by", "stats.top", "cpu", &[("cpu", "Processor"), ("ram", "Memory")]).words("menu programs");
     p.pick("Update every", "stats.every", 3., &[(1., "1 s"), (2., "2 s"), (3., "3 s"), (5., "5 s"), (10., "10 s")]).words("interval refresh").note("Less often saves a little power");
+    p.pick("Window updates every", "stats.monitorEvery", 2., &[(1., "1 s"), (2., "2 s"), (5., "5 s")]).words("activity monitor interval");
     p.button("Activity Monitor", "Open", |a| crate::sys::ipc(a, &["apps", "monitor"]).map_or((), drop));
 }
 pub fn ai(p: &mut Page) {
@@ -189,6 +217,11 @@ pub fn dock(p: &mut Page) {
     p.choice("Mark of open apps", "dock.mark", "dot", &[("dot", "Dot"), ("line", "Line"), ("none", "None")]).words("indicator running");
     p.group("");
     p.switch("Show running apps", "dock.running", true).note("Also those that are not kept in the Dock");
+    p.switch("Show the Trash", "dock.trash", true).words("bin");
+    p.switch("Names under the pointer", "dock.names", true).words("label tooltip");
+    p.switch("Bounce while an app opens", "dock.bounce", true).words("animation launch");
+    p.choice("Middle click", "dock.middle", "new", &[("new", "New window"), ("close", "Close all windows")]).words("mouse button");
+    screens(p, "dock");
     p.group("Kept in the Dock");
     let pins = dock::pins(p.a);
     let list = pins.iter().map(|k| {
@@ -232,6 +265,9 @@ pub fn notifications(p: &mut Page) {
     p.group("");
     p.switch("Focus", "notifications.focus", false).words("do not disturb silence").note("Banners stay hidden; everything still lands in Notification Center");
     p.switch("Hide previews", "notifications.hidePreviews", false).words("privacy").note("Show the text of a banner only under the pointer");
+    p.switch("Urgent ones come through Focus", "notifications.urgent", true).words("critical");
+    p.switch("Sound", "notifications.sound", false).words("audio alert").note("With each banner");
+    p.pick("Keep in Notification Center", "notifications.history", 100., &[(25., "25"), (50., "50"), (100., "100"), (200., "200")]).words("history");
     p.group("Focus schedule");
     p.switch("Turn on by itself", "notifications.schedule", false).words("focus schedule night do not disturb").then(super::minute);
     if p.a.store.bool("notifications", "schedule", false) {
@@ -268,8 +304,24 @@ pub fn spotlight(p: &mut Page) {
     p.slide("Distance from the top", "spotlight.topPercent", 22., (5., 50., 1.), "%").words("position");
     const SITES: [(&str, &str); 5] = [("https://www.google.com/search?q=%s", "Google"), ("https://duckduckgo.com/?q=%s", "DuckDuckGo"), ("https://www.bing.com/search?q=%s", "Bing"), ("https://search.brave.com/search?q=%s", "Brave"), ("https://www.startpage.com/sp/search?query=%s", "Startpage")];
     p.choice("Web search", "spotlight.webSearchUrl", SITES[0].0, &SITES).words("google engine");
+    p.pick("Apps in the results", "spotlight.apps", 6., &[(3., "3"), (6., "6"), (9., "9"), (12., "12")]);
+    p.group("Search in");
+    let off: Vec<String> = p.a.store.get("spotlight", "off").as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+    for (id, icon) in [("Calculator", "calculate"), ("Actions", "bolt"), ("Settings", "settings"), ("Folders", "folder"), ("Files", "description"), ("Web", "travel_explore")] {
+        let l = off.clone();
+        p.switch_by(id, !off.iter().any(|o| o == id), move |a, on| {
+            let mut l = l.clone();
+            l.retain(|o| o != id);
+            if !on {
+                l.push(id.into());
+            }
+            a.set("spotlight", "off", json!(l));
+        }).icon(icon).words("spotlight results");
+    }
     p.group("Clipboard");
     p.switch("Clipboard history", "clipboard.history", true).note("Keeps what you copy, so Spotlight can bring it back");
+    p.pick("Remember", "clipboard.max", 200., &[(50., "50 items"), (100., "100 items"), (200., "200 items"), (500., "500 items"), (1000., "1000 items")]).words("clipboard history length");
+    p.button("Everything copied so far", "Forget", crate::clip::wipe).words("clipboard clear wipe delete");
 }
 
 pub fn weather(p: &mut Page) {

@@ -11,29 +11,27 @@ pub struct State {
     /// Per window: what it shows or is about to, and pictures waiting to be drawn
     shown: HashMap<u32, Want>,
     ready: HashMap<u32, Frame>,
-    /// Per output: how bright it is behind the bar, at the top and the bottom, from left to right
-    bright: HashMap<String, [[f32; COLUMNS]; 2]>,
+    /// Per output: how bright it is along the top, bottom, left and right
+    bright: HashMap<String, [f32; 4]>,
 }
-const COLUMNS: usize = 16;
-/// Brightness behind the bar around `x`, of a screen `w` wide
-pub fn behind(a: &App, out: &str, x: f32, w: f32, bottom: bool) -> Option<f32> {
-    let i = ((x / w * COLUMNS as f32) as usize).min(COLUMNS - 1);
-    a.s.wallpaper.bright.get(out).map(|b| b[bottom as usize][i])
+/// Brightness behind a bar at that edge
+pub fn behind(a: &App, out: &str, edge: usize) -> Option<f32> {
+    a.s.wallpaper.bright.get(out).map(|b| b[edge])
 }
-fn brightness(p: &Pixmap) -> [[f32; COLUMNS]; 2] {
+fn brightness(p: &Pixmap) -> [f32; 4] {
     let (w, h) = (p.width() as usize, p.height() as usize);
-    let rows = h.min(40);
-    [0, h - rows].map(|y0| std::array::from_fn(|i| {
+    let (rows, cols) = (h.min(40), w.min(56));
+    [(0..w, 0..rows), (0..w, h - rows..h), (0..cols, 0..h), (w - cols..w, 0..h)].map(|(xs, ys)| {
         let (mut sum, mut n) = (0., 0.);
-        for y in (y0..y0 + rows).step_by(4) {
-            for x in (i * w / COLUMNS..(i + 1) * w / COLUMNS).step_by(4) {
+        for y in ys.step_by(4) {
+            for x in xs.clone().step_by(4) {
                 let c = &p.data()[(y * w + x) * 4..]; // BGRA
                 sum += Col(c[2] as f32, c[1] as f32, c[0] as f32, 255.).brightness() / 255.;
                 n += 1.;
             }
         }
         if n > 0. { sum / n } else { 0. }
-    }))
+    })
 }
 #[derive(Clone, PartialEq, Debug)]
 struct Want {
@@ -65,12 +63,12 @@ pub fn outputs_changed(a: &mut App) {
 mod tests {
     use super::*;
     #[test]
-    fn columns() {
-        let mut p = Pixmap::new(160, 100).unwrap();
+    fn edges() {
+        let mut p = Pixmap::new(400, 200).unwrap();
         // White on the left half
-        p.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c.fill(if i % 160 < 80 { 255 } else { 0 }));
-        let b = brightness(&p);
-        assert!(b[0][0] > 0.99 && b[1][7] > 0.99 && b[0][8] < 0.01 && b[1][15] < 0.01);
+        p.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c.fill(if i % 400 < 200 { 255 } else { 0 }));
+        let [top, bottom, left, right] = brightness(&p);
+        assert!((top - 0.5).abs() < 0.01 && (bottom - 0.5).abs() < 0.01 && left > 0.99 && right < 0.01);
     }
 }
 /// The source for this theme, on screens without one of their own

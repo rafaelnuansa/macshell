@@ -13,21 +13,29 @@ pub const STYLES: [(&str, &str); 5] = [("icon", "Icon"), ("ring", "Ring"), ("gra
 const POINTS: usize = 12;
 
 #[derive(Default, Clone)]
-struct Raw {
-    at: Option<Instant>,
+pub struct Raw {
+    pub at: Option<Instant>,
     /// Ticks: busy, all
-    cpu: (u64, u64),
+    pub cpu: (u64, u64),
+    /// The same for each core
+    pub cores: Vec<(u64, u64)>,
     /// Bytes: in, out
-    net: (u64, u64),
+    pub net: (u64, u64),
     /// Bytes: used, total
-    mem: (u64, u64),
+    pub mem: (u64, u64),
     swap: (u64, u64),
-    disk: (u64, u64),
-    temp: Option<f32>,
+    pub disk: (u64, u64),
+    pub temp: Option<f32>,
     fan: Option<u32>,
     load: String,
-    /// Name -> ticks and bytes of all its processes; only read for the menu
-    procs: HashMap<String, (u64, u64)>,
+    /// Name -> all its processes; only read for the menu and the monitor
+    pub procs: HashMap<String, Procs>,
+}
+#[derive(Default, Clone)]
+pub struct Procs {
+    pub ticks: u64,
+    pub bytes: u64,
+    pub pids: Vec<i32>,
 }
 #[derive(Default)]
 pub struct State {
@@ -57,10 +65,11 @@ fn process(t: &str) -> Option<(&str, u64, u64)> {
     let n = |i: usize| f.get(i)?.parse::<u64>().ok();
     Some((t.get(from + 1..to)?, n(11)? + n(12)?, n(21)?))
 }
-fn read(procs: bool) -> Raw {
+pub fn read(procs: bool) -> Raw {
     let text = |p: &str| fs::read_to_string(p).unwrap_or_default();
     let list = |d: &str| fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path());
     let mut r = Raw { at: Some(Instant::now()), cpu: ticks(&text("/proc/stat")), load: text("/proc/loadavg").split(' ').take(3).collect::<Vec<_>>().join("  "), ..Raw::default() };
+    r.cores = text("/proc/stat").lines().skip(1).take_while(|l| l.starts_with("cpu")).map(ticks).collect();
     let mem = text("/proc/meminfo");
     let kb = |k: &str| mem.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix(':')?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0) * 1024;
     r.mem = (kb("MemTotal").saturating_sub(kb("MemAvailable")), kb("MemTotal"));
@@ -89,7 +98,9 @@ fn read(procs: bool) -> Raw {
         for d in list("/proc").filter(|d| d.file_name().is_some_and(|n| n.as_encoded_bytes()[0].is_ascii_digit())) {
             if let Some((name, t, m)) = fs::read_to_string(d.join("stat")).ok().as_deref().and_then(process) {
                 let e = r.procs.entry(name.into()).or_default();
-                *e = (e.0 + t, e.1 + m * page);
+                e.ticks += t;
+                e.bytes += m * page;
+                e.pids.extend(d.file_name().and_then(|n| n.to_str()?.parse::<i32>().ok()));
             }
         }
     }
@@ -130,7 +141,7 @@ pub fn update(a: &mut App) {
             let dt = from.elapsed().as_secs_f64();
             (s.down, s.up) = (new.net.0.saturating_sub(old.net.0) as f64 / dt, new.net.1.saturating_sub(old.net.1) as f64 / dt);
             s.top = if old.procs.is_empty() { vec![] } else {
-                new.procs.iter().map(|(n, p)| (n.clone(), old.procs.get(n).map_or(0., |o| p.0.saturating_sub(o.0) as f32 / all as f32), p.1)).collect()
+                new.procs.iter().map(|(n, p)| (n.clone(), old.procs.get(n).map_or(0., |o| p.ticks.saturating_sub(o.ticks) as f32 / all as f32), p.bytes)).collect()
             };
             for (id, ..) in METRICS {
                 let v = if id == "net" { Some((s.down + s.up) as f32) } else { share(s, id) };
@@ -174,10 +185,10 @@ pub fn there(a: &App, id: &str) -> bool {
     let r = &a.s.stats.raw;
     match id { "temp" => r.temp.is_some(), "fan" => r.fan.is_some(), "swap" => r.swap.1 > 0, _ => true }
 }
-fn gb(n: u64) -> String {
+pub fn gb(n: u64) -> String {
     format!("{:.1} GB", n as f64 / 1073741824.)
 }
-fn speed(n: f64) -> String {
+pub fn speed(n: f64) -> String {
     if n >= 999_500. { format!("{:.1} MB/s", n / 1e6) } else { format!("{:.0} KB/s", n / 1e3) }
 }
 fn degrees(a: &App, t: f32) -> String {
@@ -234,7 +245,9 @@ pub fn draw(a: &App, ui: &mut Ui, style: &str, x: f32, cy: f32, paint: bool) -> 
     let (gap, near, icon, size) = if small { (6., 2., 13., 11.) } else { (10., 4., 16., 13.) };
     let points = if small { POINTS / 2 } else { POINTS };
     let mut at = x;
-    for mut v in values(a) {
+    // A bar at the side has room for one.
+    let room = if bar::side().is_some() { 1 } else { METRICS.len() };
+    for mut v in values(a).into_iter().take(room) {
         if at > x {
             at += gap;
         }

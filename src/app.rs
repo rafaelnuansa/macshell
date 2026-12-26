@@ -540,16 +540,16 @@ impl App {
             again = false;
         } else {
             let mut g = self.gfx.take().expect("drawing inside a view");
-            let mut ui = Ui { c: Canvas::new(px, scale), g: &mut g, th: theme, win: id, out, w: lw, h: lh, mouse, down, focused, now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None };
+            let mut ui = Ui { c: Canvas::new(px, scale), g: &mut g, th: theme, win: id, out, w: lw, h: lh, mouse, down, focused, now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, zoom: 1. };
             view(self, &mut ui);
             again |= ui.again;
             if let Some(a) = closing {
                 ui.c.fade(a);
-            } else if ui.th.calm {
-            } else if let Some(k) = self.win(id).filter(|w| w.spec.fade > 0).map(|w| now.saturating_duration_since(w.opened).as_secs_f32() / 0.18).filter(|k| *k < 1.) {
+            } else if ui.th.calm || self.store.str("look", "popup", "slide") == "none" {
+            } else if let Some(k) = self.win(id).filter(|w| w.spec.fade > 0).map(|w| now.saturating_duration_since(w.opened).as_secs_f32() / 0.18 * speed()).filter(|k| *k < 1.) {
                 // Every popup comes the same way: it fades in while it settles into place.
                 let k = 1. - (1. - k).powi(3);
-                let from = if crate::bar::at_bottom() { -10. } else { 10. };
+                let from = if self.store.str("look", "popup", "slide") == "fade" { 0. } else if crate::bar::at_bottom() { -10. } else { 10. };
                 ui.c.shift((from * (k - 1.) * ui.c.s).round() as i32);
                 ui.c.fade(k);
                 again = true;
@@ -768,6 +768,7 @@ fn rounded(c: &CompositorState, boxes: &[(R, f32)]) -> Option<Region> {
 pub fn theme(s: &Store) -> Theme {
     let t = crate::skins::theme(s, s.bool("look", "light", false));
     set_round(t.round);
+    set_speed(s.num("look", "speed", 100.) as f32 / 100.);
     t
 }
 

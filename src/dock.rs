@@ -82,7 +82,9 @@ fn slots(a: &App, pins: &[String]) -> Vec<String> {
         v.push("|".into());
         v.extend(run);
     }
-    v.extend(["|".into(), "trash".into()]);
+    if a.store.bool("dock", "trash", true) {
+        v.extend(["|".into(), "trash".into()]);
+    }
     v
 }
 pub fn name_of(a: &mut App, key: &str) -> String {
@@ -121,7 +123,7 @@ pub fn update(a: &mut App) {
     edges(a, &mode);
     for o in outs {
         let busy = a.s.dock.docks.get(&o.name).is_some_and(|d| d.menu || d.drag.is_some());
-        let show = forced || busy || a.s.niri.overview || match mode.as_str() { "always" => true, "hidden" => false, _ => !covered(a, &o.name) };
+        let show = !crate::bar::hidden_on(a, "dock", &o.name) && (forced || busy || a.s.niri.overview || match mode.as_str() { "always" => true, "hidden" => false, _ => !covered(a, &o.name) });
         let open = a.s.dock.docks.get(&o.name).is_some_and(|d| a.is_open(d.win));
         if show && !open {
             a.s.dock.trash = std::fs::read_dir(format!("{}/.local/share/Trash/files", crate::sys::home())).map_or(0, |d| d.count());
@@ -373,7 +375,7 @@ fn view(a: &mut App, ui: &mut Ui) {
             (b.x, b.y) = (origin + d.1 - z / 2., (g.y + d.2 - z / 2.).min(g.y + PAD).max(0.));
         } else if let Some((_, since)) = a.s.dock.launching.get(key) {
             let t = since.elapsed().as_secs_f32();
-            if t < 9. && !th.calm {
+            if t < 9. && !th.calm && a.store.bool("dock", "bounce", true) {
                 let p = (t / 0.56).fract() * 2. - 1.;
                 b.y -= 26. * (1. - p * p);
                 ui.again();
@@ -396,7 +398,7 @@ fn view(a: &mut App, ui: &mut Ui) {
             let c = if long > 4. && here { th.primary } else { th.ink.a(if here { 1. } else { 0.6 }) };
             ui.c.rect(r(x + w / 2. - long / 2., g.y + bar_h - 8., long, 4.), 2., c);
         }
-        if hovered == Some(i) && (amount > 0.6 || !magnify) {
+        if hovered == Some(i) && a.store.bool("dock", "names", true) && (amount > 0.6 || !magnify) {
             label = Some((name_of(a, key), x + w / 2., g.y + PAD + size - z - 40.));
         } else if dragged.is_some() && out_of {
             label = Some(("Remove".into(), b.cx(), b.y - 32.));
@@ -472,7 +474,10 @@ fn pointer_event(a: &mut App, out: &str, e: Ev, origin: f32, size: f32) {
                 if at(x) == Some(k.clone()) {
                     match n {
                         1 => activate(a, &k),
-                        2 if special(&k).is_none() => launch(a, &k),
+                        2 if special(&k).is_none() => match a.store.str("dock", "middle", "new") {
+                            "close" => windows(a, &k).iter().for_each(|w| a.close_window(w.id)),
+                            _ => launch(a, &k),
+                        },
                         2 => activate(a, &k),
                         _ => {}
                     }

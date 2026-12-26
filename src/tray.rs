@@ -331,13 +331,18 @@ const SLOT: f32 = 26.;
 pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     let open = menu::is_open(a, "tray");
     let items: Vec<&Item> = a.s.tray.items.iter().filter(|i| i.look.as_ref().is_some_and(|l| !l.passive)).collect();
-    let left = right - SLOT * items.len() as f32;
+    // At the side they stand under one another, from `right` as the top.
+    let side = bar::side().is_some();
+    let count = items.len();
+    let left = if side { right } else { right - SLOT * count as f32 };
     for (n, i) in items.into_iter().enumerate() {
-        let (x, l) = (left + SLOT * n as f32, i.look.as_ref().unwrap());
+        let l = i.look.as_ref().unwrap();
+        let cell = if side { r(0., right + SLOT * n as f32, ui.w, SLOT) } else { r(left + SLOT * n as f32, 0., SLOT, bar::height()) };
+        let x = cell.x;
         let active = open && a.s.tray.open.as_ref() == Some(&i.id);
         let (id, id2, out, only) = (i.id.clone(), i.id.clone(), ui.out.clone(), l.menu_only);
         let has_menu = l.menu.is_some();
-        bar::button(ui, x, SLOT, active, move |a, n| {
+        bar::button_in(ui, cell, active, move |a, n| {
             let mine = menu::is_open(a, "tray") && a.s.tray.open.as_ref() == Some(&id);
             // Other popups end here too, as they do for a click anywhere else.
             a.close_popup();
@@ -357,12 +362,12 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
                 _ => open_menu(a, id.clone(), &out, x),
             }
         });
-        ui.scroll(r(x, 0., SLOT, bar::height()), move |a, dy| {
+        ui.scroll(cell, move |a, dy| {
             // Wheel units, where up is positive
             let d = (-dy / 48. * 120.) as i32;
             call(a, &id2, move |c, i| c.call_method(Some(i.owner.as_str()), i.path.as_str(), Some(ITEM), "Scroll", &(d, "vertical")), |_, _| {});
         });
-        let b = r(x, 0., SLOT, bar::height()).mid(bar::icon_size(a), bar::icon_size(a));
+        let b = cell.mid(bar::icon_size(a), bar::icon_size(a));
         let ink = ui.th.ink;
         if let (true, Some(p)) = (l.symbolic, &l.pixels) {
             let mut p = p.clone();
@@ -378,7 +383,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
             }
         }
     }
-    left
+    if side { SLOT * count as f32 } else { left }
 }
 
 // ---- menus

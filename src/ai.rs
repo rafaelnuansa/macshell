@@ -236,6 +236,8 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
     }
     let f = font(12.).medium();
     let (style, left) = (a.store.str("ai", "style", "numbers"), a.store.str("ai", "count", "used") == "left");
+    let side = bar::side().is_some();
+    let style = if side { "icon" } else { style };
     let main = a.store.str("ai", "main", "Claude");
     let list = &a.s.ai.providers;
     let limits = |p: &Provider| p.rows.iter().flatten().filter_map(|r| r.percent).take(2).collect::<Vec<f32>>();
@@ -244,7 +246,7 @@ pub fn bar_item(a: &mut App, ui: &mut Ui, right: f32) -> f32 {
         .or_else(|| list.iter().find(|p| !limits(p).is_empty()).map(|p| p.name))
         .unwrap_or_else(|| ORDER.into_iter().find(|n| *n == main).unwrap_or(ORDER[0]));
     let rings = style == "rings";
-    let groups: Vec<(&str, Vec<(String, f32, f32)>)> = std::iter::once(first).chain(ORDER.into_iter().filter(|n| *n != first && is_favorite(a, n) && is_on(a, n))).map(|name| {
+    let groups: Vec<(&str, Vec<(String, f32, f32)>)> = std::iter::once(first).chain(ORDER.into_iter().filter(|n| *n != first && !side && is_favorite(a, n) && is_on(a, n))).map(|name| {
         let rows = if style == "icon" { None } else { list.iter().find(|p| p.name == name).map(limits) };
         let parts = rows.into_iter().flatten().map(|p| {
             let t = count(p, left);
