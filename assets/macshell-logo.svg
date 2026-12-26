@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7dd3fc"/>
+      <stop offset="0.55" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#4f46e5"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- Squircle tile, like the other macOS app icons -->
+  <rect x="48" y="48" width="928" height="928" rx="214" ry="214" fill="url(#bg)"/>
+  <rect x="48" y="48" width="928" height="464" rx="214" ry="214" fill="url(#shine)"/>
+  <!-- A lowercase m: the shell's own mark, drawn as three round strokes -->
+  <g fill="none" stroke="#ffffff" stroke-width="84" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M276 716 V470"/>
+    <path d="M276 470 C276 390 330 356 404 356 C470 356 512 396 512 470 V716"/>
+    <path d="M512 470 C512 390 566 356 640 356 C706 356 748 396 748 470 V716"/>
+  </g>
+</svg>

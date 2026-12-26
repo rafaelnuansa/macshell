@@ -184,7 +184,7 @@ Type=Application
 Name=macshell Installer
 Comment=Install, update or remove macshell
 Exec="$PWD/gui/install-gui.sh"
-Icon=$PWD/assets/logo.svg
+Icon=$PWD/assets/macshell-logo.svg
 Terminal=false
 Categories=Settings;System;
 EOF

@@ -17,18 +17,22 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)
-LOGO = os.path.join(ROOT, "assets", "logo.svg")
+LOGO = os.path.join(ROOT, "assets", "macshell-logo.svg")
 LOG = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "macshell-install.log")
 APP_ID = "io.github.rafaelnuansa.macshell.Installer"
 VERSION = "0.1.0"
 
 CSS = """
-.hero-title { font-size: 34pt; font-weight: 800; letter-spacing: -0.02em; }
+.hero-title { font-size: 30pt; font-weight: 800; letter-spacing: -0.02em; }
 .hero-sub { opacity: 0.7; }
 .credit { font-size: 9pt; opacity: 0.55; letter-spacing: 0.04em; }
 .log { font-family: monospace; font-size: 9pt; }
-.logo-card { background: #f2f2f7; border-radius: 40px; padding: 26px; }
+.hello { font-size: 64pt; font-weight: 300; letter-spacing: -0.02em; }
 """
+
+# Greetings shown one after another on the first screen, like the macOS setup assistant.
+GREETINGS = ["Hello", "Halo", "Bonjour", "Hola", "Hallo", "Ciao", "こんにちは", "你好",
+             "Привет", "مرحبا", "Olá", "Hello"]
 
 
 def logo(size):
@@ -66,12 +70,15 @@ class Installer(Adw.ApplicationWindow):
         self.status = 0
 
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=250)
+        self.stack.add_named(self.hello_page(), "hello")
         self.stack.add_named(self.welcome_page(), "welcome")
         self.stack.add_named(self.choose_page(), "choose")
         self.stack.add_named(self.confirm_page(), "confirm")
         self.stack.add_named(self.progress_page(), "progress")
         self.stack.add_named(self.done_page(), "done")
-        self.stack.set_visible_child_name("welcome")
+        self.stack.set_visible_child_name("hello")
+        self.hello_index = 0
+        self.hello_timer = GLib.timeout_add(1100, self.next_hello)
 
         header = Adw.HeaderBar()
         title = Adw.WindowTitle(title="macshell", subtitle="by Rafael Nuansa")
@@ -88,18 +95,44 @@ class Installer(Adw.ApplicationWindow):
 
     # Pages
 
+    def hello_page(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        self.hello_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=600)
+        for i, word in enumerate(GREETINGS):
+            self.hello_stack.add_named(label(word, ["hello"]), f"w{i}")
+        box.append(self.hello_stack)
+        # A click skips the greetings.
+        click = Gtk.GestureClick()
+        click.connect("pressed", lambda *_: self.finish_hello())
+        box.add_controller(click)
+        box.set_hexpand(True)
+        box.set_vexpand(True)
+        return box
+
+    def next_hello(self):
+        self.hello_index += 1
+        if self.hello_index >= len(GREETINGS):
+            self.hello_timer = 0  # this timer is done; finish_hello must not remove it
+            self.finish_hello()
+            return False
+        self.hello_stack.set_visible_child_name(f"w{self.hello_index}")
+        return True
+
+    def finish_hello(self):
+        if self.hello_timer:
+            GLib.source_remove(self.hello_timer)
+            self.hello_timer = 0
+        self.show("welcome")
+
     def welcome_page(self):
         box = column(spacing=16, margin=40)
         box.set_valign(Gtk.Align.CENTER)
-        card = Gtk.Box(halign=Gtk.Align.CENTER)
-        card.add_css_class("logo-card")
-        card.append(logo(128))
-        box.append(card)
-        box.append(label("macshell", ["hero-title"]))
-        box.append(label("A macOS-style desktop shell for the niri compositor.", ["hero-sub"]))
+        box.append(logo(128))
+        box.append(label("Welcome to macshell", ["hero-title"]))
+        box.append(label("Set up macshell on this computer in a few steps.", ["hero-sub"]))
         box.append(label("Light on memory and CPU, drawn straight to the screen.", ["hero-sub"]))
         box.append(label("by Rafael Nuansa", ["credit"]))
-        go = Gtk.Button(label="Get Started", halign=Gtk.Align.CENTER, margin_top=12)
+        go = Gtk.Button(label="Continue", halign=Gtk.Align.CENTER, margin_top=12)
         go.add_css_class("suggested-action")
         go.add_css_class("pill")
         go.connect("clicked", lambda *_: self.show("choose"))
