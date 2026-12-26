@@ -38,11 +38,19 @@ Goals, in order: it works, it looks and feels like macOS, it is light on RAM and
 git clone https://github.com/rafaelnuansa/macshell.git
 cd macshell
 ./install.sh
-systemctl --user restart macshell
 ```
 
-`install.sh` builds the release binary, installs it, copies the AI usage providers to
-`~/.local/share/macshell`, and installs the niri config files and the systemd user service.
+The installer checks your system (Rust 1.85+, systemd, niri, jq), explains what it will do,
+asks before it changes anything, and shows a clear summary at the end. It asks for your sudo
+password once, before the long build.
+
+| Option | What it does |
+| --- | --- |
+| `./install.sh` | Install, or update an installed copy |
+| `./install.sh --greeter` | Also make macshell the login screen |
+| `./install.sh --uninstall` | Remove the program and service; your settings stay |
+| `./install.sh --yes` | Answer yes to every question (for scripts) |
+| `./install.sh --dry-run` | Show every step without changing anything |
 
 Config files that already exist in `~/.config/niri/macshell/` are never overwritten, so your
 changes are kept when you update. Run `./install.sh` again to update the shell.
@@ -125,4 +133,5 @@ the settings file stable, and keep light and dark themes both looking right.
 
 ## License
 
-MIT. See [providers/LICENSE](providers/LICENSE).
+MIT. See [LICENSE](LICENSE). The scripts in `providers/` carry their own MIT license in
+[providers/LICENSE](providers/LICENSE).
