@@ -212,7 +212,8 @@ pub fn sound(p: &mut Page) {
     let (vol, muted, mic, mic_muted, outs, ins) = (s.volume, s.muted, s.mic, s.mic_muted, s.outputs.clone(), s.inputs.clone());
     let names = |l: &[audio::Device]| l.iter().map(|d| d.label.clone()).collect::<Vec<_>>();
     p.group("Output");
-    p.slide_by("Output volume", vol * 100., (0., 100., 1.), "%", |a, v| audio::set_volume(a, v / 100., false));
+    let full = audio::full(p.a) * 100.;
+    p.slide_by("Output volume", (vol * 100.).round(), (0., full, 1.), "%", |a, v| audio::set_volume(a, v / 100., false));
     p.switch_by("Mute", muted, |a, on| audio::set_mute(a, on, false));
     if !outs.is_empty() {
         let l = outs.clone();
@@ -220,9 +221,9 @@ pub fn sound(p: &mut Page) {
     }
     const STEPS: [(f64, &str); 5] = [(0., "As the key says"), (1., "1%"), (2., "2%"), (5., "5%"), (10., "10%")];
     p.pick("Step of the volume keys", "sound.step", 0., &STEPS).words("keyboard amount");
-    p.slide("Loudest allowed", "sound.limit", 100., (30., 100., 5.), "%").words("limit maximum hearing").note("For the keys and sliders of macshell");
+    p.slide("Loudest allowed", "sound.limit", 100., (30., 150., 5.), "%").words("limit maximum hearing boost amplify 150").note("For the keys and sliders of macshell. Above 100% it may distort");
     p.group("Input");
-    p.slide_by("Input volume", mic * 100., (0., 100., 1.), "%", |a, v| audio::set_mic(a, v / 100.)).words("microphone");
+    p.slide_by("Input volume", (mic * 100.).round(), (0., 100., 1.), "%", |a, v| audio::set_mic(a, v / 100.)).words("microphone");
     p.switch_by("Mute microphone", mic_muted, |a, on| audio::set_mic_mute(a, on, false));
     if !ins.is_empty() {
         let l = ins.clone();

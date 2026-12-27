@@ -249,8 +249,15 @@ fn pactl(a: &mut App, of: fn(&mut App) -> &mut Latest, cmd: &'static str, dev: &
     let v = (v * 65536.).round().to_string();
     write(a, of, move || drop(output(&["pactl", cmd, dev, &v])));
 }
+fn limit(a: &App) -> f32 {
+    (a.store.num("sound", "limit", 100.) as f32 / 100.).clamp(0.1, 1.5)
+}
+/// What the right end of a volume slider stands for: more than 1 when louder is allowed
+pub fn full(a: &App) -> f32 {
+    limit(a).max(1.)
+}
 pub fn set_volume(a: &mut App, v: f32, osd: bool) {
-    let v = v.clamp(0., (a.store.num("sound", "limit", 100.) as f32 / 100.).clamp(0.1, 1.));
+    let v = v.clamp(0., limit(a));
     a.s.audio.volume = v;
     pactl(a, |a| &mut a.s.audio.out, "set-sink-volume", "@DEFAULT_SINK@", v);
     if osd {

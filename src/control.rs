@@ -407,11 +407,12 @@ fn slider(ui: &mut Ui, y: f32, title: &str, icon: &str, v: f32, page: &'static s
         _ => {}
     });
 }
+/// `v`: where on the slider
 fn set_volume(a: &mut App, v: f32) {
     if v > 0. && a.s.audio.muted {
         audio::set_mute(a, false, false);
     }
-    audio::set_volume(a, v, false);
+    audio::set_volume(a, v * audio::full(a), false);
 }
 
 /// `control.tiles` in the settings; all of them by default
@@ -598,7 +599,7 @@ fn sliders(a: &mut App, ui: &mut Ui, x: f32, mut y: f32) {
         y += 76.;
     }
     if shown(a, "sound") {
-    let v = if a.s.audio.muted { 0. } else { a.s.audio.volume };
+    let v = if a.s.audio.muted { 0. } else { a.s.audio.volume / audio::full(a) };
     slider(ui, y, "Sound", audio::icon(a), v, "sound", set_volume, Some(|a| audio::set_mute(a, !a.s.audio.muted, false)));
     y += 76.;
     }
@@ -799,17 +800,17 @@ fn sound_most(a: &App, ui: &Ui) -> f32 {
     (a.out(&ui.out).h as f32 - bar::height() - 160.).clamp(200., 560.)
 }
 /// Mute button and slider
-fn level(ui: &mut Ui, b: R, icon: &str, v: f32, muted: bool, number: bool, set: impl Fn(&mut App, f32) + 'static, mute: impl Fn(&mut App) + 'static) {
+fn level(ui: &mut Ui, b: R, icon: &str, v: f32, full: f32, muted: bool, number: bool, set: impl Fn(&mut App, f32) + 'static, mute: impl Fn(&mut App) + 'static) {
     ui.icon_button(r(b.x, b.cy() - 13., 26., 26.), icon, 17., true, mute);
     let t = r(b.x + 34., b.cy() - 9., b.w - 34. - if number { 40. } else { 4. }, 18.);
-    let v = if muted { 0. } else { v.clamp(0., 1.) };
+    let v = if muted { 0. } else { (v / full).clamp(0., 1.) };
     let knob = ui.slider_look(t, v);
     ui.slide_area(t, v, knob, move |a, k, _| set(a, k));
     // The wheel scrolls the page.
     ui.hits.pop();
     if number {
         let c = ui.th.dim();
-        ui.text(r(b.right() - 36., b.y, 36., b.h), &format!("{:.0}%", v * 100.), font(11.).color(c), Al::Right);
+        ui.text(r(b.right() - 36., b.y, 36., b.h), &format!("{:.0}%", v * full * 100.), font(11.).color(c), Al::Right);
     }
 }
 fn device(ui: &mut Ui, k: R, d: &audio::Device, input: bool, on: bool, f: impl Fn(&mut App) + 'static) {
@@ -849,7 +850,7 @@ fn mixer(a: &mut App, ui: &mut Ui, x: f32, y: f32, most: f32) -> f32 {
     let s = &a.s.audio;
     let (outs, ins, apps) = (s.outputs.clone(), s.inputs.clone(), s.apps.clone());
     head(ui, y, "Output");
-    level(ui, r(l, y + HEAD, w, LEVEL), audio::icon(a), s.volume, s.muted, number, set_volume, |a| audio::set_mute(a, !a.s.audio.muted, false));
+    level(ui, r(l, y + HEAD, w, LEVEL), audio::icon(a), s.volume, audio::full(a), s.muted, number, set_volume, |a| audio::set_mute(a, !a.s.audio.muted, false));
     y += HEAD + LEVEL;
     for d in &outs {
         let n = d.name.clone();
@@ -858,7 +859,7 @@ fn mixer(a: &mut App, ui: &mut Ui, x: f32, y: f32, most: f32) -> f32 {
     }
     y += 8.;
     head(ui, y, "Input");
-    level(ui, r(l, y + HEAD, w, LEVEL), if s.mic_muted { "mic_off" } else { "mic" }, s.mic, s.mic_muted, number, audio::set_mic, |a| audio::set_mic_mute(a, !a.s.audio.mic_muted, false));
+    level(ui, r(l, y + HEAD, w, LEVEL), if s.mic_muted { "mic_off" } else { "mic" }, s.mic, 1., s.mic_muted, number, audio::set_mic, |a| audio::set_mic_mute(a, !a.s.audio.mic_muted, false));
     y += HEAD + LEVEL;
     for d in &ins {
         let n = d.name.clone();
@@ -892,7 +893,7 @@ fn mixer(a: &mut App, ui: &mut Ui, x: f32, y: f32, most: f32) -> f32 {
         ui.glyph(r(l + w - 20., y, 16., 30.), if open { "expand_less" } else { "expand_more" }, 16., ui.th.dim());
         let icon = match (s.input, s.muted) { (true, true) => "mic_off", (true, _) => "mic", (_, true) => "volume_off", _ => "volume_up" };
         let on = !s.muted;
-        level(ui, r(l, y + 28., w, 30.), icon, s.volume, s.muted, number, move |a, v| audio::app_volume(a, id, v), move |a| audio::app_mute(a, id, on));
+        level(ui, r(l, y + 28., w, 30.), icon, s.volume, 1., s.muted, number, move |a, v| audio::app_volume(a, id, v), move |a| audio::app_mute(a, id, on));
         y += APP;
         for (i, d) in devices.iter().enumerate().filter(|_| open) {
             let n = d.name.clone();

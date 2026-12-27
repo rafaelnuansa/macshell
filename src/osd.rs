@@ -99,21 +99,21 @@ pub fn switch(a: &mut App, title: &str, on: bool, icon: &'static str, off_icon: 
 pub fn toast(a: &mut App, title: &str, details: &str, failed: bool) {
     show(a, Osd { title: title.into(), status: details.into(), icon: if failed { "error" } else { "check" }, end_icon: "", level: None, off: false, kind: "switches", force: true });
 }
-fn level(a: &mut App, kind: &'static str, title: &str, v: f32, off: bool, icon: &'static str, end_icon: &'static str) {
+fn level(a: &mut App, kind: &'static str, title: &str, v: f32, full: f32, off: bool, icon: &'static str, end_icon: &'static str) {
     let status = if off { "Muted".into() } else { format!("{:.0}%", v * 100.) };
-    show(a, Osd { title: title.into(), status, icon, end_icon, level: Some(v), off, kind, force: false });
+    show(a, Osd { title: title.into(), status, icon, end_icon, level: Some(v / full), off, kind, force: false });
 }
 pub fn volume(a: &mut App) {
     let s = &a.s.audio;
     let end = s.outputs.iter().find(|d| d.current).map_or("speaker", audio::device_icon);
-    level(a, "volume", "Sound", s.volume, s.muted, audio::icon(a), end);
+    level(a, "volume", "Sound", s.volume, audio::full(a), s.muted, audio::icon(a), end);
 }
 pub fn mic(a: &mut App) {
     let (v, off) = (a.s.audio.mic, a.s.audio.mic_muted);
-    level(a, "mic", "Microphone", v, off, if off { "mic_off" } else { "mic" }, "");
+    level(a, "mic", "Microphone", v, 1., off, if off { "mic_off" } else { "mic" }, "");
 }
 pub fn brightness(a: &mut App) {
-    level(a, "brightness", "Display", a.s.bright.level, false, "brightness_low", "brightness_high");
+    level(a, "brightness", "Display", a.s.bright.level, 1., false, "brightness_low", "brightness_high");
 }
 pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
     let ["show", on] = args else { return None };
