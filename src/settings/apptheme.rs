@@ -1,6 +1,6 @@
 //! App Themes: how other apps look
 use super::Page;
-use crate::{app::{App, run}, apptheme::{UI, WM, put, self}};
+use crate::{app::App, apptheme::{UI, WM, put, self}};
 
 pub fn load(a: &mut App, on: bool) {
     super::look::load_themes(a, on);
@@ -48,13 +48,33 @@ fn font(p: &mut Page, label: &'static str, key: &'static str, mono: bool) {
     p.slide_by(&format!("{label} size"), size, (7., 20., 1.), " pt", move |a, v| put(a, UI, key, &format!("{name} {v}"))).undo(size != 11., move |a| put(a, UI, key, &plain)).late().words("font text");
 }
 
-pub fn page(p: &mut Page) {
-    p.group("Colours");
+/// The two switches that make apps go along; on the Appearance page too
+pub fn follow(p: &mut Page) {
+    p.switch("Apps follow the style", "apps.style", true).then(apptheme::restyle).words("title bar titlebar window buttons gtk libadwaita close minimize").note("Title bars, their buttons, font and accent. Open apps change fully when started again");
     p.switch("Apps use the colours of the theme", "apps.colors", false).then(|a| {
         let on = a.store.bool("apps", "colors", false);
         apptheme::set(a, on);
     }).words("gtk libadwaita alacritty terminal omarchy").note("GTK apps and Alacritty; open GTK apps follow when started again");
-    p.foot("Adds a line to gtk.css and alacritty.toml. Switching this off takes it out again.");
+}
+pub fn page(p: &mut Page) {
+    p.group("Like macshell");
+    follow(p);
+    p.foot("Adds a line to gtk.css and alacritty.toml. Switching these off takes it out again.");
+    p.group("Title bars");
+    let off = !p.a.store.bool("apps", "style", true);
+    p.choice("Look of title bars", "apps.titles", "style", &crate::titles::TITLES).off(off).then(apptheme::restyle).words("titlebar window buttons traffic lights close minimize maximize").note("Of GTK apps");
+    if !p.a.s.settings.data.gtk.is_empty() {
+        let v = now(p, "button-layout");
+        let l = ["close,minimize,maximize:", ":minimize,maximize,close", ":close", ":"];
+        let set = own(p, "button-layout");
+        p.choice_by("Buttons", ["Left", "Right", "Only close", "None"].map(String::from).to_vec(), l.iter().position(|x| *x == v || format!("{x}appmenu") == v), move |a, i| put(a, WM, "button-layout", l[i])).undo(set, |a| apptheme::unset(a, WM, "button-layout")).words("close minimize maximize titlebar");
+        let acts = [("toggle-maximize", "Fill"), ("minimize", "Put away"), ("none", "Nothing")];
+        for (label, key) in [("Double click", "action-double-click-titlebar"), ("Middle click", "action-middle-click-titlebar")] {
+            let (v, own) = (now(p, key), own(p, key));
+            p.choice_by(label, acts.map(|x| x.1.to_string()).to_vec(), acts.iter().position(|x| x.0 == v), move |a, i| put(a, WM, key, acts[i].0)).undo(own, move |a| apptheme::unset(a, WM, key)).words("title bar titlebar maximize minimize");
+        }
+        p.foot("Another style brings its own buttons.");
+    }
     p.group("Discord");
     let there = apptheme::has_discord();
     let on = p.a.store.bool("apps", "discord", false);
@@ -91,13 +111,7 @@ pub fn page(p: &mut Page) {
         names.extend(themes.iter().cloned());
         p.choice_by("Icon theme", names, at, move |a, i| {
             let own = i.checked_sub(1).map(|i| themes[i].clone());
-            a.set("look", "icons", own.clone().into());
-            let icons = &mut a.gfx().icons;
-            icons.theme = own.clone();
-            icons.forget();
-            let name = own.unwrap_or(if a.theme.light { crate::icons::LIGHT } else { crate::icons::DARK }.into());
-            run(&["gsettings", "set", UI, "icon-theme", &name]);
-            a.redraw_all();
+            apptheme::set_icons(a, own);
         }).note("macshell uses it too").words("icons");
     }
     let (list, cur) = (p.a.s.settings.data.cursors.clone(), now(p, "cursor-theme"));
@@ -127,11 +141,7 @@ pub fn page(p: &mut Page) {
         p.choice_by(label, names.map(String::from).to_vec(), ids.iter().position(|x| *x == v), move |a, i| put(a, UI, key, ids[i])).undo(own, move |a| apptheme::unset(a, UI, key)).words("font antialiasing hinting");
     }
 
-    p.group("Windows of apps");
-    let v = now(p, "button-layout");
-    let l = ["close,minimize,maximize:", ":minimize,maximize,close", ":close", ":"];
-    let set = own(p, "button-layout");
-    p.choice_by("Buttons", ["Left", "Right", "Only close", "None"].map(String::from).to_vec(), l.iter().position(|x| *x == v || format!("{x}appmenu") == v), move |a, i| put(a, WM, "button-layout", l[i])).undo(set, |a| apptheme::unset(a, WM, "button-layout")).words("close minimize maximize titlebar").note("In the title bars GTK draws");
+    p.group("Behaviour");
     flag(p, "Animations", "enable-animations", "");
     flag(p, "Hide scrollbars until used", "overlay-scrolling", "");
     flag(p, "Middle click pastes", "gtk-enable-primary-paste", "What was selected last");

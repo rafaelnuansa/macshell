@@ -112,7 +112,7 @@ pub fn draw(a: &mut App, ui: &mut Ui, s: &Song, right: f32, still: bool) -> f32 
     }
     let sf = font(10.);
     let mut full = if text.is_empty() { 0. } else { ui.width(&text, f) };
-    let long = a.store.str("media", "long", "scroll");
+    let long = a.store.str("media", "long", "scroll").to_string();
     if line.is_some() && long == "shrink" && full > most {
         // Smaller letters, but never too small to read
         f.size *= (most / full).max(0.72);
@@ -194,7 +194,7 @@ pub fn draw(a: &mut App, ui: &mut Ui, s: &Song, right: f32, still: bool) -> f32 
     let sings = a.store.bool("media", "karaoke", true);
     let sung = full * k;
     if still {
-        sing(ui, b, &text, f, color, sings.then_some(sung), shift(sung, full, most, long), 1., 0.);
+        sing(ui, b, &text, f, color, sings.then_some(sung), shift(sung, full, most, &long), 1., 0.);
         return w;
     }
     // A new line pushes the old one out.
@@ -207,9 +207,9 @@ pub fn draw(a: &mut App, ui: &mut Ui, s: &Song, right: f32, still: bool) -> f32 
     let t = ui.tween(&turn);
     if t < 1. {
         let ow = ui.width(&old, f);
-        sing(ui, b, &old, f, color, None, shift(ow, ow, most, long), 1. - t, -t * 9.);
+        sing(ui, b, &old, f, color, None, shift(ow, ow, most, &long), 1. - t, -t * 9.);
     }
-    sing(ui, b, &text, f, color, sings.then_some(sung), shift(sung, full, most, long), t, (1. - t) * 9.);
+    sing(ui, b, &text, f, color, sings.then_some(sung), shift(sung, full, most, &long), t, (1. - t) * 9.);
     w
 }
 /// Back, play and next, or play alone

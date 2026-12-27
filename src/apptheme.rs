@@ -217,20 +217,24 @@ pub fn own(p: &Path) -> std::io::Result<String> {
         r => r,
     }
 }
-/// `terminals`: Alacritty too, unless the Terminals page takes care of it
-fn apply(t: &Theme, on: bool, terminals: bool) -> std::io::Result<()> {
-    for v in ["gtk-3.0", "gtk-4.0"] {
+/// What we have to say to GTK 3 and 4; nothing takes our line out again
+fn gtk(css: [String; 2]) -> std::io::Result<()> {
+    for (v, css) in ["gtk-3.0", "gtk-4.0"].into_iter().zip(css) {
         let (dir, main) = (config().join(v), config().join(v).join("gtk.css"));
         let rest = own(&main)?.replace(CSS, "");
-        if on {
+        if !css.is_empty() {
             fs::create_dir_all(&dir)?;
-            write(&dir.join("macshell.css"), &css(t))?;
+            write(&dir.join("macshell.css"), &css)?;
             // Imports only count at the top.
             write(&main, &(CSS.to_string() + &rest))?;
         } else if main.exists() {
             write(&main, &rest)?;
         }
     }
+    Ok(())
+}
+/// `terminals`: Alacritty too, unless the Terminals page takes care of it
+fn alacritty(t: &Theme, on: bool, terminals: bool) -> std::io::Result<()> {
     let main = config().join("alacritty/alacritty.toml");
     if terminals && main.exists() {
         let ours = config().join("alacritty/macshell.toml");
@@ -251,6 +255,11 @@ pub fn sync(a: &mut App) {
     }
     if a.store.bool("apps", "colors", false) {
         set(a, true);
+    } else {
+        set_gtk(a);
+    }
+    if styled(a) && a.store.get("apps", "before").is_object() {
+        live(a, "accent-color", UI, crate::titles::accent(a.theme.primary));
     }
     if a.store.bool("apps", "discord", false) {
         set_discord(a, true);
@@ -258,9 +267,97 @@ pub fn sync(a: &mut App) {
     crate::terminals::sync(a);
 }
 pub fn set(a: &mut App, on: bool) {
-    if let Err(e) = apply(&a.theme, on, !crate::terminals::wanted(a, "alacritty")) {
+    if let Err(e) = alacritty(&a.theme, on, !crate::terminals::wanted(a, "alacritty")) {
         crate::osd::toast(a, "Could not colour apps", &e.to_string(), true);
     }
+    set_gtk(a);
+}
+fn set_gtk(a: &mut App) {
+    let colors = if a.store.bool("apps", "colors", false) { css(&a.theme) } else { String::new() };
+    let titles = |v4| if styled(a) { crate::titles::css(a, v4) } else { String::new() };
+    let css = [false, true].map(|v4| match colors.clone() + &titles(v4) {
+        s if s.is_empty() || s.starts_with("/*") => s,
+        s => format!("/* Written by macshell, see Settings, App Themes */{s}"),
+    });
+    if let Err(e) = gtk(css) {
+        crate::osd::toast(a, "Could not change the look of apps", &e.to_string(), true);
+    }
+}
+
+// ---- the style of the shell for apps
+fn styled(a: &App) -> bool {
+    a.store.bool("apps", "style", true)
+}
+/// Sets it when it isn't so already: this comes with every step of a slider
+fn live(a: &mut App, key: &str, part: &str, v: &str) {
+    if a.store.get("apps", "now")[key] != v {
+        let mut now = a.store.get("apps", "now").clone();
+        if !now.is_object() {
+            now = serde_json::json!({});
+        }
+        now[key] = v.into();
+        a.store.put("apps", "now", now);
+        put(a, part, key, v);
+    }
+}
+/// A style was chosen, or whether apps go with it: buttons and font at once, title bars when an app starts
+pub fn restyle(a: &mut App) {
+    if a.greeter {
+        return;
+    }
+    let keys = [("button-layout", WM), ("font-name", UI), ("accent-color", UI)];
+    if styled(a) {
+        // What was there comes back when this is switched off.
+        if !a.store.get("apps", "before").is_object() {
+            let old = read();
+            let l: serde_json::Map<_, _> = keys.iter().filter_map(|k| Some((k.0.to_string(), old.get(k.0)?.clone().into()))).collect();
+            a.store.put("apps", "before", l.into());
+        }
+        a.store.put("apps", "now", serde_json::Value::Null);
+        let order = crate::titles::order(a);
+        live(a, "button-layout", WM, &order);
+        let font = a.store.str("look", "font", "").to_string();
+        let was = a.s.settings.data.gtk.get("font-name").cloned().unwrap_or_else(|| a.store.get("apps", "before")["font-name"].as_str().unwrap_or("").into());
+        let size = was.rsplit(' ').next().and_then(|n| n.parse::<f32>().ok()).unwrap_or(11.);
+        if !font.is_empty() {
+            live(a, "font-name", UI, &format!("{font} {size}"));
+        }
+    } else if let Some(old) = a.store.get("apps", "before").as_object().cloned() {
+        for (key, part) in keys {
+            if let Some(v) = old.get(key).and_then(|v| v.as_str()) {
+                put(a, part, key, v);
+            }
+        }
+        a.store.put("apps", "before", serde_json::Value::Null);
+        a.store.put("apps", "now", serde_json::Value::Null);
+    }
+    // Saves it, and `sync` does the rest
+    let on = styled(a);
+    a.set("apps", "style", on.into());
+    sync(a);
+}
+/// Icons for macshell and apps; None follows light and dark
+pub fn set_icons(a: &mut App, own: Option<String>) {
+    a.set("look", "icons", own.clone().into());
+    let icons = &mut a.gfx().icons;
+    icons.theme = own.clone();
+    icons.forget();
+    let name = own.unwrap_or(if a.theme.light { crate::icons::LIGHT } else { crate::icons::DARK }.into());
+    put(a, UI, "icon-theme", &name);
+    a.redraw_all();
+}
+/// The installed icon theme that belongs to a style
+pub fn icons_of(style: &str, light: bool) -> Option<&'static str> {
+    let l: &[&'static str] = match style {
+        // Not Adwaita: it has no icons of apps.
+        "ubuntu" => &["Yaru"],
+        "elementary" => &["elementary"],
+        "plasma" => if light { &["breeze"] } else { &["breeze-dark", "breeze"] },
+        "fluent" | "windows10" => &["Fluent", "Win11", "Windows-10"],
+        "material" | "android17" | "chromeos" => if light { &["Papirus-Light", "Papirus"] } else { &["Papirus-Dark", "Papirus"] },
+        _ => &[],
+    };
+    l.iter().find(|n| crate::icons::dirs().iter().any(|d| d.join(n).join("index.theme").exists())).copied()
 }
 
 #[cfg(test)]

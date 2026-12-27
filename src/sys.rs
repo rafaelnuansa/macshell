@@ -81,6 +81,7 @@ pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
             let on = a.s.sys.night.is_none();
             set_night(a, on);
         }
+        ["look", "style", id] if crate::styles::STYLES.iter().any(|s| s.id == *id) => crate::styles::choose(a, id),
         ["look", "toggle"] => {
             let l = !a.theme.light;
             set_light(a, l);

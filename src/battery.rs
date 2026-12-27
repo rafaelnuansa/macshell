@@ -101,10 +101,22 @@ fn update(a: &mut App, s: State) {
     if again {
         apply_limit(a);
     }
+    if old.plugged != a.s.battery.plugged {
+        saver_changed(a);
+    }
     a.redraw("bar");
     crate::desktop::redraw(a, &["battery"]);
     a.redraw("settings");
     a.redraw("control");
+}
+
+/// What only looks nice rests now
+pub fn saving(a: &App) -> bool {
+    a.s.battery.present && !a.s.battery.plugged && a.store.bool("battery", "saver", false)
+}
+pub fn saver_changed(a: &mut App) {
+    crate::wave::update(a);
+    crate::desktop::wake(a);
 }
 
 // ---- power modes and charge limit

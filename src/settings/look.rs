@@ -46,6 +46,7 @@ pub fn appearance(p: &mut Page) {
     let now = crate::styles::of(&p.a.store).id;
     p.tiles("Style", STYLES.iter().map(|s| s.name.to_string()).collect(), STYLES.iter().position(|s| s.id == now), (104., 66.), |_, ui, b, i| draw_style(ui, b, &STYLES[i]), |a, i| crate::styles::choose(a, STYLES[i].id)).words("os system macos material windows fluent gnome omarchy hyprland android chromeos ipad ios kde plasma ubuntu elementary");
     p.switch("Also arrange the bar, Dock and windows", "look.arrange", true).words("layout style").note("Each style keeps its own arrangement for when you come back");
+    super::apptheme::follow(p);
     p.button("Arrangement of this style", "Reset", crate::styles::reset).words("layout default style");
     p.foot("The style is how things are built and where they are. Colours are separate, below.");
     p.group("Colours");
@@ -97,7 +98,7 @@ pub fn appearance(p: &mut Page) {
         recolor(a);
     }).words("color hex code");
     p.group("Windows and panels");
-    p.choice("Window buttons", "look.buttons", "theme", &[("theme", "Style"), ("left", "Left"), ("right", "Right")]).words("close traffic lights");
+    p.choice("Window buttons", "look.buttons", "theme", &[("theme", "Style"), ("left", "Left"), ("right", "Right")]).then(crate::apptheme::restyle).words("close traffic lights").note("Of macshell, and of apps when they follow the style");
     p.slide("Shadows", "look.shadow", 100., (0., 200., 25.), "%").words("panel depth").note("Under menus and popups");
     p.group("Shape");
     p.choice("Corners", "look.corners", "theme", &[("theme", "Style"), ("square", "Square"), ("small", "Small"), ("medium", "Medium"), ("large", "Large")]).words("round radius");

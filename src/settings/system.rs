@@ -219,7 +219,7 @@ fn ring_end(c: Col) -> Col {
 pub fn write_windows(a: &mut App) {
     let accent = a.theme.primary.to_hex();
     let w = &a.store.data["windows"];
-    let mut t = String::from("// Written by macshell, see Settings, Compositor\nlayout {\n");
+    let mut t = String::from("// Written by macshell, see Settings, Windows\nlayout {\n");
     if let Some(g) = w["gaps"].as_f64() {
         t += &format!("    gaps {g}\n");
     }

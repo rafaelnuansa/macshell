@@ -121,6 +121,10 @@ pub struct Win {
     ready: bool,
     dirty: bool,
     waiting: bool, // for a frame callback
+    /// Only this box changed since the last frame
+    part: Option<R>,
+    /// Drawn in parts just now: the last frame is kept for the rest
+    live: bool,
     closing: Option<Tween>,
     bufs: Vec<Buf>,
     hits: Vec<Hit>,
@@ -255,7 +259,7 @@ impl App {
         if let Role::Layer(l) = &role {
             l.commit();
         }
-        self.wins.push(Win { id, w: spec.size.0, h: spec.size.1, scale: 1., focused: false, opened: Instant::now(), role, surface, viewport, _fraction: fraction, effect, ready: false, dirty: true, waiting: false, closing: None, bufs: vec![], hits: vec![], mouse: None, down: None, under: vec![], grabbed: None, entered: None, blur: vec![], input: None, spec });
+        self.wins.push(Win { id, w: spec.size.0, h: spec.size.1, scale: 1., focused: false, opened: Instant::now(), role, surface, viewport, _fraction: fraction, effect, ready: false, dirty: true, waiting: false, part: None, live: false, closing: None, bufs: vec![], hits: vec![], mouse: None, down: None, under: vec![], grabbed: None, entered: None, blur: vec![], input: None, spec });
         id
     }
     /// One surface of the lock screen; `self.wl.lock` must be set
@@ -322,6 +326,12 @@ impl App {
     /// Draws all windows of this name again
     pub fn redraw(&mut self, name: &str) {
         self.wins.iter_mut().filter(|w| w.spec.name == name).for_each(|w| w.dirty = true);
+    }
+    /// Draws only this box of a window again, for what moves all the time
+    pub fn redraw_part(&mut self, id: u32, b: R) {
+        if let Some(w) = self.win(id) {
+            (w.part, w.live) = (Some(b), true);
+        }
     }
     pub fn redraw_win(&mut self, id: u32) {
         if let Some(w) = self.win(id) {
@@ -505,7 +515,7 @@ impl App {
     // ---- drawing
     fn draw_all(&mut self) {
         for _ in 0..4 {
-            let ids: Vec<u32> = self.wins.iter().filter(|w| w.ready && w.dirty && !w.waiting).map(|w| w.id).collect();
+            let ids: Vec<u32> = self.wins.iter().filter(|w| w.ready && (w.dirty || w.part.is_some()) && !w.waiting).map(|w| w.id).collect();
             if ids.is_empty() {
                 break;
             }
@@ -522,6 +532,8 @@ impl App {
         }
         let (qh, theme) = (self.wl.qh.clone(), self.theme);
         let w = &mut self.wins[i];
+        let part = w.part.take().filter(|_| !w.dirty && w.closing.is_none());
+        w.live = part.is_some();
         w.dirty = false;
         let solid = w.spec.solid;
         let size = if solid.is_some() { (1, 1) } else { ((w.w as f32 * w.scale).round().max(1.) as u32, (w.h as f32 * w.scale).round().max(1.) as u32) };
@@ -532,6 +544,16 @@ impl App {
             }
             b.busy || b.size == size
         });
+        // The newest frame is the last one.
+        let old = match (part, w.bufs.last_mut()) {
+            (Some(p), Some(b)) if b.size == size => {
+                let s = w.scale;
+                let (x0, y0) = (((p.x * s).floor().max(0.) as u32).min(size.0), ((p.y * s).floor().max(0.) as u32).min(size.1));
+                let (x1, y1) = (((p.right() * s).ceil().max(0.) as u32).clamp(x0, size.0), ((p.bottom() * s).ceil().max(0.) as u32).clamp(y0, size.1));
+                Some((b.pool.mmap()[..len].to_vec(), [x0, y0, x1, y1]))
+            }
+            _ => None,
+        };
         let mut buf = match w.bufs.iter().position(|b| !b.busy) {
             Some(k) => {
                 let mut b = w.bufs.remove(k);
@@ -559,6 +581,7 @@ impl App {
         } else {
             let mut g = self.gfx.take().expect("drawing inside a view");
             let mut ui = Ui { c: Canvas::new(px, scale), g: &mut g, th: theme, win: id, out, w: lw, h: lh, mouse, down, focused, now, hits: vec![], blur: vec![], input: None, want: None, again: false, clip: None, mark: None, tint: None, zoom: 1., from: 0. };
+            ui.c.only = old.as_ref().map(|(_, [x0, y0, x1, y1])| r(*x0 as f32, *y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32));
             view(self, &mut ui);
             again |= ui.again;
             let way = self.store.str("look", "popup", "slide").to_string();
@@ -647,7 +670,22 @@ impl App {
             v.set_destination(w.w.max(1) as i32, w.h.max(1) as i32);
         }
         w.surface.attach(Some(&buf.buffer), 0, 0);
-        w.surface.damage_buffer(0, 0, size.0 as i32, size.1 as i32);
+        match old {
+            Some((old, [x0, y0, x1, y1])) => {
+                let line = size.0 as usize * 4;
+                let (from, to) = (x0 as usize * 4, x1 as usize * 4);
+                for (y, (new, old)) in buf.pool.mmap()[..len].chunks_exact_mut(line).zip(old.chunks_exact(line)).enumerate() {
+                    if (y0 as usize..y1 as usize).contains(&y) {
+                        new[..from].copy_from_slice(&old[..from]);
+                        new[to..].copy_from_slice(&old[to..]);
+                    } else {
+                        new.copy_from_slice(old);
+                    }
+                }
+                w.surface.damage_buffer(x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32);
+            }
+            None => w.surface.damage_buffer(0, 0, size.0 as i32, size.1 as i32),
+        }
         if solid.is_none() {
             w.surface.frame(&qh, FrameCallbackData(w.surface.clone()));
             w.waiting = true;
@@ -657,7 +695,7 @@ impl App {
         buf.busy = true;
         w.bufs.push(buf);
         // Kept while a button is held: a drag draws again and again.
-        if !again && w.down.is_none() {
+        if !again && !w.live && w.down.is_none() {
             w.bufs.retain(|b| {
                 if !b.busy {
                     b.buffer.destroy();
@@ -948,7 +986,7 @@ struct Released {
 impl Dispatch2<wl_buffer::WlBuffer, App> for Released {
     fn event(&self, app: &mut App, _: &wl_buffer::WlBuffer, e: wl_buffer::Event, _: &Connection, _: &QueueHandle<App>) {
         if let (wl_buffer::Event::Release, Some(w)) = (e, app.win(self.win)) {
-            let keep = w.dirty || w.down.is_some();
+            let keep = w.dirty || w.live || w.down.is_some();
             if let Some(i) = w.bufs.iter().position(|b| b.id == self.buf) {
                 w.bufs[i].busy = false;
                 if !keep {

@@ -43,6 +43,8 @@ pub struct State {
     dirs: HashSet<String>,
     note: String,
     drag: Option<Drag>,
+    /// The icon of the last click, for the second one
+    clicked: Option<(u64, std::time::Instant)>,
     /// Where those that walk are now, and the place in the settings they left
     strolled: HashMap<u64, ((f32, f32), f32)>,
 }
@@ -149,19 +151,28 @@ fn room(a: &App, out: &str) -> R {
     let b = b + dock::room(a);
     r(l + 14., t + 14., o.w as f32 - l - rt - 28., o.h as f32 - t - b - 28.)
 }
+fn icon_size(a: &App) -> usize {
+    a.store.num("desktop", "iconSize", 0.).clamp(0., 2.) as usize
+}
+/// All icons take the size of the settings
+pub fn resize_icons(a: &mut App) {
+    let (mut l, size) = (all(a), icon_size(a));
+    l.iter_mut().filter(|w| matches!(w.kind.as_str(), "app" | FILE)).for_each(|w| w.size = size);
+    save(a, &l);
+}
 /// Small pictures with a name, which lie in a grid
 fn is_icon(w: &Widget) -> bool {
     matches!(w.kind.as_str(), "app" | FILE) || w.kind == "folder" && w.size == 0
 }
 /// Clears up one screen. Icons go to the cells of a grid from the top right: in the order they
 /// have here when `flow`, else each to the nearest. Large widgets move only when in the way.
-fn tidy(l: &mut [&mut Widget], room: R, flow: bool) {
+fn tidy(l: &mut [&mut Widget], room: R, flow: bool, gap: f32) {
     let mut taken: Vec<Widget> = vec![];
     let (mut cw, mut ch) = (0f32, 0f32);
     for w in l.iter_mut() {
         let (ww, wh) = dims(w);
         if is_icon(w) {
-            (cw, ch) = (cw.max(ww + 8.), ch.max(wh + 8.));
+            (cw, ch) = (cw.max(ww + gap), ch.max(wh + gap));
         } else if !chibi::KINDS.contains(&w.kind.as_str()) {
             (w.x, w.y) = (w.x.min(room.right() - ww).max(room.x), w.y.min(room.bottom() - wh).max(room.y));
             if taken.iter().any(|o| overlap(o, w)) {
@@ -189,11 +200,12 @@ fn tidy(l: &mut [&mut Widget], room: R, flow: bool) {
 }
 /// Clears up every screen; `by` is one of `ARRANGE`
 fn arrange(a: &mut App, l: &mut [Widget], by: &str) {
+    let (dirs_first, gap) = (a.store.bool("desktop", "foldersFirst", false), a.store.num("desktop", "spacing", 8.) as f32);
     let mut keys = HashMap::new();
     for w in l.iter().filter(|w| is_icon(w)) {
         let date = if by == "date" { std::fs::metadata(&w.arg).map_or(0, |m| m.mtime()) } else { 0 };
         let kind = match w.kind.as_str() {
-            _ if by != "kind" => (0, String::new()),
+            _ if by != "kind" => ((dirs_first && w.kind != "folder" && !a.s.desktop.dirs.contains(&w.arg)) as u8, String::new()),
             "app" => (0, String::new()),
             FILE if !a.s.desktop.dirs.contains(&w.arg) => (2, Path::new(&w.arg).extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase())),
             _ => (1, String::new()),
@@ -206,7 +218,7 @@ fn arrange(a: &mut App, l: &mut [Widget], by: &str) {
         if flow {
             here.sort_by(|v, w| keys.get(&v.id).cmp(&keys.get(&w.id)));
         }
-        tidy(&mut here, room(a, &o), flow);
+        tidy(&mut here, room(a, &o), flow, gap);
     }
 }
 fn arranged(a: &App) -> String {
@@ -280,7 +292,7 @@ fn show_files(a: &mut App, files: Vec<(String, bool)>) {
     let room = room(a, &out);
     for (p, _) in &files {
         if !l.iter().any(|w| w.kind == FILE && w.arg == *p) {
-            let mut w = Widget { id: l.iter().map(|w| w.id).max().unwrap_or(0) + 1, kind: FILE.into(), arg: p.clone(), out: out.clone(), ..Widget::default() };
+            let mut w = Widget { id: l.iter().map(|w| w.id).max().unwrap_or(0) + 1, kind: FILE.into(), arg: p.clone(), size: icon_size(a), out: out.clone(), ..Widget::default() };
             free_place(&l, &mut w, room);
             l.push(w);
         }
@@ -385,7 +397,7 @@ pub fn add(a: &mut App, kind: &str, arg: &str) {
 }
 fn add_at(a: &mut App, kind: &str, arg: &str, out: &str, at: Option<(f32, f32)>) {
     let mut l = all(a);
-    let size = if matches!(kind, "app" | FILE | "folder" | "photo" | "hello" | "clock") { 0 } else { 1 };
+    let size = if matches!(kind, "app" | FILE) { icon_size(a) } else if matches!(kind, "folder" | "photo" | "hello" | "clock") { 0 } else { 1 };
     let mut w = Widget { id: l.iter().map(|w| w.id).max().unwrap_or(0) + 1, kind: kind.into(), arg: arg.into(), size, out: out.into(), ..Widget::default() };
     match at {
         Some((x, y)) => (w.x, w.y) = (x, y),
@@ -600,7 +612,7 @@ pub fn wake(a: &mut App) {
 }
 /// The next frame, for as long as it can be seen
 fn step(a: &mut App, id: u64) {
-    let on = find(a, id).is_some_and(|w| free(a, w)) && a.wl.lock.is_none() && !a.theme.calm;
+    let on = find(a, id).is_some_and(|w| free(a, w)) && a.wl.lock.is_none() && !a.theme.calm && !crate::battery::saving(a);
     let Some(p) = a.s.desktop.pics.get_mut(&id).filter(|p| p.moves()) else { return };
     p.runs = on;
     if on {
@@ -873,6 +885,10 @@ fn hand(a: &mut App, id: u64, ev: Ev) {
                     if chibi::KINDS.contains(&w.kind.as_str()) {
                         chibi::hold(a, id, false);
                     }
+                }
+                None if inside && is_icon(&w) && a.store.str("desktop", "open", "single") == "double" => {
+                    let twice = a.s.desktop.clicked.take().is_some_and(|(i, t)| i == id && t.elapsed().as_millis() < 400);
+                    if twice { click(a, id) } else { a.s.desktop.clicked = Some((id, std::time::Instant::now())) }
                 }
                 None if inside => click(a, id),
                 None => {}
@@ -1172,7 +1188,7 @@ mod tests {
         let icons = [icon(1, 10., 40.), icon(2, 20., 220.), icon(3, 0., 130.), icon(4, 0., 131.)];
         for flow in [false, true] {
             let mut l = [vec![clock.clone()], icons.to_vec()].concat();
-            tidy(&mut l.iter_mut().collect::<Vec<_>>(), room, flow);
+            tidy(&mut l.iter_mut().collect::<Vec<_>>(), room, flow, 8.);
             for (i, w) in l.iter().enumerate() {
                 assert!(w.x >= room.x && w.y >= room.y && w.x + dims(w).0 <= room.right() && w.y + dims(w).1 <= room.bottom(), "{w:?}");
                 assert!(!l[..i].iter().any(|o| overlap(o, w)), "{w:?}");
@@ -1180,12 +1196,12 @@ mod tests {
             // The nearest are on the left, where they were; in order they start under the clock.
             assert!(if flow { l[1].x > 1800. && l[1].y > 240. && l[2].y > l[1].y } else { l[1].x < 60. && l[1].x == l[2].x && l[1].y < l[3].y });
             let once = at(&l);
-            tidy(&mut l.iter_mut().collect::<Vec<_>>(), room, flow);
+            tidy(&mut l.iter_mut().collect::<Vec<_>>(), room, flow, 8.);
             assert_eq!(once, at(&l));
         }
         // More than fit
         let mut l: Vec<Widget> = (0..500).map(|i| icon(i, 0., 0.)).collect();
-        tidy(&mut l.iter_mut().collect::<Vec<_>>(), room, true);
+        tidy(&mut l.iter_mut().collect::<Vec<_>>(), room, true, 8.);
     }
     #[test]
     fn names_never_overwrite() {

@@ -288,6 +288,8 @@ pub struct Canvas<'a> {
     clip: Option<(R, Option<Mask>)>,
     /// Draws nothing, to find out how wide something is
     pub mute: bool,
+    /// Only this box (in real pixels) will be used: what lies outside need not be drawn
+    pub only: Option<R>,
 }
 
 thread_local!(static ROUND: std::cell::Cell<f32> = const { std::cell::Cell::new(1.) });
@@ -327,7 +329,15 @@ pub fn rrect(b: R, radius: f32) -> Option<tiny_skia::Path> {
 
 impl<'a> Canvas<'a> {
     pub fn new(px: PixmapMut<'a>, s: f32) -> Canvas<'a> {
-        Canvas { px, s, clip: None, mute: false }
+        Canvas { px, s, clip: None, mute: false, only: None }
+    }
+    /// Nothing of this box, in real pixels, is wanted
+    fn unseen(&self, d: R) -> bool {
+        self.mute || self.only.is_some_and(|o| d.x > o.right() + 1. || d.right() < o.x - 1. || d.y > o.bottom() + 1. || d.bottom() < o.y - 1.)
+    }
+    fn unseen_path(&self, p: &tiny_skia::Path, wide: f32) -> bool {
+        let b = p.bounds();
+        self.unseen(self.dev(r(b.left() - wide, b.top() - wide, b.width() + 2. * wide, b.height() + 2. * wide)))
     }
     fn dev(&self, b: R) -> R {
         r(b.x * self.s, b.y * self.s, b.w * self.s, b.h * self.s)
@@ -349,7 +359,7 @@ impl<'a> Canvas<'a> {
         p
     }
     pub fn path(&mut self, path: &tiny_skia::Path, c: Col) {
-        if self.mute {
+        if self.unseen_path(path, 0.) {
             return;
         }
         // `path` is in logical pixels
@@ -357,7 +367,7 @@ impl<'a> Canvas<'a> {
         self.px.fill_path(path, &Self::paint(c), FillRule::Winding, t, self.clip.as_ref().and_then(|c| c.1.as_ref()));
     }
     pub fn stroke(&mut self, path: &tiny_skia::Path, width: f32, c: Col) {
-        if self.mute {
+        if self.unseen_path(path, width) {
             return;
         }
         let st = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
@@ -365,17 +375,19 @@ impl<'a> Canvas<'a> {
         self.px.stroke_path(path, &Self::paint(c), &st, t, self.clip.as_ref().and_then(|c| c.1.as_ref()));
     }
     pub fn rect(&mut self, b: R, radius: f32, c: Col) {
-        if c.3 <= 0. || self.mute {
+        let d = self.dev(b);
+        if c.3 <= 0. || self.unseen(d) {
             return;
         }
-        let d = self.dev(b);
+        // The background of a bar is wide, the part wanted of it small.
+        let d = match self.only { Some(o) if radius == 0. => d.and(r(o.x.floor() - 1., o.y.floor() - 1., o.w.ceil() + 3., o.h.ceil() + 3.)), _ => d };
         if let Some(p) = rrect(d, corner(d, radius * self.s)) {
             self.px.fill_path(&p, &Self::paint(c), FillRule::Winding, Transform::identity(), self.clip.as_ref().and_then(|c| c.1.as_ref()));
         }
     }
     /// An outline drawn inside the box
     pub fn border(&mut self, b: R, radius: f32, width: f32, c: Col) {
-        if c.3 <= 0. || width <= 0. || self.mute {
+        if c.3 <= 0. || width <= 0. || self.unseen(self.dev(b)) {
             return;
         }
         let w = (width * self.s).round().max(1.);
@@ -438,10 +450,10 @@ impl<'a> Canvas<'a> {
     }
     /// Fills the box with the image, cropping what sticks out.
     pub fn image(&mut self, img: &Pixmap, b: R, radius: f32, opacity: f32) {
-        if self.mute {
+        let d = self.dev(b);
+        if self.unseen(d) {
             return;
         }
-        let d = self.dev(b);
         let (iw, ih) = (img.width() as f32, img.height() as f32);
         let k = (d.w / iw).max(d.h / ih);
         let exact = (k - 1.).abs() < 0.002;
@@ -476,6 +488,9 @@ impl<'a> Canvas<'a> {
         let (cx1, cy1) = (cx1.max(0), cy1.max(0));
         let data = self.px.data_mut();
         for run in b.layout_runs() {
+            if self.only.is_some_and(|o| x > o.right() || x + run.line_w * 1.2 + 8. < o.x) && run.glyphs.first().is_none_or(|g| g.x < 1.) {
+                continue;
+            }
             if y + run.line_top > cy2 as f32 || y + run.line_top + run.line_height < cy1 as f32 {
                 continue;
             }

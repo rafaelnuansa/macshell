@@ -276,6 +276,7 @@ pub fn battery(p: &mut Page) {
         let ids: Vec<&'static str> = l.iter().map(|m| m.0).collect();
         p.choice_by("Power mode", l.iter().map(|m| m.1.to_string()).collect(), l.iter().position(|m| m.0 == s.profile), move |a, i| battery::set_profile(a, ids[i])).words("performance saver");
     }
+    p.switch("Save power on battery", "battery.saver", false).then(battery::saver_changed).words("performance visualizer gif animation energy").note("The visualizer and moving pictures on the desktop rest while unplugged");
     if let Some(limit) = s.limit {
         let (on, n) = (p.a.store.bool("battery", "limitOn", false), battery::wanted(p.a));
         p.group("Charging");

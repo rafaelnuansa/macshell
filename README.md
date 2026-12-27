@@ -20,6 +20,9 @@ Goals, in order: it works, it looks and feels like macOS, it is light on RAM and
 - **Workspaces overview**, window switcher and scratchpad.
 - **Notes**, a **color picker**, screenshots and a **Keep Awake** / **Night Shift** toggle.
 - **Wallpaper** and appearance settings, with light and dark themes.
+- **Styles** (macOS, Windows, GNOME, KDE Plasma, Material and more) that other apps follow: the
+  title bars of GTK apps, their buttons, font and accent colour. Switch it off under App Themes
+  and everything is as it was.
 - **Lock screen** and an optional **login screen** (greetd).
 - **Desktop** with the files of `~/Desktop`, apps and widgets. Right click it for New Folder,
   **Clean Up** and **Sort By** (snap to grid, name, kind, date modified), which keeps everything
@@ -113,6 +116,7 @@ The shell is also controlled from the command line, for example:
 macshell spotlight toggle
 macshell controlCenter toggle
 macshell settings open wallpaper
+macshell look style gnome           # or macos, fluent, plasma, material, omarchy, ...
 macshell desktop cleanUp            # once
 macshell desktop arrange grid       # always; or none, name, kind, date
 macshell desktop newFolder

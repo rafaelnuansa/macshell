@@ -46,12 +46,15 @@ impl Def {
     }
 }
 pub static PAGES: [Def; 38] = [
-    page("appearance", "Appearance", "contrast", "dark light accent colour color theme themes font corners nord dracula gruvbox catppuccin material", look::appearance).load(look::load_themes).head("Desktop"),
+    page("appearance", "Appearance", "contrast", "dark light accent colour color theme themes font corners nord dracula gruvbox catppuccin material", look::appearance).load(look::load_themes).head("Look"),
     page("wallpaper", "Wallpaper", "wallpaper", "background picture desktop", pictures::build).load(pictures::load),
     page("apptheme", "App Themes", "palette", "gtk icons cursor pointer font text size buttons colours apps alacritty", apptheme::page).load(apptheme::load),
-    page("terminals", "Terminals", "terminal", "alacritty kitty foot ghostty wezterm console font colours cursor padding", terminals::page).load(look::load_themes),
-    page("bar", "Bar", "toolbar", "menu bar panel top bottom position floating items widgets", shell::bar),
     page("icons", "Icons", "star", "glyph nerd font symbols custom logo white accent colour", shell::icons),
+    page("motion", "Animations", "animation", "motion speed spring bounce popup window open close effects preset", motion::page).load(system::load_compositor),
+    page("terminals", "Terminals", "terminal", "alacritty kitty foot ghostty wezterm console font colours cursor padding", terminals::page).load(look::load_themes),
+    page("desktop", "Desktop", "wallpaper", "widgets right click menu folder app anime clock photo gif", shell::desktop).head("Desktop"),
+    page("bar", "Bar", "toolbar", "menu bar panel top bottom position floating items widgets", shell::bar),
+    page("dock", "Dock", "dock_to_bottom", "icons size hide pins", shell::dock),
     page("plugins", "Plugins", "extension", "bar items built in xbar swiftbar scripts widgets", shell::plugins).load(|a, on| if on { crate::plugins::scan(a) }),
     page("spaces", "Workspaces", "select_window", "bar numbers dots color style", shell::spaces).under("plugins"),
     page("tray", "App Icons", "widgets", "tray status icons background apps drawer hide", shell::tray).under("plugins"),
@@ -60,11 +63,8 @@ pub static PAGES: [Def; 38] = [
     page("control", "Control Center", "toggle_on", "tiles modules", shell::control).under("plugins"),
     page("media", "Now Playing", "music_note", "music lyrics cover song player spotify", shell::media).under("plugins"),
     page("calendar", "Calendar", "calendar_month", "date week month clock events now playing", shell::calendar).under("plugins"),
-    page("desktop", "Desktop", "wallpaper", "widgets right click menu folder app anime clock photo gif", shell::desktop),
+    page("windows", "Windows", "web_asset", "compositor niri windows rules floating gaps corners blur shadow animations overview", system::windows).load(system::load_compositor),
     page("characters", "Characters", "mood", "anime chibi naruto one piece luffy talk chat ai agent llm ollama gemini groq openrouter", characters::page),
-    page("dock", "Dock", "dock_to_bottom", "icons size hide pins", shell::dock),
-    page("windows", "Compositor", "web_asset", "niri windows rules floating gaps corners blur shadow animations overview", system::windows).load(system::load_compositor),
-    page("motion", "Animations", "animation", "motion speed spring bounce popup window open close effects preset", motion::page).load(system::load_compositor),
     page("wifi", "Wi-Fi", "wifi", "wireless internet password", devices::wifi).load(|a, on| {
         a.s.settings.data.join.clear();
         a.s.settings.data.share = None;
@@ -377,8 +377,9 @@ pub struct State {
     /// The page that just came rises into place
     turned: Option<Tween>,
     page: &'static str,
-    back: Vec<&'static str>,
-    next: Vec<&'static str>,
+    /// Pages before and after this one, and how far each was scrolled
+    back: Vec<(&'static str, f32)>,
+    next: Vec<(&'static str, f32)>,
     scroll: f32,
     side: f32, // scroll of the sidebar
     side_most: f32,
@@ -399,6 +400,8 @@ pub struct State {
     /// List entry being dragged: label of the row, entry, pointer
     drag: Option<(String, usize, f32)>,
     pressed: Option<Instant>,
+    /// Asked once whether the page is to be reset
+    sure: bool,
     phase: Option<bool>,
     /// Id of the plugin that shows its options
     pub(self) open: String,
@@ -530,7 +533,8 @@ pub fn go(a: &mut App, id: &'static str) {
         return;
     }
     if !old.is_empty() {
-        a.s.settings.back.push(old);
+        let at = a.s.settings.scroll;
+        a.s.settings.back.push((old, at));
         a.s.settings.next.clear();
     }
     switch_to(a, id);
@@ -540,6 +544,7 @@ fn switch_to(a: &mut App, id: &'static str) {
     let s = &mut a.s.settings;
     s.turned = Some(Tween::new(1., 0., 200, Ease::Out));
     s.field.clear();
+    s.sure = false;
     (s.page, s.scroll, s.drop, s.flash, s.sliding, s.drag, s.show_entry) = (id, 0., None, None, None, None, true);
     if s.focus != Focus::Search {
         s.focus = Focus::None;
@@ -549,17 +554,33 @@ fn switch_to(a: &mut App, id: &'static str) {
 }
 fn step(a: &mut App, forward: bool) {
     let s = &mut a.s.settings;
-    let old = s.page;
+    let old = (s.page, s.scroll);
     let to = if forward { s.next.pop() } else { s.back.pop() };
-    if let Some(p) = to {
+    if let Some((p, at)) = to {
         if forward { s.back.push(old) } else { s.next.push(old) }
         switch_to(a, p);
+        a.s.settings.scroll = at;
     }
 }
 fn build(a: &mut App, id: &str) -> Vec<Group> {
     let mut p = Page { a, groups: vec![] };
     if let Some(d) = def(id) {
         (d.build)(&mut p);
+    }
+    // One way back for the whole page, at its end
+    let changed: Vec<Row> = p.groups.iter().flat_map(|g| &g.rows).filter(|r| !r.off && matches!(r.undo, Some(Undo::Key(..))) && r.undo.as_ref().unwrap().changed(p.a)).cloned().collect();
+    if changed.len() > 1 {
+        let (n, sure) = (changed.len(), p.a.s.settings.sure);
+        p.group("");
+        p.button("Settings changed on this page", if sure { "Click again to reset" } else { "Reset all" }, move |a| {
+            if !std::mem::replace(&mut a.s.settings.sure, true) {
+                return;
+            }
+            a.s.settings.sure = false;
+            for r in &changed {
+                take_back(a, r.undo.as_ref().unwrap(), r.then);
+            }
+        }).note(format!("{n} differ from the default of this style")).words("restore defaults");
     }
     let mut g = p.groups;
     g.iter_mut().filter(|g| g.rows.is_empty()).for_each(|g| g.title.clear());

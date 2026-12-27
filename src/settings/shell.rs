@@ -337,6 +337,7 @@ pub fn media(p: &mut Page) {
     let behind = p.a.store.str("media", "waveAt", "after") == "behind";
     p.slide("Width", "media.waveWidth", 44., (24., 160., 4.), " px").off(off || behind).words("visualizer");
     tone(p, "Visualizer colour", "media.waveColor", &[], "accent");
+    p.pick("Smoothness", "media.waveRate", 25., &[(12., "Low"), (25., "Normal"), (50., "High")]).off(off).then(wave::restart).words("fps frame rate performance power");
     p.foot(if have { "Moves with what the computer plays, and only while music plays. Takes a little more power." } else { "Needs the package cava." });
     p.group("Lyrics in the bar");
     p.switch("Sing along", "media.words", false).words("lyrics words karaoke text").note("The line that is sung takes the place of the title");
@@ -770,6 +771,11 @@ pub fn desktop(p: &mut Page) {
     p.switch("Keep widgets in place", "desktop.fixed", false).words("lock move drag").note("Otherwise drag them; they fall into rows by themselves");
     p.switch("Show files", "desktop.files", true).then(desk::files).note("What is in your Desktop folder").words("icons folder");
     p.choice("Arrange by", "desktop.arrange", "none", &desk::ARRANGE).note("Icons go in rows by themselves; right click, Clean Up does it once").words("clean up sort grid stack tidy auto");
+    let sorted = !matches!(p.a.store.str("desktop", "arrange", "none"), "none" | "grid" | "kind");
+    p.switch("Folders first", "desktop.foldersFirst", false).off(!sorted).under().words("sort arrange");
+    p.choice("Open icons with", "desktop.open", "single", &[("single", "One click"), ("double", "Double click")]).words("files apps launch");
+    p.pick("Size of icons", "desktop.iconSize", 0., &[(0., "Small"), (1., "Medium"), (2., "Large")]).then(desk::resize_icons).words("files apps big");
+    p.pick("Room between icons", "desktop.spacing", 8., &[(0., "Little"), (8., "Normal"), (28., "Much")]).words("grid spacing gap").note("Where they are arranged");
     p.choice("Look of the cards", "desktop.look", "glass", &[("glass", "Glass"), ("solid", "Solid"), ("clear", "Clear")]).words("transparent style");
     p.group("Add");
     let names: Vec<String> = desk::KINDS.iter().map(|k| k.1.to_string()).filter(|n| n != "App").collect();

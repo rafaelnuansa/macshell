@@ -48,7 +48,7 @@ pub fn of(s: &Store) -> &'static Style {
 }
 
 /// What a style arranges. Each style keeps its own values of these while another one is on.
-const KEYS: [&str; 73] = [
+const KEYS: [&str; 74] = [
     "bar.left", "bar.center", "bar.items", "bar.style", "bar.position", "bar.height", "bar.color", "bar.opacity", "bar.ink", "bar.menus", "bar.logo", "bar.gap", "bar.line", "bar.corner", "bar.margin", "bar.iconSize", "bar.textSize",
     "spaces.shape", "spaces.fill", "spaces.label", "spaces.color", "spaces.all", "spaces.empty", "spaces.gap", "spaces.wide", "spaces.icons",
     "clock.format", "battery.style", "battery.percent", "battery.color", "battery.size", "stats.style", "stats.values", "stats.labels", "stats.show", "dock.show",
@@ -56,7 +56,7 @@ const KEYS: [&str; 73] = [
     "look.font", "look.transparency", "look.corners", "look.edges", "look.buttons", "notifications.position", "osd.position", "spotlight.list", "spotlight.width", "spotlight.topPercent",
     "dock.corner", "dock.opacity", "dock.mark", "dock.magnify", "dock.icons", "dock.attach", "dock.hover",
     "bar.edge", "bar.hover", "bar.launch", "look.glyphs", "tray.fold", "spaces.least", "spaces.height", "spaces.dot",
-    "look.speed", "look.popup", "look.ease", "windows.opening", "windows.spring", "spaces.bounce",
+    "look.speed", "look.popup", "look.ease", "windows.opening", "windows.spring", "spaces.bounce", "look.icons",
 ];
 pub const MOTION: [&str; 6] = ["look.speed", "look.popup", "look.ease", "windows.opening", "windows.spring", "spaces.bounce"];
 /// How a style moves, in the order of `MOTION`; macOS is what everything starts as.
@@ -187,8 +187,17 @@ fn change(s: &mut Store, to: &str, arrange: bool) {
 }
 pub fn choose(a: &mut App, to: &str) {
     let arrange = a.store.bool("look", "arrange", true);
+    let new = arrange && of(&a.store).id != to && a.store.get("styles", to).get("look.icons").is_none();
     change(&mut a.store, to, arrange);
+    if let Some(i) = crate::apptheme::icons_of(to, a.theme.light).filter(|_| new) {
+        a.store.put("look", "icons", i.into());
+    }
+    let icons = a.store.get("look", "icons").as_str().map(String::from);
+    if a.gfx().icons.theme != icons {
+        crate::apptheme::set_icons(a, icons);
+    }
     crate::settings::apply_all(a);
+    crate::apptheme::restyle(a);
 }
 /// What a setting is in this style until it is changed; null leaves it to the reader
 pub fn initial(s: &Store, key: &str) -> Value {

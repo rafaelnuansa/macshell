@@ -1,10 +1,10 @@
 //! What the music sounds like right now, as bars. `cava` listens; it runs only while something
 //! plays and a visualizer shows.
 use crate::{app::App, gfx::*, media, playbar, playing, ui::*};
-use std::{io::{Read, Write}, os::unix::process::CommandExt, process::{Child, Command, Stdio}};
+use std::{collections::HashMap, io::{Read, Write}, os::unix::process::CommandExt, process::{Child, Command, Stdio}};
 
 const BARS: usize = 24;
-const SETUP: &str = "[general]\nbars = 24\nframerate = 25\nsleep_timer = 2\n[output]\nmethod = raw\nraw_target = /dev/stdout\ndata_format = binary\nbit_format = 8bit\nchannels = mono\n";
+const SETUP: &str = "[general]\nbars = 24\nframerate = RATE\nsleep_timer = 2\n[output]\nmethod = raw\nraw_target = /dev/stdout\ndata_format = binary\nbit_format = 8bit\nchannels = mono\n";
 /// Looks of the visualizer
 pub const STYLES: [(&str, &str); 6] = [("off", "Off"), ("bars", "Bars"), ("mirror", "Mirrored"), ("line", "Wave"), ("dots", "Dots"), ("fill", "Hills")];
 
@@ -12,13 +12,15 @@ pub const STYLES: [(&str, &str); 6] = [("off", "Off"), ("bars", "Bars"), ("mirro
 pub struct State {
     cava: Option<Child>,
     levels: [u8; BARS],
+    /// Where it was drawn, per window
+    at: HashMap<u32, R>,
 }
 pub fn installed() -> bool {
     std::env::var("PATH").is_ok_and(|p| p.split(':').any(|d| std::path::Path::new(d).join("cava").exists()))
 }
 /// Starts and stops it as needed
 pub fn update(a: &mut App) {
-    let want = media::active(a).is_some_and(|p| p.playing) && (playbar::waves(a) || playing::waves(a)) && a.find("lock").is_none();
+    let want = media::active(a).is_some_and(|p| p.playing) && (playbar::waves(a) || playing::waves(a)) && a.find("lock").is_none() && !crate::battery::saving(a);
     if want == a.s.wave.cava.is_some() {
         return;
     }
@@ -28,13 +30,14 @@ pub fn update(a: &mut App) {
         a.s.wave.levels = [0; BARS];
         return;
     }
+    let rate = a.store.num("media", "waveRate", 25.) as u32;
     let mut c = Command::new("cava");
     c.args(["-p", "/dev/stdin"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     // Ends together with the shell, however that ends
     unsafe { c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }) };
     let Ok(mut c) = c.spawn() else { return };
     if let Some(mut i) = c.stdin.take() {
-        let _ = i.write_all(SETUP.as_bytes());
+        let _ = i.write_all(SETUP.replace("RATE", &rate.to_string()).as_bytes());
     }
     let (mut out, tx) = (c.stdout.take().unwrap(), a.tx.clone());
     std::thread::spawn(move || {
@@ -51,6 +54,14 @@ pub fn update(a: &mut App) {
     });
     a.s.wave.cava = Some(c);
 }
+/// With other settings
+pub fn restart(a: &mut App) {
+    if let Some(mut c) = a.s.wave.cava.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    update(a);
+}
 fn show(a: &mut App, l: [u8; BARS]) {
     // The last frames may come after it was stopped.
     if a.s.wave.cava.is_none() {
@@ -58,7 +69,14 @@ fn show(a: &mut App, l: [u8; BARS]) {
     }
     a.s.wave.levels = l;
     if playbar::waves(a) {
-        a.redraw("bar");
+        // The rest of the bar stays as it is. One at the side is put together of strips.
+        let bars: Vec<u32> = a.wins.iter().filter(|w| w.spec.name == "bar").map(|w| w.id).collect();
+        for id in bars {
+            match a.s.wave.at.get(&id).copied() {
+                Some(b) if crate::bar::side().is_none() => a.redraw_part(id, b.inset(-2.)),
+                _ => a.redraw_win(id),
+            }
+        }
     }
     if playing::waves(a) {
         a.redraw(playing::NAME);
@@ -72,7 +90,10 @@ fn heights(l: &[u8; BARS], n: usize) -> Vec<f32> {
     }).collect()
 }
 /// Draws it into `b`. `still`: a sample, for the settings
-pub fn draw(a: &App, ui: &mut Ui, b: R, style: &str, c: Col, still: bool) {
+pub fn draw(a: &mut App, ui: &mut Ui, b: R, style: &str, c: Col, still: bool) {
+    if !still && !ui.c.mute {
+        a.s.wave.at.insert(ui.win, b);
+    }
     const SAMPLE: [u8; BARS] = [90, 150, 220, 180, 120, 200, 240, 160, 90, 130, 190, 230, 150, 100, 170, 210, 140, 80, 120, 160, 110, 70, 90, 50];
     let step = if b.h > 40. { 11. } else { 4. };
     let n = ((b.w / step) as usize).clamp(4, BARS);

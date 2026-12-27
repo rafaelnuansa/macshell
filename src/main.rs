@@ -62,6 +62,7 @@ mod stats;
 mod styles;
 mod switcher;
 mod terminals;
+mod titles;
 mod tray;
 mod weather;
 mod winrules;
