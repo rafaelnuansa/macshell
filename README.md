@@ -21,6 +21,9 @@ Goals, in order: it works, it looks and feels like macOS, it is light on RAM and
 - **Notes**, a **color picker**, screenshots and a **Keep Awake** / **Night Shift** toggle.
 - **Wallpaper** and appearance settings, with light and dark themes.
 - **Lock screen** and an optional **login screen** (greetd).
+- **Desktop** with the files of `~/Desktop`, apps and widgets. Right click it for New Folder,
+  **Clean Up** and **Sort By** (snap to grid, name, kind, date modified), which keeps everything
+  arranged by itself.
 - **Desktop characters** that wave, jump and talk.
 - **Plugins**: small scripts in `~/.config/macshell` that print text for the bar.
 
@@ -41,8 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/rafaelnuansa/macshell/main/get.sh |
 ```
 
 This downloads macshell to `~/.local/src/macshell` (or updates it) and starts the installer.
-Inside niri it opens the graphical installer; in a terminal it asks in the terminal. Want to read
-the script first? Download it, check it, then run it:
+It asks its questions in the terminal. Want to read the script first? Download it, check it, then run it:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/rafaelnuansa/macshell/main/get.sh
@@ -55,12 +57,8 @@ sh get.sh
 ```sh
 git clone https://github.com/rafaelnuansa/macshell.git
 cd macshell
-./install.sh        # terminal installer
-./gui/install-gui.sh   # graphical installer (GTK 4 + libadwaita; falls back to zenity)
+./install.sh
 ```
-
-The installer also adds **macshell Installer** to your app menu, so you can install, update or
-remove macshell from there.
 
 ### The installer
 
@@ -73,7 +71,7 @@ before the long build.
 | `./install.sh` | Install, or update an installed copy |
 | `./install.sh --greeter` | Also make macshell the login screen |
 | `./install.sh --no-start` | Install without starting it or enabling it at login |
-| `./install.sh --uninstall` | Remove the program, service and app menu entry; your settings stay |
+| `./install.sh --uninstall` | Remove the program and its service; your settings stay |
 | `./install.sh --yes` | Answer yes to every question (for scripts) |
 | `./install.sh --dry-run` | Show every step without changing anything |
 
@@ -115,6 +113,9 @@ The shell is also controlled from the command line, for example:
 macshell spotlight toggle
 macshell controlCenter toggle
 macshell settings open wallpaper
+macshell desktop cleanUp            # once
+macshell desktop arrange grid       # always; or none, name, kind, date
+macshell desktop newFolder
 ```
 
 ## Project layout

@@ -153,6 +153,7 @@ fn start(a: &mut App) {
     polkit::start(a);
     greeter::publish(a);
     shot::start(a);
+    desktop::start(a);
     settings::start(a);
 }
 
@@ -169,6 +170,7 @@ pub fn setting_changed(a: &mut App, section: &str) {
             stats::update(a);
             extras::update(a);
             greeter::publish(a);
+            desktop::update(a);
         }
         "battery" | "login" => greeter::publish(a),
         "stats" => stats::update(a),
@@ -181,7 +183,10 @@ pub fn setting_changed(a: &mut App, section: &str) {
             greeter::publish(a);
         }
         "notifications" => notify::settings_changed(a),
-        "dock" => dock::update(a),
+        "dock" => {
+            dock::update(a);
+            desktop::update(a);
+        }
         "osd" => osd::sample(a),
         "desktop" => desktop::update(a),
         "anime" => chibi::update(a),
@@ -196,9 +201,10 @@ pub fn outputs_changed(a: &mut App) {
     }
     display::sync(a);
     wallpaper::outputs_changed(a);
-    desktop::update(a);
     bar::outputs_changed(a);
     dock::update(a);
+    desktop::update(a);
+    desktop::files(a);
     lock::outputs_changed(a);
     a.redraw_all();
 }

@@ -768,6 +768,8 @@ pub fn desktop(p: &mut Page) {
     p.switch("Show widgets", "desktop.show", true);
     p.switch("Right click opens a menu", "desktop.menu", true).note("On the empty desktop; on a widget it always does").words("context");
     p.switch("Keep widgets in place", "desktop.fixed", false).words("lock move drag").note("Otherwise drag them; they fall into rows by themselves");
+    p.switch("Show files", "desktop.files", true).then(desk::files).note("What is in your Desktop folder").words("icons folder");
+    p.choice("Arrange by", "desktop.arrange", "none", &desk::ARRANGE).note("Icons go in rows by themselves; right click, Clean Up does it once").words("clean up sort grid stack tidy auto");
     p.choice("Look of the cards", "desktop.look", "glass", &[("glass", "Glass"), ("solid", "Solid"), ("clear", "Clear")]).words("transparent style");
     p.group("Add");
     let names: Vec<String> = desk::KINDS.iter().map(|k| k.1.to_string()).filter(|n| n != "App").collect();
@@ -784,7 +786,8 @@ pub fn desktop(p: &mut Page) {
     let apps: Vec<Rc<crate::apps::Entry>> = p.a.s.apps.list.iter().filter(|e| !e.hidden).cloned().collect();
     let icons = apps.iter().map(|e| e.icon.clone()).collect();
     p.choice_by("Add an app", apps.iter().map(|e| e.name.clone()).collect(), None, move |a, i| desk::add(a, "app", &apps[i].id)).icons(icons).words("shortcut icon launcher");
-    let l = desk::all(p.a);
+    // Files are looked after in the folder.
+    let l: Vec<_> = desk::all(p.a).into_iter().filter(|w| desk::KINDS.iter().any(|k| k.0 == w.kind)).collect();
     if l.is_empty() {
         return p.foot("Nothing on the desktop yet.");
     }

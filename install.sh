@@ -16,7 +16,8 @@ BIN=/usr/local/bin/macshell
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}/macshell
 NIRI_DIR=$HOME/.config/niri/macshell
 UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-LAUNCHER=${XDG_DATA_HOME:-$HOME/.local/share}/applications/macshell-installer.desktop
+# Older versions put a graphical installer in the app menu.
+OLD_LAUNCHER=${XDG_DATA_HOME:-$HOME/.local/share}/applications/macshell-installer.desktop
 
 MODE=install GREETER=0 YES=0 DRY=0 NO_START=0
 
@@ -45,9 +46,6 @@ macshell installer
   ./install.sh --help        this text
 EOF
 }
-
-# Uses the graphical password prompt when the GUI installer sets SUDO_ASKPASS.
-sudo() { command sudo ${SUDO_ASKPASS:+-A} "$@"; }
 
 # Answers a yes/no question. --yes says yes to all; with no terminal, takes the default.
 ask() {
@@ -168,30 +166,7 @@ install_files() {
     run install -m 644 niri/macshell.service "$UNIT_DIR/"
     run systemctl --user daemon-reload
     ok "service installed"
-    install_launcher
-}
-
-# An app menu entry that opens the graphical installer, for updates and removal.
-install_launcher() {
-    if [ "$DRY" = 1 ]; then
-        echo "  (dry run) write $LAUNCHER"
-        return
-    fi
-    mkdir -p "$(dirname "$LAUNCHER")"
-    cat > "$LAUNCHER" <<EOF
-[Desktop Entry]
-Type=Application
-Name=macshell Installer
-Comment=Install, update or remove macshell
-Exec="$PWD/gui/install-gui.sh"
-Icon=$PWD/assets/macshell-logo.svg
-Terminal=false
-Categories=Settings;System;
-EOF
-    if command -v update-desktop-database >/dev/null; then
-        update-desktop-database "$(dirname "$LAUNCHER")" 2>/dev/null || true
-    fi
-    ok "installer added to your app menu"
+    run rm -f "$OLD_LAUNCHER"
 }
 
 finish() {
@@ -249,7 +224,7 @@ uninstall_mode() {
     run systemctl --user daemon-reload || true
     run sudo rm -f "$BIN"
     run rm -rf "$DATA"
-    run rm -f "$LAUNCHER"
+    run rm -f "$OLD_LAUNCHER"
     ok "macshell is removed"
     warn "your niri files in $NIRI_DIR still start macshell; remove them if you no longer want it"
     if [ "$GREETER" = 1 ]; then

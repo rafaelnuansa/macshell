@@ -76,6 +76,7 @@ pub fn dispatch(a: &mut App, args: &[&str]) -> Result<String, String> {
             Some(String::new())
         }
         "dock" => crate::dock::ipc(a, rest),
+        "desktop" => crate::desktop::ipc(a, rest),
         "notifications" => crate::center::ipc(a, rest),
         "touchpad" => crate::osd::ipc(a, rest),
         "apps" | "night" | "awake" | "look" => crate::sys::ipc(a, args),

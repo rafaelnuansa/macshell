@@ -112,6 +112,8 @@ enum Ask {
     Rule(Rule),
     /// Workspace, and whether it has a name now
     Name(u64, bool, Input),
+    /// A file on the desktop
+    File(String, Input),
 }
 pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
     match args {
@@ -138,6 +140,10 @@ fn open(a: &mut App, ask: Ask) {
     a.open_popup(Spec { margin, fade: 100, ..Spec::layer("dialog", &o.name, view).keys(key) }, 0., Some(|a| a.s.winrules.ask = None));
     a.s.winrules.ask = Some(ask);
 }
+pub fn ask_file(a: &mut App, path: String) {
+    let i = Input::new(crate::spotlight::split(&path).1);
+    open(a, Ask::File(path, i));
+}
 fn accept(a: &mut App) {
     let ask = a.s.winrules.ask.take();
     a.close_popup();
@@ -148,6 +154,7 @@ fn accept(a: &mut App) {
             "" => {}
             n => a.niri("SetWorkspaceName", json!({ "name": n, "workspace": { "Id": id } })),
         },
+        Some(Ask::File(p, i)) => crate::desktop::rename(a, &p, i.text.trim()),
         None => {}
     }
 }
@@ -155,7 +162,7 @@ fn key(a: &mut App, _: u32, k: &Key) {
     match k.sym {
         K::Escape => a.close_popup(),
         K::Return | K::KP_Enter if !k.repeat => accept(a),
-        _ => if let Some(Ask::Name(_, _, i)) = &mut a.s.winrules.ask {
+        _ => if let Some(Ask::Name(_, _, i) | Ask::File(_, i)) = &mut a.s.winrules.ask {
             i.key(k);
         },
     }
@@ -175,7 +182,8 @@ fn view(a: &mut App, ui: &mut Ui) {
     let (x, w, mut y) = (b.x + 20., W - 40., b.y + 18.);
     let title = match ask {
         Ask::Rule(r) => format!("When {} opens", r.name),
-        _ => "Name this workspace".into(),
+        Ask::Name(..) => "Name this workspace".into(),
+        Ask::File(p, _) => format!("Rename “{}”", crate::spotlight::split(p).1),
     };
     ui.text(r(x, y, w, 18.), &title, font(14.).bold(), Al::Left);
     y += 26.;
@@ -197,8 +205,8 @@ fn view(a: &mut App, ui: &mut Ui) {
                 y += 34.;
             }
         }
-        Ask::Name(_, _, i) => {
-            ui.input(r(x, y, w, 34.), i, "Leave empty for no name", ui.focused, |_| {});
+        Ask::Name(_, _, i) | Ask::File(_, i) => {
+            ui.input(r(x, y, w, 34.), i, if matches!(ask, Ask::File(..)) { "Name" } else { "Leave empty for no name" }, ui.focused, |_| {});
             y += 34.;
         }
     }

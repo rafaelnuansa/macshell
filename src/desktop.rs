@@ -1,10 +1,11 @@
-//! The desktop: widgets that lie on the wallpaper, and the menu of a right click there.
+//! The desktop: widgets that lie on the wallpaper, the files of ~/Desktop, and the menu of a
+//! right click there.
 //! "desktop.widgets" holds [{ id, kind, arg, x, y, size, out }]; places are from the corner of
 //! the screen. Each widget is a window of its own, so the wallpaper is never drawn again.
-use crate::{app::{App, Spec}, bar, battery, cat, center, chibi, doll, gfx::*, ipc::shell, media, menu::{self, At, Item, item, line}, playing, settings, spotlight, stats, sys, ui::*, weather};
+use crate::{app::{App, Spec}, bar, battery, cat, center, chibi, clip::toast, dock, doll, gfx::*, ipc::{Answer, shell}, media, menu::{self, At, Item, item, line}, playing, settings, spotlight, stats, sys, ui::*, weather, winrules};
 use serde_json::{Value, json};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
-use std::{collections::HashMap, io::{Read, Seek, Write}, os::unix::fs::OpenOptionsExt, sync::{Arc, mpsc::{Receiver, sync_channel}}};
+use std::{cmp::Reverse, collections::{HashMap, HashSet}, io::{ErrorKind, Read, Seek, Write}, os::unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}, path::{Path, PathBuf}, sync::{Arc, mpsc::{Receiver, sync_channel}}};
 
 /// Id, name, glyph
 pub const KINDS: [(&str, &str, &str); 15] = [
@@ -14,6 +15,10 @@ pub const KINDS: [(&str, &str, &str); 15] = [
 ];
 /// When a character shows
 pub const WHEN: [(&str, &str); 3] = [("", "On the desktop"), ("top", "Always, above windows"), ("free", "Hide when an app is open")];
+/// How things arrange themselves
+pub const ARRANGE: [(&str, &str); 5] = [("none", "None"), ("grid", "Snap to Grid"), ("name", "Name"), ("kind", "Kind"), ("date", "Date Modified")];
+/// A file or folder of ~/Desktop. Not in `KINDS`: they come and go with the files.
+const FILE: &str = "file";
 const SIZES: [&str; 3] = ["Small", "Medium", "Large"];
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Widget {
@@ -34,6 +39,8 @@ pub struct State {
     pics: HashMap<u64, Pic>,
     /// First entries of the folders that show theirs: name and whether it is a folder
     folders: HashMap<String, Vec<(String, bool)>>,
+    /// Which of the files are folders
+    dirs: HashSet<String>,
     note: String,
     drag: Option<Drag>,
     /// Where those that walk are now, and the place in the settings they left
@@ -65,7 +72,7 @@ const NAME: &str = "widget";
 
 // ---- the list
 fn read(v: &Value) -> Option<Widget> {
-    let kind = v["kind"].as_str().filter(|k| KINDS.iter().any(|x| x.0 == *k))?;
+    let kind = v["kind"].as_str().filter(|k| *k == FILE || KINDS.iter().any(|x| x.0 == *k))?;
     let n = |k: &str| v[k].as_f64().filter(|n| n.is_finite()).unwrap_or(0.);
     let t = |k: &str| v[k].as_str().unwrap_or("").to_string();
     Some(Widget { id: v["id"].as_u64()?, kind: kind.into(), arg: t("arg"), x: n("x") as f32, y: n("y") as f32, size: (n("size") as usize).min(2), out: t("out"), when: t("when") })
@@ -100,7 +107,7 @@ fn dims(w: &Widget) -> (f32, f32) {
         "music" => s([(158., 158.), (330., 120.), (250., 330.)]),
         "photo" => s([(158., 158.), (330., 186.), (500., 282.)]),
         "folder" => s([(96., 104.), (240., 200.), (330., 290.)]),
-        "app" => s([(84., 92.), (104., 112.), (132., 140.)]),
+        "app" | FILE => s([(84., 92.), (104., 112.), (132., 140.)]),
         "chibi" => s([(150., 204.), (190., 284.), (270., 396.)]),
         "anime" => s([(130., 180.), (190., 247.), (280., 348.)]),
         "cat" => s([(132., 96.), (220., 156.), (352., 246.)]),
@@ -111,7 +118,7 @@ fn dims(w: &Widget) -> (f32, f32) {
 pub fn name(a: &mut App, w: &Widget) -> String {
     match w.kind.as_str() {
         "app" => a.s.apps.lookup(&w.arg).map_or(w.arg.clone(), |e| e.name.clone()),
-        "folder" | "photo" if !w.arg.is_empty() => spotlight::split(&w.arg).1.into(),
+        "folder" | "photo" | FILE if !w.arg.is_empty() => spotlight::split(&w.arg).1.into(),
         "anime" | "chibi" => chibi::name_of(&w.arg),
         k => KINDS.iter().find(|x| x.0 == k).map_or("", |x| x.1).into(),
     }
@@ -139,15 +146,246 @@ fn free_place(l: &[Widget], w: &mut Widget, room: R) {
 }
 fn room(a: &App, out: &str) -> R {
     let (o, (l, t, rt, b)) = (a.out(out), bar::room());
+    let b = b + dock::room(a);
     r(l + 14., t + 14., o.w as f32 - l - rt - 28., o.h as f32 - t - b - 28.)
 }
+/// Small pictures with a name, which lie in a grid
+fn is_icon(w: &Widget) -> bool {
+    matches!(w.kind.as_str(), "app" | FILE) || w.kind == "folder" && w.size == 0
+}
+/// Clears up one screen. Icons go to the cells of a grid from the top right: in the order they
+/// have here when `flow`, else each to the nearest. Large widgets move only when in the way.
+fn tidy(l: &mut [&mut Widget], room: R, flow: bool) {
+    let mut taken: Vec<Widget> = vec![];
+    let (mut cw, mut ch) = (0f32, 0f32);
+    for w in l.iter_mut() {
+        let (ww, wh) = dims(w);
+        if is_icon(w) {
+            (cw, ch) = (cw.max(ww + 8.), ch.max(wh + 8.));
+        } else if !chibi::KINDS.contains(&w.kind.as_str()) {
+            (w.x, w.y) = (w.x.min(room.right() - ww).max(room.x), w.y.min(room.bottom() - wh).max(room.y));
+            if taken.iter().any(|o| overlap(o, w)) {
+                free_place(&taken, w, room);
+            }
+            taken.push((**w).clone());
+        }
+    }
+    if cw == 0. {
+        return;
+    }
+    let (cols, rows) = ((room.w / cw).floor().max(1.), (room.h / ch).floor().max(1.));
+    let (cw, ch) = (room.w / cols, room.h / rows);
+    let mut cells: Vec<(f32, f32)> = (0..cols as i32).flat_map(|c| (0..rows as i32).map(move |i| (room.right() - (c + 1) as f32 * cw, room.y + i as f32 * ch))).collect();
+    cells.retain(|c| !taken.iter().any(|o| { let (w, h) = dims(o); c.0 < o.x + w && o.x < c.0 + cw && c.1 < o.y + h && o.y < c.1 + ch }));
+    for w in l.iter_mut().filter(|w| is_icon(w)) {
+        let left = |c: &(f32, f32)| c.0 + (cw - dims(w).0) / 2.;
+        let far = |c: &(f32, f32)| (left(c) - w.x).hypot(c.1 - w.y);
+        let at = if flow { 0 } else { (0..cells.len()).min_by(|i, j| far(&cells[*i]).total_cmp(&far(&cells[*j]))).unwrap_or(0) };
+        // A full screen: the rest stays where it is.
+        let Some(c) = cells.get(at).copied() else { return };
+        (w.x, w.y) = (left(&c).round(), c.1.round());
+        cells.remove(at);
+    }
+}
+/// Clears up every screen; `by` is one of `ARRANGE`
+fn arrange(a: &mut App, l: &mut [Widget], by: &str) {
+    let mut keys = HashMap::new();
+    for w in l.iter().filter(|w| is_icon(w)) {
+        let date = if by == "date" { std::fs::metadata(&w.arg).map_or(0, |m| m.mtime()) } else { 0 };
+        let kind = match w.kind.as_str() {
+            _ if by != "kind" => (0, String::new()),
+            "app" => (0, String::new()),
+            FILE if !a.s.desktop.dirs.contains(&w.arg) => (2, Path::new(&w.arg).extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase())),
+            _ => (1, String::new()),
+        };
+        keys.insert(w.id, (Reverse(date), kind, name(a, w).to_lowercase()));
+    }
+    let flow = by != "grid";
+    for o in a.outs.iter().map(|o| o.name.clone()).collect::<Vec<_>>() {
+        let mut here: Vec<&mut Widget> = l.iter_mut().filter(|w| w.out == o).collect();
+        if flow {
+            here.sort_by(|v, w| keys.get(&v.id).cmp(&keys.get(&w.id)));
+        }
+        tidy(&mut here, room(a, &o), flow);
+    }
+}
+fn arranged(a: &App) -> String {
+    a.store.str("desktop", "arrange", "none").to_string()
+}
+/// Once, for who arranges things by hand
+fn clean_up(a: &mut App) {
+    let mut l = all(a);
+    let mut shown = a.s.desktop.list.clone();
+    arrange(a, &mut shown, "grid");
+    for w in &mut l {
+        // Also those of a screen that is away: they stay here then, as when dragged.
+        if let Some(s) = shown.iter().find(|s| s.id == w.id) {
+            (w.x, w.y, w.out) = (s.x, s.y, s.out.clone());
+        }
+    }
+    save(a, &l);
+}
+pub fn ipc(a: &mut App, args: &[&str]) -> Answer {
+    match args {
+        ["cleanUp"] => clean_up(a),
+        ["arrange", by] if ARRANGE.iter().any(|x| x.0 == *by) => a.set("desktop", "arrange", (*by).into()),
+        ["newFolder"] => {
+            let o = a.focused_output();
+            new_folder(a, &o, None);
+        }
+        _ => return None,
+    }
+    Some(String::new())
+}
+
+// ---- the files of ~/Desktop
+fn folder_path() -> PathBuf {
+    let (t, _) = crate::app::output(&["xdg-user-dir", "DESKTOP"]);
+    // It says the home folder when there is none.
+    if t.trim().is_empty() || Path::new(t.trim()) == Path::new(&sys::home()) { Path::new(&sys::home()).join("Desktop") } else { t.trim().into() }
+}
+/// shortcut: only the first of so many files show, as each is a window; draw them in one if someone needs more
+const MOST: usize = 100;
+/// Path and whether it is a folder
+fn read_files(dir: &Path) -> std::io::Result<Vec<(String, bool)>> {
+    let mut v: Vec<(String, bool)> = match std::fs::read_dir(dir) {
+        Ok(d) => d.flatten().filter(|e| !e.file_name().as_bytes().starts_with(b".")).filter_map(|e| Some((e.path().to_str()?.to_string(), e.path().is_dir()))).collect(),
+        Err(e) if e.kind() == ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e),
+    };
+    v.sort_by_cached_key(|f| f.0.to_lowercase());
+    v.truncate(MOST);
+    Ok(v)
+}
+/// An icon for each file that has none yet, and none for those that are gone
+pub fn files(a: &mut App) {
+    if !a.store.bool("desktop", "files", true) {
+        return show_files(a, vec![]);
+    }
+    a.bg(|| read_files(&folder_path()), |a, l| match l {
+        // Switched off meanwhile
+        Ok(_) if !a.store.bool("desktop", "files", true) => {}
+        Ok(l) => show_files(a, l),
+        Err(e) => eprintln!("desktop folder: {e}"),
+    });
+}
+fn show_files(a: &mut App, files: Vec<(String, bool)>) {
+    if a.outs.is_empty() {
+        return;
+    }
+    let old = all(a);
+    let mut l = old.clone();
+    l.retain(|w| w.kind != FILE || files.iter().any(|f| f.0 == w.arg));
+    let out = a.focused_output();
+    let room = room(a, &out);
+    for (p, _) in &files {
+        if !l.iter().any(|w| w.kind == FILE && w.arg == *p) {
+            let mut w = Widget { id: l.iter().map(|w| w.id).max().unwrap_or(0) + 1, kind: FILE.into(), arg: p.clone(), out: out.clone(), ..Widget::default() };
+            free_place(&l, &mut w, room);
+            l.push(w);
+        }
+    }
+    a.s.desktop.dirs = files.into_iter().filter(|f| f.1).map(|f| f.0).collect();
+    if l != old {
+        save(a, &l);
+    } else {
+        redraw(a, &[FILE]);
+    }
+}
+/// Tells of files that come and go
+pub fn start(a: &mut App) {
+    let tx = a.tx.clone();
+    std::thread::spawn(move || loop {
+        if let Ok(p) = std::ffi::CString::new(folder_path().as_os_str().as_bytes()) {
+            let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+            let what = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
+            if fd >= 0 {
+                let on = unsafe { libc::inotify_add_watch(fd, p.as_ptr(), what) } >= 0;
+                let mut b = [0u8; 4096];
+                while on && unsafe { libc::read(fd, b.as_mut_ptr().cast(), b.len()) } > 0 {
+                    // Many at once are one change.
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    if !tx.send(files) {
+                        return;
+                    }
+                    if !Path::new(std::ffi::OsStr::from_bytes(p.as_bytes())).exists() {
+                        break;
+                    }
+                }
+                unsafe { libc::close(fd) };
+            }
+        }
+        // There is no such folder now; perhaps later.
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        if !tx.send(files) {
+            return;
+        }
+    });
+}
+fn new_folder(a: &mut App, out: &str, at: Option<(f32, f32)>) {
+    let dir = folder_path();
+    let made = std::fs::create_dir_all(&dir).and_then(|_| {
+        for i in 1.. {
+            let p = dir.join(if i == 1 { "untitled folder".into() } else { format!("untitled folder {i}") });
+            match std::fs::create_dir(&p) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                r => return r.map(|_| p),
+            }
+        }
+        unreachable!()
+    });
+    match made {
+        Ok(p) => {
+            let p = p.to_string_lossy().into_owned();
+            if a.store.bool("desktop", "files", true) {
+                a.s.desktop.dirs.insert(p.clone());
+                add_at(a, FILE, &p, out, at);
+            }
+            winrules::ask_file(a, p);
+        }
+        Err(e) => toast(a, "New Folder", &e.to_string()),
+    }
+}
+/// Another name in the same folder; never over a file that is there
+fn renamed(path: &str, name: &str) -> Result<String, String> {
+    if name.contains('/') || matches!(name, "" | "." | "..") {
+        return Err("This name can't be used".into());
+    }
+    let to = Path::new(path).with_file_name(name);
+    if to.symlink_metadata().is_ok() {
+        return Err(format!("“{name}” is already there"));
+    }
+    std::fs::rename(path, &to).map_err(|e| e.to_string())?;
+    Ok(to.to_string_lossy().into_owned())
+}
+pub fn rename(a: &mut App, path: &str, name: &str) {
+    if name == spotlight::split(path).1 {
+        return;
+    }
+    match renamed(path, name) {
+        Ok(to) => {
+            if a.s.desktop.dirs.remove(path) {
+                a.s.desktop.dirs.insert(to.clone());
+            }
+            // It keeps its place.
+            if let Some(id) = all(a).iter().find(|w| w.kind == FILE && w.arg == path).map(|w| w.id) {
+                change(a, id, |w| w.arg = to);
+            }
+        }
+        Err(e) => toast(a, "Rename", &e),
+    }
+}
+fn trash(a: &mut App, path: String) {
+    a.bg(move || crate::app::output(&["gio", "trash", &path]).1, |a, ok| if ok { files(a) } else { toast(a, "Move to Trash", "It could not be moved") });
+}
+
 pub fn add(a: &mut App, kind: &str, arg: &str) {
     let out = a.focused_output();
     add_at(a, kind, arg, &out, None);
 }
 fn add_at(a: &mut App, kind: &str, arg: &str, out: &str, at: Option<(f32, f32)>) {
     let mut l = all(a);
-    let size = if matches!(kind, "app" | "folder" | "photo" | "hello" | "clock") { 0 } else { 1 };
+    let size = if matches!(kind, "app" | FILE | "folder" | "photo" | "hello" | "clock") { 0 } else { 1 };
     let mut w = Widget { id: l.iter().map(|w| w.id).max().unwrap_or(0) + 1, kind: kind.into(), arg: arg.into(), size, out: out.into(), ..Widget::default() };
     match at {
         Some((x, y)) => (w.x, w.y) = (x, y),
@@ -270,6 +508,11 @@ pub fn update(a: &mut App) {
             w.x = *x;
         }
         (w.x, w.y) = (w.x.min(o.w as f32 - ww).max(0.), w.y.min(o.h as f32 - wh).max(0.));
+    }
+    let by = arranged(a);
+    if by != "none" {
+        // Only what shows: the places in the settings are there again when it is switched off.
+        arrange(a, &mut l, &by);
     }
     a.s.desktop.pics.retain(|id, p| l.iter().any(|w| w.id == *id && w.arg == p.of.0));
     a.s.desktop.list = l;
@@ -481,9 +724,20 @@ pub fn open_menu(a: &mut App, out: &str, x: f32, y: f32) {
     menu::open(a, "desktop", out, At::Point(x, y), l);
 }
 fn main_menu(a: &mut App, out: String, at: (f32, f32)) -> Vec<Item> {
-    let (o, p) = (out.clone(), out);
+    let (o, p, q, s) = (out.clone(), out.clone(), out.clone(), out);
+    let (by, shown) = (arranged(a), a.store.bool("desktop", "files", true));
     let (show, fixed) = (a.store.bool("desktop", "show", true), a.store.bool("desktop", "fixed", false));
     vec![
+        item("New Folder", move |a| new_folder(a, &q, Some(at))),
+        line(),
+        item("Clean Up", clean_up).off(by != "none"),
+        sub("Sort By  ›", move |a| {
+            let (s, now) = (s.clone(), arranged(a));
+            let mut l = vec![back(move |a| main_menu(a, s.clone(), at)), line()];
+            l.extend(ARRANGE.iter().map(|(k, name)| item(*name, move |a| a.set("desktop", "arrange", (*k).into())).check(now == *k)));
+            l
+        }),
+        line(),
         sub("Add Widget  ›", move |_| {
             let o2 = o.clone();
             let mut l = vec![back(move |a| main_menu(a, o2.clone(), at)), line()];
@@ -506,6 +760,10 @@ fn main_menu(a: &mut App, out: String, at: (f32, f32)) -> Vec<Item> {
         }),
         line(),
         item("Show Widgets", move |a| a.set("desktop", "show", (!show).into())).check(show),
+        item("Show Files", move |a| {
+            a.set("desktop", "files", (!shown).into());
+            files(a);
+        }).check(shown),
         item("Keep Them in Place", move |a| a.set("desktop", "fixed", (!fixed).into())).check(fixed),
         line(),
         item("Change Wallpaper…", |a| shell(a, &["settings", "open", "wallpaper"])),
@@ -538,11 +796,24 @@ fn widget_menu(a: &mut App, id: u64, out: &str, at: (f32, f32)) {
                 l
             }));
         }
+        FILE => {
+            let (p, q, z) = (w.arg.clone(), w.arg.clone(), w.arg.clone());
+            l.splice(2..2, [
+                item("Open", move |a| click(a, id)),
+                item("Show in Files", move |a| sys::open_path(a, spotlight::split(&p).0)),
+                item("Rename…", move |a| winrules::ask_file(a, q.clone())),
+                item("Move to Trash", move |a| trash(a, z.clone())),
+                line(),
+            ]);
+        }
         "photo" => l.extend([line(), item("Another Picture…", move |a| settings::ask(a, false, move |a, p| change(a, id, |w| w.arg = p)))]),
         "folder" => l.extend([line(), item("Another Folder…", move |a| settings::ask(a, true, move |a, p| change(a, id, |w| w.arg = p)))]),
         _ => {}
     }
-    l.extend([line(), item("Desktop Settings…", |a| shell(a, &["settings", "open", "desktop"])), item("Remove Widget", move |a| remove(a, id))]);
+    l.extend([line(), item("Desktop Settings…", |a| shell(a, &["settings", "open", "desktop"]))]);
+    if w.kind != FILE {
+        l.push(item("Remove Widget", move |a| remove(a, id)));
+    }
     menu::open(a, "widget", out, At::Point(at.0, at.1), l);
 }
 fn click(a: &mut App, id: u64) {
@@ -550,7 +821,7 @@ fn click(a: &mut App, id: u64) {
     let open = |a: &mut App, page: &str| shell(a, &["settings", "open", page]);
     match w.kind.as_str() {
         "app" => if let Some(e) = a.s.apps.lookup(&w.arg) { a.launch(&e, None) },
-        "folder" => sys::open_path(a, &w.arg),
+        "folder" | FILE => sys::open_path(a, &w.arg),
         "anime" | "chibi" => chibi::pat(a, id),
         "cat" => cat::pat(a),
         "monitor" => shell(a, &["monitor", "open"]),
@@ -628,7 +899,7 @@ fn view(a: &mut App, ui: &mut Ui) {
         }
         ui.on(b, move |a, ev| hand(a, id, ev));
     }
-    let bare = matches!(w.kind.as_str(), "clock" | "hello" | "app" | "anime" | "chibi" | "cat" | "photo") || w.kind == "folder" && w.size == 0;
+    let bare = matches!(w.kind.as_str(), "clock" | "hello" | "app" | FILE | "anime" | "chibi" | "cat" | "photo") || w.kind == "folder" && w.size == 0;
     let round = match ui.th.kit { Kit::Mac => 22., Kit::Material => 28., Kit::Fluent => 8., Kit::Gnome => 14., Kit::Omarchy => 0. };
     let look = a.store.str("desktop", "look", "glass");
     if bare || look == "clear" {
@@ -656,7 +927,7 @@ fn view(a: &mut App, ui: &mut Ui) {
         "photo" => photo(a, ui, b, &w, round),
         "note" => note(a, ui, i),
         "folder" if w.size > 0 => folder(a, ui, i, &w),
-        "folder" | "app" => icon(a, ui, b, &w),
+        "folder" | "app" | FILE => icon(a, ui, b, &w),
         "anime" => {
             chibi::draw(a, ui, r(b.x, b.y + 34., b.w, b.h - 34.), &w.arg, id, false);
             chibi::bubble(a, ui, b, b.y + 28., id);
@@ -841,7 +1112,11 @@ fn icon(a: &mut App, ui: &mut Ui, b: R, w: &Widget) {
     let t = name(a, w);
     let z = b.h - 38.;
     let i = r(b.cx() - z / 2., b.y + 4., z, z);
-    let img = if w.kind == "folder" { "folder".into() } else { a.s.apps.icon(&w.arg) };
+    let img = match w.kind.as_str() {
+        "folder" => "folder".into(),
+        FILE => spotlight::file_icon(&t, a.s.desktop.dirs.contains(&w.arg)).into(),
+        _ => a.s.apps.icon(&w.arg),
+    };
     let over = ui.hover(b);
     let k = ui.anim(b, over, 120);
     ui.c.rect(b, 12., Col::WHITE.a(0.16 * k));
@@ -887,6 +1162,44 @@ mod tests {
         assert_eq!((l[0].x, l[0].y), (1014. - 158., 44.));
         // Not ours, too large a size
         assert!(read(&json!({ "id": 1, "kind": "bomb" })).is_none() && read(&json!({ "id": 1, "kind": "cat", "size": 9 })).unwrap().size == 2);
+    }
+    #[test]
+    fn clears_up() {
+        let room = r(14., 42., 1892., 1000.);
+        let at = |l: &[Widget]| l.iter().map(|w| (w.x, w.y)).collect::<Vec<_>>();
+        let icon = |id, x, y| Widget { id, kind: "app".into(), x, y, ..Widget::default() };
+        let clock = Widget { id: 9, kind: "clock".into(), size: 2, x: 1550., y: 50., ..Widget::default() };
+        let icons = [icon(1, 10., 40.), icon(2, 20., 220.), icon(3, 0., 130.), icon(4, 0., 131.)];
+        for flow in [false, true] {
+            let mut l = [vec![clock.clone()], icons.to_vec()].concat();
+            tidy(&mut l.iter_mut().collect::<Vec<_>>(), room, flow);
+            for (i, w) in l.iter().enumerate() {
+                assert!(w.x >= room.x && w.y >= room.y && w.x + dims(w).0 <= room.right() && w.y + dims(w).1 <= room.bottom(), "{w:?}");
+                assert!(!l[..i].iter().any(|o| overlap(o, w)), "{w:?}");
+            }
+            // The nearest are on the left, where they were; in order they start under the clock.
+            assert!(if flow { l[1].x > 1800. && l[1].y > 240. && l[2].y > l[1].y } else { l[1].x < 60. && l[1].x == l[2].x && l[1].y < l[3].y });
+            let once = at(&l);
+            tidy(&mut l.iter_mut().collect::<Vec<_>>(), room, flow);
+            assert_eq!(once, at(&l));
+        }
+        // More than fit
+        let mut l: Vec<Widget> = (0..500).map(|i| icon(i, 0., 0.)).collect();
+        tidy(&mut l.iter_mut().collect::<Vec<_>>(), room, true);
+    }
+    #[test]
+    fn names_never_overwrite() {
+        let d = std::env::temp_dir().join(format!("macshell-names-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for n in ["a", "b", ".c"] {
+            std::fs::write(d.join(n), n).unwrap();
+        }
+        let a = d.join("a").to_str().unwrap().to_string();
+        assert!(["b", "", "..", "x/y"].iter().all(|n| renamed(&a, n).is_err()));
+        assert_eq!(std::fs::read(d.join("b")).unwrap(), b"b");
+        assert!(renamed(&a, "z").unwrap().ends_with("/z"));
+        assert_eq!(read_files(&d).unwrap().iter().map(|f| spotlight::split(&f.0).1).collect::<Vec<_>>(), ["b", "z"]);
+        std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn long_gifs_are_streamed() {

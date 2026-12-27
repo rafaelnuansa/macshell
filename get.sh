@@ -39,7 +39,4 @@ else
 fi
 
 cd "$DIR"
-if [ "$#" -eq 0 ] && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && command -v zenity >/dev/null 2>&1; then
-    exec ./gui/install-gui.sh
-fi
 exec ./install.sh "$@"

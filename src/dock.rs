@@ -55,6 +55,10 @@ fn floor(a: &App) -> f32 {
 fn strip(a: &App) -> f32 {
     a.store.num("dock", "iconSize", 50.) as f32 + 19. + floor(a) + a.store.num("dock", "above", 0.).clamp(0., 60.) as f32
 }
+/// What it takes of a free desktop
+pub fn room(a: &App) -> f32 {
+    if mode(a) == "hidden" { 0. } else { strip(a) }
+}
 /// A notch hangs on the edge with hollow corners at its foot.
 fn notch(b: R, k: f32, round: f32) -> Option<tiny_skia::Path> {
     let (l, t, e, f) = (b.x, b.y, b.right(), b.bottom());

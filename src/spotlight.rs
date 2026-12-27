@@ -396,12 +396,13 @@ fn pages(q: &str) -> Vec<Hit> {
 fn actions(q: &str) -> Vec<Hit> {
     let q = q.to_lowercase();
     // Restart, Shut Down and Log Out ask first, in the logo menu's dialog.
-    let all: [(&str, &str, &str, &[&str], Do); 11] = [
+    let all: [(&str, &str, &str, &[&str], Do); 12] = [
         ("do:theme", "material:contrast", "Toggle Dark Mode", &["light mode", "theme"], Do::Call(vec!["look", "toggle"])),
         ("do:night", "material:nightlight", "Toggle Night Shift", &["night mode"], Do::Call(vec!["night", "toggle"])),
         ("do:dnd", "material:do_not_disturb_on", "Toggle Do Not Disturb", &["focus", "notifications"], Do::Call(vec!["notifications", "focus"])),
         ("do:shot", "material:screenshot_region", "Take Screenshot", &["capture", "record"], Do::Call(vec!["screenshot", "toolbar"])),
         ("do:shotfull", "material:screenshot_monitor", "Capture Entire Screen", &["screenshot"], Do::Call(vec!["screenshot", "screen"])),
+        ("do:cleanup", "material:apps", "Clean Up Desktop", &["arrange", "tidy", "sort"], Do::Call(vec!["desktop", "cleanUp"])),
         ("do:wallpaper", "material:wallpaper", "Change Wallpaper", &["background"], Do::Call(vec!["settings", "open", "wallpaper"])),
         ("power:lock", "material:lock", "Lock Screen", &["lock"], Do::Call(vec!["lock", "lock"])),
         ("power:suspend", "material:bedtime", "Sleep", &["suspend", "sleep"], Do::Power("suspend")),
