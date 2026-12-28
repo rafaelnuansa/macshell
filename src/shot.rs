@@ -173,6 +173,15 @@ fn close(a: &mut App) {
 }
 /// Takes a picture of the whole output.
 fn grab(a: &mut App, done: impl FnOnce(&mut App, Arc<Pixmap>) + Send + 'static) {
+    // A menu or Spotlight that asked for this is not part of the picture. Waited for only once:
+    // a window that gets no more frames would never finish fading.
+    if a.fading() {
+        a.after(240, move |a| shoot(a, done));
+    } else {
+        shoot(a, done);
+    }
+}
+fn shoot(a: &mut App, done: impl FnOnce(&mut App, Arc<Pixmap>) + Send + 'static) {
     let mut args = vec!["-t".into(), "ppm".into(), "-o".into(), a.s.shot.out.clone()];
     if options(a).pointer {
         args.push("-c".into());

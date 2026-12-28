@@ -320,6 +320,10 @@ impl App {
     pub fn find(&self, name: &str) -> Option<u32> {
         self.wins.iter().find(|w| w.spec.name == name && w.closing.is_none()).map(|w| w.id)
     }
+    /// Something closed is still on the screen, fading out.
+    pub fn fading(&self) -> bool {
+        self.wins.iter().any(|w| w.closing.is_some() && w.spec.name != "osd")
+    }
     pub fn arg(&self, id: u32) -> u64 {
         self.wins.iter().find(|w| w.id == id).map_or(0, |w| w.spec.arg)
     }
@@ -658,7 +662,9 @@ impl App {
                 None => w.surface.set_input_region(None::<&wl_region::WlRegion>),
                 Some(l) => if let Ok(rg) = Region::new(&self.wl.compositor) {
                     for b in l {
-                        rg.add(b.x.floor() as i32, b.y.floor() as i32, b.w.ceil() as i32, b.h.ceil() as i32);
+                        // From the rounded edges, or a box between pixels loses its last row.
+                        let (x, y) = (b.x.floor(), b.y.floor());
+                        rg.add(x as i32, y as i32, (b.right().ceil() - x) as i32, (b.bottom().ceil() - y) as i32);
                     }
                     w.surface.set_input_region(Some(rg.wl_region()));
                 },
@@ -725,6 +731,14 @@ impl App {
         match e.kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } | PointerEventKind::Leave { .. } => {
                 let leave = matches!(e.kind, PointerEventKind::Leave { .. });
+                // No enter comes while a button is held. One still "held" here lost its release to the
+                // compositor (overview, screenshot, lock) and would swallow every later click.
+                if matches!(e.kind, PointerEventKind::Enter { .. }) {
+                    w.down = None;
+                    if let Some((_, Some(a))) = w.grabbed.take() {
+                        todo.push((a, ev(What::Release(1, false))));
+                    }
+                }
                 w.mouse = (!leave).then_some((x, y));
                 if let Some((_, act)) = &w.grabbed {
                     if let (Some(a), false) = (act, leave) {
